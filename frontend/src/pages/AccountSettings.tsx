@@ -33,7 +33,7 @@ export default function AccountSettings() {
   const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileNotice, setProfileNotice] = useState<{
-    tone: "success" | "error";
+    tone: "success" | "error" | "warning";
     text: string;
   } | null>(null);
 
@@ -64,17 +64,31 @@ export default function AccountSettings() {
     let active = true;
     if (!user?.id) return;
 
-    // Fetch from Supabase profiles table
-    supabase
-      .from("profiles")
-      .select("display_name, timezone")
-      .eq("id", user.id)
-      .limit(1)
-      .then(({ data, error }) => {
-        if (!active || error || !data || data.length === 0) return;
-        const p = data[0];
+    // Fetch from backend profile endpoint as the single authoritative source, falling back to profiles table
+    requestApi<{
+      id: string;
+      email: string;
+      display_name?: string | null;
+      timezone?: string;
+    }>("/api/auth/profile")
+      .then((p) => {
+        if (!active || !p) return;
         if (p.display_name) setDisplayName(p.display_name);
         if (p.timezone) setTimezone(p.timezone);
+      })
+      .catch((err) => {
+        console.warn("Could not load profile from API, falling back to database:", err);
+        supabase
+          .from("profiles")
+          .select("display_name, timezone")
+          .eq("id", user.id)
+          .limit(1)
+          .then(({ data, error }) => {
+            if (!active || error || !data || data.length === 0) return;
+            const p = data[0];
+            if (p.display_name) setDisplayName(p.display_name);
+            if (p.timezone) setTimezone(p.timezone);
+          });
       });
 
     return () => {
@@ -112,53 +126,55 @@ export default function AccountSettings() {
       return;
     }
 
+    const trimmedTz = timezone.trim() || "Asia/Kolkata";
+
     setProfileLoading(true);
     setProfileNotice(null);
 
     try {
-      // 1. Update Supabase Auth user metadata
-      const { error: authErr } = await supabase.auth.updateUser({
-        data: {
+      // Single authenticated save path: PATCH /api/auth/profile
+      const savedProfile = await requestApi<{
+        id: string;
+        email: string;
+        display_name?: string | null;
+        timezone?: string;
+        avatar_url?: string | null;
+        auth_metadata_synced?: boolean;
+      }>("/api/auth/profile", {
+        method: "PATCH",
+        body: JSON.stringify({
           display_name: trimmed,
-          full_name: trimmed,
-        },
+          timezone: trimmedTz,
+        }),
       });
-      if (authErr) throw authErr;
 
-      // 2. Update profiles table directly
-      const { error: dbErr } = await supabase
-        .from("profiles")
-        .update({
-          display_name: trimmed,
-          timezone: timezone.trim() || "Asia/Kolkata",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", user.id);
-      if (dbErr) {
-        console.warn("Could not update public.profiles directly:", dbErr);
+      // Use the saved profile returned by the server to update the form
+      if (savedProfile.display_name !== undefined && savedProfile.display_name !== null) {
+        setDisplayName(savedProfile.display_name);
+      }
+      if (savedProfile.timezone) {
+        setTimezone(savedProfile.timezone);
       }
 
-      // 3. Sync through backend API endpoint if reachable
-      try {
-        await requestApi("/api/auth/profile", {
-          method: "PATCH",
-          body: JSON.stringify({
-            display_name: trimmed,
-            timezone: timezone.trim() || "Asia/Kolkata",
-          }),
-        });
-      } catch (beErr) {
-        console.debug("Backend profile sync notice:", beErr);
-      }
-
+      // Refresh the user session in AuthContext so sidebar/header reflects the updated metadata
       await refreshUser();
-      setProfileNotice({
-        tone: "success",
-        text: "Your profile details have been saved successfully.",
-      });
+
+      // Check whether auth metadata sync succeeded or was partial
+      if (savedProfile.auth_metadata_synced === false) {
+        setProfileNotice({
+          tone: "warning",
+          text: "Profile saved to database, but identity metadata sync failed. Display name may not reflect in all views until your next sign in.",
+        });
+      } else {
+        setProfileNotice({
+          tone: "success",
+          text: "Your profile details have been saved successfully.",
+        });
+      }
     } catch (err: unknown) {
+      // Keep the entered values and show a retryable error if the request fails
       const msg =
-        err instanceof Error ? err.message : "Failed to update profile details.";
+        err instanceof Error ? err.message : "Failed to update profile details. Please try again.";
       setProfileNotice({ tone: "error", text: msg });
     } finally {
       setProfileLoading(false);

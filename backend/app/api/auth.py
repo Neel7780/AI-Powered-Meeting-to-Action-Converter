@@ -164,6 +164,7 @@ class ProfileResponse(BaseModel):
     display_name: str | None = None
     timezone: str = "Asia/Kolkata"
     avatar_url: str | None = None
+    auth_metadata_synced: bool = True
 
 
 class UpdateProfileRequest(BaseModel):
@@ -198,6 +199,7 @@ async def get_current_user_profile(user: CurrentUser = Depends(get_current_user)
         display_name=row.get("display_name"),
         timezone=row.get("timezone") or "Asia/Kolkata",
         avatar_url=row.get("avatar_url"),
+        auth_metadata_synced=True,
     )
 
 
@@ -232,6 +234,7 @@ async def update_current_user_profile(
         updates["timezone"] = trimmed_tz
 
     client = get_supabase_client()
+    auth_metadata_synced = True
 
     if updates:
         try:
@@ -250,6 +253,19 @@ async def update_current_user_profile(
                     {"user_metadata": {"display_name": updates["display_name"], "full_name": updates["display_name"]}},
                 )
             except Exception as auth_err:
-                logger.debug("Failed to sync display_name to auth user_metadata: %s", auth_err)
+                logger.warning(
+                    "Failed to sync display_name to auth user_metadata for user %s: %s",
+                    user.id,
+                    auth_err,
+                )
+                auth_metadata_synced = False
 
-    return await get_current_user_profile(user)
+    profile = await get_current_user_profile(user)
+    return ProfileResponse(
+        id=profile.id,
+        email=profile.email,
+        display_name=profile.display_name or updates.get("display_name"),
+        timezone=profile.timezone or updates.get("timezone", "Asia/Kolkata"),
+        avatar_url=profile.avatar_url,
+        auth_metadata_synced=auth_metadata_synced,
+    )
