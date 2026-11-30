@@ -13,6 +13,8 @@ interface NavbarProps {
 
 const titles: Record<string, string> = {
   "/dashboard": "Overview",
+  "/activity": "Activity",
+  "/activity-inbox": "Activity",
   "/workspace-chat": "Workspace Chat",
   "/meetings": "Meetings",
   "/tasks": "Tasks",

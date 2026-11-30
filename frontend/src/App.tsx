@@ -71,6 +71,17 @@ function App() {
           }
         />
 
+        {/* /activity — Slack-like Activity Feed & Updates */}
+        <Route
+          path="/activity"
+          element={
+            <ProtectedRoute>
+              <Dashboard />
+            </ProtectedRoute>
+          }
+        />
+        <Route path="/activity-inbox" element={<Navigate to="/activity" replace />} />
+
         {/* /meetings — Create Meeting form embedded in Dashboard layout */}
         <Route
           path="/meetings"
