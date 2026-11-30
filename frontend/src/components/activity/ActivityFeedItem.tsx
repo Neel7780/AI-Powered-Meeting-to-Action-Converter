@@ -37,6 +37,8 @@ export const ActivityFeedItem: React.FC<ActivityFeedItemProps> = ({ item, isSele
         return <Clock className="size-3.5 text-rose-400" />;
       case 'thread':
         return <MessageSquare className="size-3.5 text-purple-400" />;
+      case 'chat':
+        return <MessageSquare className="size-3.5 text-indigo-400" />;
       default:
         return <Hash className="size-3.5 text-neutral-400" />;
     }

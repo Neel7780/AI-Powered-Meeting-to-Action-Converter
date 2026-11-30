@@ -1,6 +1,6 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { reviewApi } from './reviewApi';
-import type { ActivityItem } from '../types/activity';
+import type { ActivityItem, ActivityMessageItem, ActivityType } from '../types/activity';
 
 const READ_STORAGE_KEY = 'actionpulse.activity_read_ids';
 
@@ -377,9 +377,72 @@ export function getSampleActivities(): ActivityItem[] {
   }));
 }
 
+/**
+ * Helper to determine whether a message mentions the signed-in member.
+ * Strips valid email addresses first to prevent emails from falsely registering as @ mentions.
+ */
+export function isMentionOfUser(
+  content: string,
+  currentUser?: { id?: string; email?: string; user_metadata?: { display_name?: string; full_name?: string } } | null
+): boolean {
+  if (!content || !currentUser) return false;
+
+  // 1. Strip valid email addresses so text like "test@example.com" or "user@domain.com" is never treated as a mention
+  const withoutEmails = content.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '');
+  if (!withoutEmails.includes('@')) return false;
+
+  const candidates: string[] = [];
+  if (currentUser.id) candidates.push(currentUser.id.toLowerCase());
+
+  const displayName = currentUser.user_metadata?.display_name;
+  if (displayName) {
+    const trimmed = displayName.trim().toLowerCase();
+    candidates.push(trimmed);
+    const firstName = trimmed.split(/\s+/)[0];
+    if (firstName && firstName.length > 1) candidates.push(firstName);
+  }
+
+  const fullName = currentUser.user_metadata?.full_name;
+  if (fullName) {
+    const trimmed = fullName.trim().toLowerCase();
+    candidates.push(trimmed);
+    const firstName = trimmed.split(/\s+/)[0];
+    if (firstName && firstName.length > 1) candidates.push(firstName);
+  }
+
+  if (currentUser.email) {
+    const prefix = currentUser.email.split('@')[0]?.toLowerCase();
+    if (prefix && prefix.length > 1) candidates.push(prefix);
+  }
+
+  // Generic workspace broadcast mentions
+  candidates.push('here', 'channel', 'everyone');
+
+  // Check mention patterns: @name, @[Full Name], <@user_id>
+  const mentionRegex = /(?:^|\s)@(?:\[([^\]]+)\]|([a-zA-Z0-9_\-\.]+))|<@([a-zA-Z0-9_\-]+)>/g;
+  let match;
+  while ((match = mentionRegex.exec(withoutEmails)) !== null) {
+    const target = (match[1] || match[2] || match[3] || '').toLowerCase().trim();
+    if (!target) continue;
+    if (candidates.some((c) => target === c || target.startsWith(c))) {
+      return true;
+    }
+  }
+
+  for (const c of candidates) {
+    const escaped = c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const directRegex = new RegExp(`(?:^|\\s)@${escaped}(?=[,.:;!?\\s]|$)`, 'i');
+    if (directRegex.test(withoutEmails)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export async function fetchWorkspaceActivities(
   workspaceId?: string,
-  options?: { includeDemo?: boolean }
+  options?: { includeDemo?: boolean; currentUser?: any }
 ): Promise<ActivityItem[]> {
   const readIds = getStoredReadIds();
 
@@ -406,7 +469,7 @@ export async function fetchWorkspaceActivities(
     throw new Error(meetingsError.message || 'Failed to load workspace meetings');
   }
 
-  // 2. Fetch real tasks with approaching deadlines
+  // 2. Fetch real tasks with approaching deadlines and dependency links
   const { data: dbTasks, error: tasksError } = await supabase
     .from('tasks')
     .select(`
@@ -416,6 +479,7 @@ export async function fetchWorkspaceActivities(
       deadline_utc,
       priority,
       status,
+      blocked_by,
       source_excerpt,
       meetings ( id, title )
     `)
@@ -427,20 +491,21 @@ export async function fetchWorkspaceActivities(
     throw new Error(tasksError.message || 'Failed to load workspace tasks');
   }
 
-  // 3. Fetch recent workspace messages
+  // 3. Fetch recent workspace messages with sender & conversation details
   const { data: dbMessages, error: messagesError } = await supabase
     .from('messages')
     .select(`
       id,
       conversation_id,
+      parent_id,
       content,
       created_at,
-      sender:profiles!sender_id ( id, display_name, avatar_url ),
+      sender:profiles!sender_id ( id, display_name, email, avatar_url ),
       conversations ( id, name, type )
     `)
     .eq('workspace_id', workspaceId)
     .order('created_at', { ascending: false })
-    .limit(25);
+    .limit(30);
 
   if (messagesError) {
     throw new Error(messagesError.message || 'Failed to load workspace messages');
@@ -448,45 +513,78 @@ export async function fetchWorkspaceActivities(
 
   const dynamicActivities: ActivityItem[] = [];
 
-  // Map DB messages
+  // Map DB messages: accurately classify into @mentions, thread replies, DMs, and channel posts
   if (dbMessages && dbMessages.length > 0) {
     for (const m of dbMessages) {
-      const senderName = (m.sender as any)?.display_name || 'Team Member';
-      const convName = (m.conversations as any)?.name || 'general';
-      const isMention = m.content.includes('@');
+      const senderName = (m.sender as any)?.display_name || (m.sender as any)?.email?.split('@')[0] || 'Team Member';
+      const conv = m.conversations as any;
+      const convType = conv?.type as 'channel' | 'dm' | undefined;
+      const convName = conv?.name || (convType === 'dm' ? 'Direct Message' : 'general');
+      const isUserMention = isMentionOfUser(m.content, options?.currentUser);
+      const isReply = Boolean(m.parent_id);
+
+      let itemType: ActivityType;
+      let title: string;
+      let label: string;
+      const sourceContextType: 'channel' | 'dm' = convType === 'dm' ? 'dm' : 'channel';
+
+      if (isUserMention) {
+        itemType = 'mention';
+        title = `Mention from ${senderName} in ${convType === 'dm' ? 'Direct Message' : '#' + convName}`;
+        label = `@ Mention in ${convType === 'dm' ? 'DM' : '#' + convName}`;
+      } else if (isReply) {
+        itemType = 'thread';
+        title = `Thread reply from ${senderName} in #${convName}`;
+        label = `Reply in #${convName}`;
+      } else if (convType === 'dm') {
+        itemType = 'chat'; // DMs tab
+        title = `Direct Message from ${senderName}`;
+        label = `Direct Message with ${senderName}`;
+      } else {
+        itemType = 'channel'; // Ordinary channel post
+        title = `Message from ${senderName} in #${convName}`;
+        label = `#${convName}`;
+      }
+
       dynamicActivities.push({
         id: `db-msg-${m.id}`,
-        type: isMention ? 'mention' : 'chat',
-        title: `${isMention ? 'Mention' : 'Message'} from ${senderName} in #${convName}`,
+        type: itemType,
+        title,
         actor: {
           id: (m.sender as any)?.id || 'unknown',
           name: senderName,
+          avatarUrl: (m.sender as any)?.avatar_url || undefined,
           initials: senderName.charAt(0).toUpperCase(),
-          color: 'bg-indigo-600 text-white',
+          color: convType === 'dm' ? 'bg-indigo-600 text-white' : 'bg-purple-600 text-white',
         },
         timestamp: m.created_at,
         displayTime: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         dateGroup: formatDateGroup(m.created_at),
         content: m.content,
         sourceContext: {
-          type: 'channel',
+          type: sourceContextType,
           id: m.conversation_id,
-          name: convName,
-          label: `${isMention ? '@ Mention' : 'Message'} in #${convName}`,
+          name: convType === 'dm' ? senderName : convName,
+          label,
         },
         isRead: readIds.has(`db-msg-${m.id}`),
         meta: {
           messageId: m.id,
           conversationId: m.conversation_id,
+          parentId: m.parent_id,
           channelName: convName,
+          isMention: isUserMention,
+          isDm: convType === 'dm',
+          isThreadReply: isReply,
           messagesThread: [
             {
               id: m.id,
               sender: {
                 id: (m.sender as any)?.id || 'unknown',
                 name: senderName,
+                avatarUrl: (m.sender as any)?.avatar_url || undefined,
                 initials: senderName.charAt(0).toUpperCase(),
-                color: 'bg-indigo-600 text-white',
+                color: convType === 'dm' ? 'bg-indigo-600 text-white' : 'bg-purple-600 text-white',
               },
               time: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
               dateGroup: formatDateGroup(m.created_at),
@@ -535,7 +633,7 @@ export async function fetchWorkspaceActivities(
     }
   }
 
-  // Map DB tasks with deadlines
+  // Map DB tasks with deadlines and prerequisites
   if (dbTasks && dbTasks.length > 0) {
     for (const t of dbTasks) {
       const dl = t.deadline_utc ? new Date(t.deadline_utc) : null;
@@ -565,6 +663,7 @@ export async function fetchWorkspaceActivities(
           taskId: t.id,
           taskPriority: t.priority,
           taskStatus: t.status,
+          blockedBy: t.blocked_by,
           deadlineUtc: t.deadline_utc,
           sourceExcerpt: t.source_excerpt,
         },
@@ -576,6 +675,94 @@ export async function fetchWorkspaceActivities(
   dynamicActivities.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
   return dynamicActivities;
+}
+
+/**
+ * Loads the actual thread or recent conversation messages for an activity selection.
+ */
+export async function fetchActivityThread(activity: ActivityItem): Promise<ActivityMessageItem[]> {
+  if (!isSupabaseConfigured || !activity.meta?.conversationId) {
+    return activity.meta?.messagesThread || [];
+  }
+
+  const conversationId = activity.meta.conversationId;
+  const parentId = activity.meta.parentId;
+  const messageId = activity.meta.messageId;
+
+  try {
+    const rootThreadId = parentId || messageId;
+    if (rootThreadId) {
+      const { data: threadData } = await supabase
+        .from('messages')
+        .select(`
+          id,
+          content,
+          created_at,
+          parent_id,
+          sender:profiles!sender_id ( id, display_name, email, avatar_url )
+        `)
+        .eq('conversation_id', conversationId)
+        .or(`id.eq.${rootThreadId},parent_id.eq.${rootThreadId}`)
+        .order('created_at', { ascending: true });
+
+      if (threadData && threadData.length > 1) {
+        return threadData.map((m: any) => {
+          const senderName = m.sender?.display_name || m.sender?.email?.split('@')[0] || 'Team Member';
+          return {
+            id: m.id,
+            sender: {
+              id: m.sender?.id || 'unknown',
+              name: senderName,
+              avatarUrl: m.sender?.avatar_url || undefined,
+              initials: senderName.charAt(0).toUpperCase(),
+              color: 'bg-indigo-600 text-white',
+            },
+            time: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            dateGroup: formatDateGroup(m.created_at),
+            content: m.content,
+          };
+        });
+      }
+    }
+
+    // Load recent conversation messages as the thread view
+    const { data: convMsgs, error } = await supabase
+      .from('messages')
+      .select(`
+        id,
+        content,
+        created_at,
+        parent_id,
+        sender:profiles!sender_id ( id, display_name, email, avatar_url )
+      `)
+      .eq('conversation_id', conversationId)
+      .order('created_at', { ascending: true })
+      .limit(30);
+
+    if (error || !convMsgs || convMsgs.length === 0) {
+      return activity.meta?.messagesThread || [];
+    }
+
+    return convMsgs.map((m: any) => {
+      const senderName = m.sender?.display_name || m.sender?.email?.split('@')[0] || 'Team Member';
+      return {
+        id: m.id,
+        sender: {
+          id: m.sender?.id || 'unknown',
+          name: senderName,
+          avatarUrl: m.sender?.avatar_url || undefined,
+          initials: senderName.charAt(0).toUpperCase(),
+          color: 'bg-indigo-600 text-white',
+        },
+        time: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        dateGroup: formatDateGroup(m.created_at),
+        content: m.content,
+      };
+    });
+  } catch (err) {
+    console.warn('[ActivityService] fetchActivityThread error:', err);
+    return activity.meta?.messagesThread || [];
+  }
 }
 
 export function markActivityAsRead(activityId: string): void {
@@ -590,37 +777,22 @@ export function markAllActivitiesAsRead(activityIds: string[]): void {
   saveStoredReadIds(readIds);
 }
 
+/**
+ * Updates task status via the existing FastAPI status API as the single source of truth.
+ * Rejects with backend error (e.g. prerequisite not met) without attempting direct DB fallbacks.
+ */
 export async function updateActivityTaskStatus(
   workspaceId: string | undefined,
   taskId: string,
   newStatus: 'todo' | 'in_progress' | 'blocked' | 'done'
-): Promise<boolean> {
-  if (!isSupabaseConfigured) return true;
-
-  let backendUpdated = false;
-  if (workspaceId) {
-    try {
-      await reviewApi.updateTaskStatus(workspaceId, taskId, newStatus);
-      backendUpdated = true;
-    } catch (apiErr) {
-      console.warn('[ActivityService] reviewApi.updateTaskStatus fallback:', apiErr);
-    }
+): Promise<any> {
+  if (!workspaceId) {
+    throw new Error('Workspace ID is required to update task status');
   }
 
-  if (!backendUpdated) {
-    // Only update status — client grant does not permit writing updated_at directly
-    const { error } = await supabase
-      .from('tasks')
-      .update({ status: newStatus })
-      .eq('id', taskId);
-
-    if (error) {
-      console.error('[ActivityService] Direct task status update error:', error);
-      throw new Error(error.message || 'Failed to update task status in database');
-    }
-  }
-
-  return true;
+  // Call the existing FastAPI status API - the only live write path
+  const response = await reviewApi.updateTaskStatus(workspaceId, taskId, newStatus);
+  return response;
 }
 
 function formatDateGroup(dateString: string): string {

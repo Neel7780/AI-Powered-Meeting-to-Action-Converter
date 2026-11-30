@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   AlertCircle,
   CheckCheck,
@@ -38,14 +38,35 @@ export default function ActivityPage() {
   });
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
+  // Active request counter to avoid race conditions when switching workspaces
+  const activeRequestIdRef = useRef<number>(0);
+
   // Load activities on mount and whenever currentWorkspace or isDemoMode changes
   const loadActivities = async (refresh = false) => {
-    if (refresh) setIsRefreshing(true);
-    else setIsLoading(true);
+    const requestId = ++activeRequestIdRef.current;
+    const targetWorkspaceId = currentWorkspace?.id;
+
+    if (!refresh) {
+      // Immediately clear previous feed and selection on workspace switch
+      setActivities([]);
+      setSelectedActivityId(null);
+      setIsLoading(true);
+    } else {
+      setIsRefreshing(true);
+    }
     setLoadError(null);
 
     try {
-      const data = await fetchWorkspaceActivities(currentWorkspace?.id, { includeDemo: isDemoMode });
+      const data = await fetchWorkspaceActivities(targetWorkspaceId, {
+        includeDemo: isDemoMode,
+        currentUser: user,
+      });
+
+      // Discard slower/stale response if another request has started
+      if (requestId !== activeRequestIdRef.current) {
+        return;
+      }
+
       setActivities(data);
       if (data.length > 0) {
         if (!selectedActivityId || !data.some((d) => d.id === selectedActivityId)) {
@@ -55,19 +76,26 @@ export default function ActivityPage() {
         setSelectedActivityId(null);
       }
     } catch (err: any) {
+      // Discard stale error if workspace changed in the meantime
+      if (requestId !== activeRequestIdRef.current) {
+        return;
+      }
+
       console.error('[ActivityPage] Failed to load activities:', err);
       setLoadError(err?.message || 'Failed to load workspace activity');
       setActivities([]);
       setSelectedActivityId(null);
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (requestId === activeRequestIdRef.current) {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
     }
   };
 
   useEffect(() => {
     loadActivities();
-  }, [currentWorkspace?.id, isDemoMode]);
+  }, [currentWorkspace?.id, isDemoMode, user?.id]);
 
   // Handle item selection & mark as read
   const handleSelectActivity = (item: ActivityItem) => {
@@ -185,35 +213,67 @@ export default function ActivityPage() {
     taskId: string,
     newStatus: 'todo' | 'in_progress' | 'blocked' | 'done'
   ): Promise<void> => {
-    // Await database write — if it fails, error will throw, detail pane shows feedback, and state remains unchanged
-    await updateActivityTaskStatus(currentWorkspace?.id, taskId, newStatus);
+    // Single live write path: if rejected, this throws, detail pane renders error feedback, and state remains unchanged
+    const savedResult = await updateActivityTaskStatus(currentWorkspace?.id, taskId, newStatus);
+    const confirmedStatus = (savedResult?.status as 'todo' | 'in_progress' | 'blocked' | 'done') || newStatus;
 
-    // Apply saved result only after confirmed success
-    setActivities((prev) =>
-      prev.map((act) => {
+    // Apply saved result only after confirmed success, and update downstream dependent tasks
+    setActivities((prev) => {
+      const target = prev.find((act) => act.meta?.taskId === taskId);
+      const prevStatus = target?.meta?.taskStatus;
+
+      return prev.map((act) => {
         if (act.meta?.taskId === taskId) {
           return {
             ...act,
             meta: {
               ...act.meta,
-              taskStatus: newStatus,
+              taskStatus: confirmedStatus,
+            },
+          };
+        }
+        // Auto-unblock downstream tasks if completed
+        if (confirmedStatus === 'done' && act.meta?.blockedBy === taskId && act.meta?.taskStatus === 'blocked') {
+          return {
+            ...act,
+            meta: {
+              ...act.meta,
+              taskStatus: 'todo',
+            },
+          };
+        }
+        // Re-block downstream tasks if previously done task was moved back
+        if (prevStatus === 'done' && confirmedStatus !== 'done' && act.meta?.blockedBy === taskId) {
+          return {
+            ...act,
+            meta: {
+              ...act.meta,
+              taskStatus: 'blocked',
             },
           };
         }
         return act;
-      })
-    );
+      });
+    });
   };
 
   // Filter activities by tab, unread status, and search query
   const filteredActivities = useMemo(() => {
     return activities.filter((item) => {
       // Tab filter
-      if (activeTab === 'mention' && item.type !== 'mention') return false;
-      if (activeTab === 'chat' && item.type !== 'chat') return false;
-      if (activeTab === 'meeting' && item.type !== 'meeting') return false;
-      if (activeTab === 'deadline' && item.type !== 'deadline') return false;
-      if (activeTab === 'thread' && item.type !== 'thread') return false;
+      if (activeTab === 'mention') {
+        if (item.type !== 'mention' && !item.meta?.isMention) return false;
+      } else if (activeTab === 'chat') {
+        // DMs tab: strictly DMs
+        if (item.type !== 'chat') return false;
+      } else if (activeTab === 'thread') {
+        // Threads tab: replies
+        if (item.type !== 'thread' && !item.meta?.parentId) return false;
+      } else if (activeTab === 'meeting') {
+        if (item.type !== 'meeting') return false;
+      } else if (activeTab === 'deadline') {
+        if (item.type !== 'deadline') return false;
+      }
 
       // Unread filter
       if (unreadOnly && item.isRead) return false;

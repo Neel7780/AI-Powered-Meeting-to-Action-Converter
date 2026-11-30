@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Bold,
@@ -24,6 +24,8 @@ import {
   Video,
 } from 'lucide-react';
 import type { ActivityItem, ActivityMessageItem } from '../../types/activity';
+import { fetchActivityThread } from '../../services/activityService';
+import { isSupabaseConfigured } from '../../lib/supabase';
 import { Button } from '../ui/button';
 
 interface ActivityDetailPaneProps {
@@ -40,13 +42,85 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
   onBackMobile,
 }) => {
   const navigate = useNavigate();
-  const [replyText, setReplyText] = useState('');
+
+  // Scoped draft state: keyed by conversation ID (or item ID) so drafts do not leak across conversations
+  const draftScopeKey = activity?.meta?.conversationId || activity?.id || '';
+  const [draftsByScope, setDraftsByScope] = useState<Record<string, string>>({});
+  const replyText = draftScopeKey ? draftsByScope[draftScopeKey] || '' : '';
+
+  const setReplyText = (valOrUpdater: string | ((prev: string) => string)) => {
+    if (!draftScopeKey) return;
+    setDraftsByScope((prev) => {
+      const currentVal = prev[draftScopeKey] || '';
+      const nextVal = typeof valOrUpdater === 'function' ? valOrUpdater(currentVal) : valOrUpdater;
+      return {
+        ...prev,
+        [draftScopeKey]: nextVal,
+      };
+    });
+  };
+
   const [isStarred, setIsStarred] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+
+  // Local thread messages loaded on selection
+  const [threadMessages, setThreadMessages] = useState<ActivityMessageItem[]>(
+    () => activity?.meta?.messagesThread || []
+  );
+
+  // Clear errors when selected activity/conversation changes
+  useEffect(() => {
+    setSendError(null);
+    setStatusError(null);
+  }, [draftScopeKey]);
+
+  // Load actual conversation thread when activity selection changes
+  useEffect(() => {
+    let isMounted = true;
+    if (activity) {
+      setThreadMessages(
+        activity.meta?.messagesThread && activity.meta.messagesThread.length > 0
+          ? activity.meta.messagesThread
+          : [
+              {
+                id: activity.id,
+                sender: activity.actor,
+                time: activity.displayTime,
+                dateGroup: activity.dateGroup,
+                content: activity.content,
+                replyCount: activity.repliesCount,
+              },
+            ]
+      );
+
+      if (activity.meta?.conversationId && isSupabaseConfigured) {
+        fetchActivityThread(activity)
+          .then((msgs) => {
+            if (isMounted && msgs.length > 0) {
+              setThreadMessages(msgs);
+            }
+          })
+          .catch((err) => {
+            console.warn('[ActivityDetailPane] Failed to load full thread:', err);
+          });
+      }
+    }
+
+    return () => {
+      isMounted = false;
+    };
+  }, [activity?.id, activity?.meta?.conversationId]);
+
+  // Keep thread in sync if new messages are appended to activity.meta.messagesThread (e.g. from parent reply)
+  useEffect(() => {
+    if (activity?.meta?.messagesThread && activity.meta.messagesThread.length > threadMessages.length) {
+      setThreadMessages(activity.meta.messagesThread);
+    }
+  }, [activity?.meta?.messagesThread]);
 
   if (!activity) {
     return (
@@ -167,20 +241,6 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
       </div>
     );
   };
-
-  const threadMessages: ActivityMessageItem[] =
-    activity.meta?.messagesThread && activity.meta.messagesThread.length > 0
-      ? activity.meta.messagesThread
-      : [
-          {
-            id: activity.id,
-            sender: activity.actor,
-            time: activity.displayTime,
-            dateGroup: activity.dateGroup,
-            content: activity.content,
-            replyCount: activity.repliesCount,
-          },
-        ];
 
   return (
     <div
@@ -394,7 +454,7 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
 
               {/* Status Switcher Buttons */}
               <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-black/40 p-1">
-                {(['todo', 'in_progress', 'done'] as const).map((st) => {
+                {(['todo', 'in_progress', 'blocked', 'done'] as const).map((st) => {
                   const isActive = (activity.meta?.taskStatus || 'in_progress') === st;
                   return (
                     <button
@@ -404,7 +464,9 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
                       onClick={() => handleStatusChange(st)}
                       className={`rounded px-2.5 py-1 text-xs font-medium capitalize transition-all ${
                         isActive
-                          ? 'bg-rose-600 text-white shadow-sm'
+                          ? st === 'blocked'
+                            ? 'bg-amber-600 text-white shadow-sm'
+                            : 'bg-rose-600 text-white shadow-sm'
                           : 'text-neutral-400 hover:text-white'
                       } ${updatingStatus ? 'opacity-50 cursor-not-allowed' : ''}`}
                     >

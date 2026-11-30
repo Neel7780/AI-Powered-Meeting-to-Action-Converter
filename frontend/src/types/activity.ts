@@ -1,4 +1,4 @@
-export type ActivityType = 'mention' | 'chat' | 'meeting' | 'deadline' | 'thread';
+export type ActivityType = 'mention' | 'chat' | 'meeting' | 'deadline' | 'thread' | 'channel';
 
 export interface ActivityActor {
   id: string;
@@ -40,8 +40,12 @@ export interface ActivityItem {
     // Chat context
     messageId?: string;
     conversationId?: string;
+    parentId?: string | null;
     channelName?: string;
     messagesThread?: ActivityMessageItem[];
+    isMention?: boolean;
+    isDm?: boolean;
+    isThreadReply?: boolean;
     // Meeting context
     meetingId?: string;
     startsAt?: string;
@@ -52,6 +56,7 @@ export interface ActivityItem {
     attendees?: Array<{ name: string; avatarUrl?: string; status?: 'accepted' | 'tentative' | 'pending' }>;
     // Task / Deadline context
     taskId?: string;
+    blockedBy?: string | null;
     taskPriority?: 'low' | 'normal' | 'high' | 'urgent';
     taskStatus?: 'todo' | 'in_progress' | 'blocked' | 'done';
     deadlineUtc?: string;
