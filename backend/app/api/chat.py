@@ -144,13 +144,13 @@ def chat_message(
     # 1. Enforce RBAC
     require_role(payload.workspace_id, WORKSPACE_ROLES, user)
 
-    # 2. If meeting_id is supplied, verify it belongs to this workspace
+    # 2. If meeting_id is supplied, verify it belongs to this workspace and check visibility
     if payload.meeting_id:
         try:
             db = get_supabase_client()
             resp = (
                 db.table("meetings")
-                .select("id, workspace_id")
+                .select("id, workspace_id, visibility, organiser_id")
                 .eq("id", str(payload.meeting_id))
                 .execute()
             )
@@ -160,6 +160,23 @@ def chat_message(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Meeting not found or does not belong to specified workspace",
                 )
+            meeting_row = data[0]
+            if meeting_row.get("visibility") == "private":
+                uid = str(user.id)
+                if str(meeting_row.get("organiser_id")) != uid:
+                    part = (
+                        db.table("meeting_participants")
+                        .select("id")
+                        .eq("meeting_id", str(payload.meeting_id))
+                        .eq("user_id", uid)
+                        .limit(1)
+                        .execute()
+                    )
+                    if not (part.data and len(part.data) > 0):
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Meeting not found or does not belong to specified workspace",
+                        )
         except HTTPException:
             raise
         except Exception as exc:

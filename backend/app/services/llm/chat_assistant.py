@@ -224,7 +224,7 @@ def _load_workspace_meeting_data(
         # 1. Fetch meetings
         meetings_query = (
             db.table("meetings")
-            .select("id, title, starts_at, timezone, organiser_id, visibility, status, lifecycle")
+            .select("id, title, starts_at, timezone, organiser_id, visibility, status, lifecycle, ai_processing")
             .eq("workspace_id", str_workspace_id)
             .neq("lifecycle", "deleted")
         )
@@ -264,42 +264,51 @@ def _load_workspace_meeting_data(
             m["participants"] = participants_by_meeting.get(m["id"], [])
             accessible_meetings.append(m)
 
-        if not accessible_meetings:
+        # CRITICAL PRIVACY GATE (Sprint 3 No-AI Mode):
+        # AI models must never see No-AI meetings, their titles, tasks, quotes, or transcripts.
+        # Filter No-AI meetings out of the model context first!
+        ai_accessible_meetings = [
+            m for m in accessible_meetings if m.get("ai_processing", True) is not False
+        ]
+
+        if not ai_accessible_meetings:
             if settings.ENVIRONMENT == "development" and str(user_id) == str(DEV_USER_ID):
                 return _get_demo_meeting_data(workspace_id, meeting_id)
             return [], [], [], []
 
-        accessible_ids = [m["id"] for m in accessible_meetings]
+        ai_meeting_ids = [m["id"] for m in ai_accessible_meetings]
 
-        # 2. Fetch confirmed tasks
+        # 2. Fetch confirmed tasks (strictly filtered to AI-accessible meetings)
         tasks_query = (
             db.table("tasks")
             .select("id, meeting_id, title, description, deadline_utc, priority, status, source_excerpt, external_owner_label, created_at")
             .eq("workspace_id", str_workspace_id)
+            .in_("meeting_id", ai_meeting_ids)
             .order("created_at", desc=True)
         )
-        if meeting_id is not None:
-            tasks_query = tasks_query.in_("meeting_id", accessible_ids)
         tasks_resp = tasks_query.execute()
         raw_tasks = tasks_resp.data or []
 
-        # 3. Fetch candidate extracted items (decisions, actions, notes)
+        # 3. Fetch candidate extracted items (strictly filtered to AI-accessible meetings)
         items_resp = (
             db.table("extracted_items")
             .select("id, meeting_id, type, task, owner_name, owner_user_id, deadline_raw, deadline_utc, priority, source_excerpt, review_status, uncertainty_flag")
-            .in_("meeting_id", accessible_ids)
+            .in_("meeting_id", ai_meeting_ids)
             .execute()
         )
         extracted_items = items_resp.data or []
 
-        # 4. Fetch transcripts and segment summaries
-        transcripts_resp = (
-            db.table("transcripts")
-            .select("id, meeting_id, canonical_text, raw_text")
-            .in_("meeting_id", accessible_ids)
-            .execute()
-        )
-        raw_transcripts = transcripts_resp.data or []
+        # 4. Fetch transcripts and segment summaries (strictly filtered to AI-accessible meetings)
+        if ai_meeting_ids:
+            transcripts_resp = (
+                db.table("transcripts")
+                .select("id, meeting_id, canonical_text, raw_text")
+                .in_("meeting_id", ai_meeting_ids)
+                .execute()
+            )
+            raw_transcripts = transcripts_resp.data or []
+        else:
+            raw_transcripts = []
 
         # 5. Fetch task assignees and user profiles for participants, assignees, and extracted items
         task_ids = [t["id"] for t in raw_tasks]
@@ -361,7 +370,7 @@ def _load_workspace_meeting_data(
             if not it.get("owner_name") and it.get("owner_user_id"):
                 it["owner_name"] = profiles_by_id.get(str(it["owner_user_id"]))
 
-        return accessible_meetings, raw_tasks, extracted_items, raw_transcripts
+        return ai_accessible_meetings, raw_tasks, extracted_items, raw_transcripts
     except Exception as exc:
         logger.error("Database query error in _load_workspace_meeting_data: %s", exc)
         if settings.ENVIRONMENT == "development" and str(user_id) == str(DEV_USER_ID):
@@ -570,6 +579,60 @@ def answer_workspace_chat(
 ) -> ChatResponse:
     """Main entrypoint for grounded chatbot queries."""
     db = get_supabase_client()
+
+    # CRITICAL PRIVACY GATE (Sprint 3 No-AI Mode):
+    # A query scoped to a No-AI meeting makes zero model calls and displays a clear message,
+    # but ONLY after applying private meeting visibility rules (anti-enumeration & privacy leak protection).
+    if meeting_id is not None:
+        try:
+            m_chk = (
+                db.table("meetings")
+                .select("id, workspace_id, ai_processing, visibility, organiser_id")
+                .eq("id", str(meeting_id))
+                .execute()
+            )
+            m_data = m_chk.data or []
+            if not m_data or str(m_data[0].get("workspace_id")) != str(workspace_id):
+                return ChatResponse(
+                    answer="No accessible meetings or transcripts found in this workspace.",
+                    citations=[],
+                    suggested_followups=["Create a meeting and upload a transcript to get started."],
+                    meeting_context_count=0
+                )
+
+            m_row = m_data[0]
+            if m_row.get("visibility") == "private":
+                is_organiser = str(m_row.get("organiser_id")) == str(user_id)
+                is_participant = False
+                if not is_organiser:
+                    part_chk = (
+                        db.table("meeting_participants")
+                        .select("id")
+                        .eq("meeting_id", str(meeting_id))
+                        .eq("user_id", str(user_id))
+                        .limit(1)
+                        .execute()
+                    )
+                    is_participant = bool(part_chk.data)
+                if not (is_organiser or is_participant):
+                    # Callers without view access get the exact same response as a missing meeting
+                    return ChatResponse(
+                        answer="No accessible meetings or transcripts found in this workspace.",
+                        citations=[],
+                        suggested_followups=["Create a meeting and upload a transcript to get started."],
+                        meeting_context_count=0
+                    )
+
+            if m_row.get("ai_processing", True) is False:
+                return ChatResponse(
+                    answer="AI processing is disabled for this meeting (No-AI mode). Transcripts and tasks for private No-AI meetings remain strictly confidential and cannot be processed by Copilot.",
+                    citations=[],
+                    suggested_followups=[],
+                    meeting_context_count=0,
+                    session_id=None,
+                )
+        except Exception as exc:
+            logger.warning("Failed to check scoped meeting visibility and AI processing status: %s", exc)
 
     # 1. Fetch grounded context
     meetings, tasks, extracted_items, transcripts = _load_workspace_meeting_data(

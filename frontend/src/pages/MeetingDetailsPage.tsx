@@ -25,18 +25,24 @@ type MeetingData = Awaited<ReturnType<typeof loadMeeting>>;
 function MeetingWorkspace({ data, reload }: { data: MeetingData; reload: () => Promise<void> }) {
   const { meeting, tasks, role } = data;
   const canManage = canOrganise(role);
-  const canReview = canManage && meeting.ai_processing;
+  const canReview = canManage;
   const processing = meeting.status === 'processing';
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useLocation();
   const returnTo = typeof state?.meetingsReturnTo === 'string' && state.meetingsReturnTo.startsWith('/meetings?')
     ? state.meetingsReturnTo : '/meetings';
-  const [initialTab] = useState<Tab>(role === 'organiser' && meeting.pending && meeting.ai_processing && !meeting.needsSpeakers ? 'review' : 'overview');
+  const [initialTab] = useState<Tab>(
+    role === 'organiser' && (
+      (!meeting.ai_processing) ||
+      (meeting.pending && meeting.ai_processing && !meeting.needsSpeakers)
+    ) ? 'review' : 'overview'
+  );
   const [followUp, setFollowUp] = useState(false);
   const [loadSummary, setLoadSummary] = useState(false);
   const desiredTab = searchParams.get('tab') || initialTab;
   const availableTabs = tabs.filter(([id]) => {
-    if (id === 'review' || id === 'follow-up') return canReview;
+    if (id === 'follow-up') return canManage && meeting.ai_processing;
+    if (id === 'review') return canReview;
     if (id === 'speakers') {
       const resumingAudio = desiredTab === 'speakers' && !meeting.transcripts
         && ['processing', 'failed'].includes(meeting.status);
@@ -79,13 +85,18 @@ function MeetingWorkspace({ data, reload }: { data: MeetingData; reload: () => P
       </header>
 
       <nav aria-label="Meeting sections" className="flex flex-wrap gap-1 border-b border-white/10 pb-3">
-        {availableTabs.map(([id, label]) => <Button key={id} asChild size="sm" variant={tab === id ? 'secondary' : 'ghost'}>
-          <Link to={`?tab=${id}`} state={state} aria-current={tab === id ? 'page' : undefined}>
-            {label}
-            {id === 'review' && meeting.pending > 0 && <span className="rounded-full bg-indigo-500/20 px-1.5 text-indigo-200">{meeting.pending}</span>}
-            {id === 'speakers' && meeting.needsSpeakers && <span className="size-1.5 rounded-full bg-amber-400" aria-label="Mapping needed" />}
-          </Link>
-        </Button>)}
+        {availableTabs.map(([id, label]) => {
+          const tabLabel = id === 'review' && !meeting.ai_processing ? 'Assign tasks' : label;
+          return (
+            <Button key={id} asChild size="sm" variant={tab === id ? 'secondary' : 'ghost'}>
+              <Link to={`?tab=${id}`} state={state} aria-current={tab === id ? 'page' : undefined}>
+                {tabLabel}
+                {id === 'review' && meeting.pending > 0 && <span className="rounded-full bg-indigo-500/20 px-1.5 text-indigo-200">{meeting.pending}</span>}
+                {id === 'speakers' && meeting.needsSpeakers && <span className="size-1.5 rounded-full bg-amber-400" aria-label="Mapping needed" />}
+              </Link>
+            </Button>
+          );
+        })}
       </nav>
 
       {processing && (tab === 'overview' || tab === 'chapters' || tab === 'review') && (
@@ -110,6 +121,18 @@ function MeetingWorkspace({ data, reload }: { data: MeetingData; reload: () => P
               <Button onClick={() => setTab('review')}>Review {meeting.pending} {meeting.pending === 1 ? 'action' : 'actions'} <ArrowRight /></Button>
             </section>
           )}
+          {canReview && !meeting.ai_processing && (
+            <section className="dashboard-surface flex flex-wrap items-center justify-between gap-4 rounded-xl border border-indigo-500/25 p-4 sm:p-5">
+              <div className="flex items-center gap-3">
+                <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-indigo-500/10 text-indigo-300"><ListChecks className="size-5" /></span>
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Manual task assignment</h2>
+                  <p className="mt-1 text-sm text-neutral-400">Assign and delegate tasks to workspace members for this private meeting.</p>
+                </div>
+              </div>
+              <Button onClick={() => setTab('review')}>Assign tasks <ArrowRight /></Button>
+            </section>
+          )}
           {meeting.status === 'failed' && transcriptId && canReview && (
             <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/25 p-4 text-sm text-neutral-300">
               Action extraction could not finish.
@@ -132,7 +155,7 @@ function MeetingWorkspace({ data, reload }: { data: MeetingData; reload: () => P
         excerpt={sourceSuggestion?.source_excerpt ?? tasks.find((task) => task.id === searchParams.get('task'))?.source_excerpt}
         onBackToReview={sourceSuggestion && availableTabs.some(([id]) => id === 'review') ? () => setTab('review') : undefined}
         onRefresh={reload} onTab={setTab} />}
-      {tab === 'tasks' && <MeetingTasks tasks={tasks} onRefresh={reload} />}
+      {tab === 'tasks' && <MeetingTasks tasks={tasks} onRefresh={reload} onAssignTask={canManage ? () => setTab('review') : undefined} />}
       {(tab === 'review' || reviewOpened) && canReview && !processing && (
         <div hidden={tab !== 'review'}>
           <MeetingReview meetingId={meeting.id} workspaceId={meeting.workspace_id} onChanged={reload}
