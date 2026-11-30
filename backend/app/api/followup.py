@@ -21,6 +21,7 @@ from app.schemas.followup import (
 )
 from app.services.email import send_meeting_followup
 from app.services.llm.followup_generator import (
+    UnresolvedFollowUpTargetError,
     _render_email_html,
     _render_markdown_body_html,
     generate_meeting_followup,
@@ -65,6 +66,11 @@ def draft_followup(
             tone=payload.tone
         )
         return response
+    except UnresolvedFollowUpTargetError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc)
+        ) from exc
     except Exception as exc:
         logger.error("Failed to generate follow-up draft for meeting %s: %s", meeting_id, exc, exc_info=True)
         raise HTTPException(

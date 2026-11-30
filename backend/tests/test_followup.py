@@ -1,9 +1,10 @@
 """Unit tests for Meeting Follow-Up Drafting and Dispatch API."""
 
 from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from langchain_core.messages import AIMessage
 
 from app.api.followup import draft_followup, send_followup
@@ -58,9 +59,9 @@ def test_draft_followup_team_wide_success():
 
 
 def test_draft_followup_personalized_member_success():
-    """Generating personalized 1-to-1 follow-up targets specific member."""
+    """Generating personalized 1-to-1 follow-up targets specific member and scopes recipient email."""
     meeting_id = uuid4()
-    target_user_id = uuid4()
+    target_user_id = UUID("00000000-0000-0000-0000-000000000002")
     mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
 
     meeting_record = {
@@ -89,6 +90,7 @@ def test_draft_followup_personalized_member_success():
         )
         assert res.target_name == "Bharat Odedara"
         assert res.tone == FollowUpTone.ACTION_FOCUSED
+        assert res.recipient_emails == ["bharat.odedara@workspace.io"]
         assert "Bharat Odedara" in res.content_markdown
         assert res.whatsapp_share_url.startswith("https://wa.me/?text=")
 
@@ -218,3 +220,60 @@ def test_render_email_html_and_whatsapp_preserve_sections_and_tables():
     decoded = urllib.parse.unquote_plus(wa_url.split("text=", 1)[1])
     assert "Build 1-Click WhatsApp share link generator" in decoded
     assert "Harshil Patel" in decoded
+
+
+def test_draft_followup_rejects_unresolved_individual_targets():
+    """Stale target IDs or unknown names raise a clear validation error with no fallback to team emails."""
+    from app.services.llm.followup_generator import (
+        UnresolvedFollowUpTargetError,
+        generate_meeting_followup,
+    )
+
+    meeting_id = uuid4()
+    mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
+    meeting_record = {
+        "id": str(meeting_id),
+        "workspace_id": str(uuid4()),
+        "title": "Sprint 2 Architecture Sync",
+        "status": "ready",
+    }
+
+    with patch("app.api.followup.require_meeting_role", return_value=meeting_record), \
+         patch("app.services.llm.followup_generator.get_supabase_client", side_effect=RuntimeError("offline")), \
+         patch("app.services.llm.followup_generator.create_chat_model") as mock_model:
+        # 1. Stale UUID even with matching display name is rejected with HTTP 422
+        with pytest.raises(HTTPException) as exc_stale:
+            draft_followup(
+                meeting_id=meeting_id,
+                payload=DraftFollowUpRequest(
+                    target_user_id=uuid4(),
+                    target_name="Bharat Odedara",
+                    tone=FollowUpTone.EXECUTIVE,
+                ),
+                user=mock_user,
+            )
+        assert exc_stale.value.status_code == 422
+        assert "could not be resolved" in exc_stale.value.detail
+
+        # 2. Unknown external name is rejected with HTTP 422
+        with pytest.raises(HTTPException) as exc_unknown:
+            draft_followup(
+                meeting_id=meeting_id,
+                payload=DraftFollowUpRequest(
+                    target_user_id=None,
+                    target_name="Unknown Recipient",
+                    tone=FollowUpTone.EXECUTIVE,
+                ),
+                user=mock_user,
+            )
+        assert exc_unknown.value.status_code == 422
+
+        # 3. Direct service call raises UnresolvedFollowUpTargetError (ValueError) without LLM calls
+        with pytest.raises(UnresolvedFollowUpTargetError):
+            generate_meeting_followup(
+                meeting_id=meeting_id,
+                target_user_id=None,
+                target_name="Alex Nonexistent",
+                tone=FollowUpTone.EXECUTIVE,
+            )
+        mock_model.assert_not_called()

@@ -26,6 +26,10 @@ from app.services.llm.bedrock import create_chat_model, llm_is_configured
 logger = logging.getLogger(__name__)
 
 
+class UnresolvedFollowUpTargetError(ValueError):
+    """Raised when a targeted follow-up recipient cannot be matched to a meeting participant."""
+
+
 FOLLOWUP_SYSTEM_PROMPT = """You are ActionPulse Meeting Copilot.
 Your job is to generate accurate, professional, and personalized meeting follow-up communications.
 
@@ -561,18 +565,30 @@ def generate_meeting_followup(
     ctx = _load_meeting_context(meeting_id)
     m_title = ctx.get("title", "Meeting")
 
-    # Determine effective target member name and participant record
-    effective_name = target_name
+    # Determine whether this is an explicit team-wide draft or a targeted 1-to-1 follow-up
+    cleaned_target_name = target_name.strip() if isinstance(target_name, str) else None
+    is_targeted = target_user_id is not None or target_name is not None
+
+    effective_name = None
     target_participant = None
-    for p in ctx.get("participants", []):
-        if target_user_id and str(p.get("user_id")) == str(target_user_id):
-            target_participant = p
-            effective_name = p.get("name")
-            break
-        if not target_user_id and target_name and (p.get("name") or "").strip().lower() == target_name.strip().lower():
-            target_participant = p
-            effective_name = p.get("name")
-            break
+    if is_targeted:
+        if target_user_id is not None:
+            for p in ctx.get("participants", []):
+                if p.get("user_id") is not None and str(p.get("user_id")) == str(target_user_id):
+                    target_participant = p
+                    effective_name = p.get("name")
+                    break
+        elif cleaned_target_name:
+            for p in ctx.get("participants", []):
+                if (p.get("name") or "").strip().lower() == cleaned_target_name.lower():
+                    target_participant = p
+                    effective_name = p.get("name")
+                    break
+
+        if target_participant is None:
+            raise UnresolvedFollowUpTargetError(
+                "Target recipient could not be resolved to a participant of this meeting."
+            )
 
     # Participants list for UI recipient selection
     task_counts = {}
@@ -591,13 +607,14 @@ def generate_meeting_followup(
         for p in ctx.get("participants", [])
     ]
 
-    recipient_emails = [
-        p.get("email") for p in ctx.get("participants", [])
-        if p.get("email")
-    ]
-    if target_participant is not None:
-        # For targeted 1-to-1 follow-ups, do not fall back to emailing everyone else
-        recipient_emails = [target_participant["email"]] if target_participant.get("email") else []
+    if is_targeted:
+        # Individual follow-ups must never fall back to the full attendee list
+        recipient_emails = [target_participant["email"]] if target_participant and target_participant.get("email") else []
+    else:
+        recipient_emails = [
+            p.get("email") for p in ctx.get("participants", [])
+            if p.get("email")
+        ]
 
     # 1. No-AI mode check
     if not ctx.get("ai_processing", True) or not llm_is_configured():
