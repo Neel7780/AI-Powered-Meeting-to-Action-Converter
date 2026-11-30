@@ -1267,10 +1267,11 @@ def get_meeting_tasks(
         client.table("tasks")
         .select("*")
         .eq("meeting_id", str(meeting_id))
+        .is_("extracted_item_id", "null")
         .order("created_at", desc=False)
         .execute()
     )
-    task_rows = tasks_resp.data or []
+    task_rows = [t for t in (tasks_resp.data or []) if t.get("extracted_item_id") is None]
     if not task_rows:
         return []
 
@@ -1329,11 +1330,34 @@ def delete_meeting_task(
     task_id: UUID,
     user: CurrentUser = Depends(get_current_user)
 ) -> dict[str, str]:
-    """Delete a task associated with this meeting. Organiser or admin only."""
+    """Delete a manual task associated with this meeting. Organiser or admin only."""
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
     client = get_supabase_client()
     _check_private_meeting_access(client, meeting, user)
-    client.table("tasks").delete().eq("id", str(task_id)).eq("meeting_id", str(meeting_id)).execute()
+
+    # 1. Fetch task to verify existence, meeting scoping, and manual origin
+    t_resp = (
+        client.table("tasks")
+        .select("id, meeting_id, extracted_item_id")
+        .eq("id", str(task_id))
+        .eq("meeting_id", str(meeting_id))
+        .execute()
+    )
+    task_rows = t_resp.data or []
+    if not task_rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found or does not belong to this meeting",
+        )
+    task_row = task_rows[0]
+    if task_row.get("extracted_item_id") is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot delete an AI-approved task via the manual task deletion endpoint",
+        )
+
+    # 2. Delete the eligible manual task
+    client.table("tasks").delete().eq("id", str(task_id)).eq("meeting_id", str(meeting_id)).is_("extracted_item_id", "null").execute()
     return {"message": f"Task {task_id} deleted successfully"}
 
 

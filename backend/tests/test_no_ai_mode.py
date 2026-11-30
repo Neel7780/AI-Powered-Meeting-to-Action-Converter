@@ -32,15 +32,21 @@ class _MockPackage(types.ModuleType):
         return mock
 
 for _pkg in ["langchain_core", "botocore", "boto3", "langchain_aws", "langchain_google_genai"]:
-    if _pkg not in sys.modules:
-        sys.modules[_pkg] = _MockPackage(_pkg)
+    try:
+        __import__(_pkg)
+    except ImportError:
+        if _pkg not in sys.modules:
+            sys.modules[_pkg] = _MockPackage(_pkg)
 
 for _mod in [
     "langchain_core.messages", "langchain_core.runnables", "langchain_core.prompts",
     "botocore.config", "botocore.stub"
 ]:
-    if _mod not in sys.modules:
-        sys.modules[_mod] = _MockPackage(_mod)
+    try:
+        __import__(_mod)
+    except ImportError:
+        if _mod not in sys.modules:
+            sys.modules[_mod] = _MockPackage(_mod)
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
@@ -345,6 +351,7 @@ def test_get_meeting_details_and_tasks():
     tasks_mock = MagicMock()
     tasks_mock.select.return_value = tasks_mock
     tasks_mock.eq.return_value = tasks_mock
+    tasks_mock.is_.return_value = tasks_mock
     tasks_mock.order.return_value = tasks_mock
     tasks_mock.execute.return_value = MagicMock(data=[{
         "id": str(task_id),
@@ -752,6 +759,8 @@ def test_copilot_scoped_to_no_ai_meeting_makes_zero_model_calls():
     m_table.eq.return_value = m_table
     m_table.execute.return_value = MagicMock(data=[{
         "id": str(no_ai_meeting_id),
+        "workspace_id": str(workspace_id),
+        "organiser_id": str(caller_id),
         "ai_processing": False,
         "visibility": "private",
     }])
@@ -920,6 +929,308 @@ def test_copilot_prompt_excludes_no_ai_titles_and_tasks_with_stub_model():
         assert no_ai_meeting_id not in prompt_content
     finally:
         ca_mod.get_supabase_client = orig_ca_db
+
+
+def test_scoped_copilot_checks_private_visibility_before_no_ai_status():
+    """Acceptance: A workspace member without access gets the same response for a private No-AI
+
+    meeting as for a missing meeting. An authorised caller gets the No-AI message.
+    Both cases make zero model calls.
+    """
+    from app.services.llm.chat_assistant import answer_workspace_chat
+
+    workspace_id = uuid4()
+    organiser_id = uuid4()
+    outsider_id = uuid4()
+    meeting_id = uuid4()
+
+    db = MagicMock()
+
+    meeting_record = {
+        "id": str(meeting_id),
+        "workspace_id": str(workspace_id),
+        "title": "Private Executive Compensation",
+        "starts_at": "2026-11-26T10:00:00Z",
+        "timezone": "UTC",
+        "organiser_id": str(organiser_id),
+        "visibility": "private",
+        "status": "completed",
+        "lifecycle": "active",
+        "ai_processing": False,
+    }
+
+    m_table = MagicMock()
+    m_table.select.return_value = m_table
+    m_table.eq.return_value = m_table
+    m_table.execute.return_value = MagicMock(data=[meeting_record])
+
+    mp_table = MagicMock()
+    mp_table.select.return_value = mp_table
+    mp_table.eq.return_value = mp_table
+    mp_table.limit.return_value = mp_table
+    # Outsider is NOT in meeting_participants
+    mp_table.execute.return_value = MagicMock(data=[])
+
+    empty_table = MagicMock()
+    empty_table.select.return_value = empty_table
+    empty_table.in_.return_value = empty_table
+    empty_table.eq.return_value = empty_table
+    empty_table.execute.return_value = MagicMock(data=[])
+
+    def table_router(name):
+        if name == "meetings":
+            return m_table
+        if name == "meeting_participants":
+            return mp_table
+        return empty_table
+
+    db.table.side_effect = table_router
+
+    import app.services.llm.chat_assistant as ca_mod
+    orig_ca_db = ca_mod.get_supabase_client
+    try:
+        ca_mod.get_supabase_client = lambda: db
+
+        model_calls = []
+
+        class SpyModel:
+            def invoke(self, messages):
+                model_calls.append(messages)
+                return {"parsed": MagicMock(), "raw": MagicMock()}
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(ca_mod, "llm_is_configured", lambda: True)
+            mp.setattr(ca_mod, "create_structured_model", lambda *args, **kwargs: SpyModel())
+
+            # Case A: Outsider member without view access
+            resp_outsider = answer_workspace_chat(
+                workspace_id=workspace_id,
+                user_id=outsider_id,
+                query="What was discussed?",
+                history=[],
+                meeting_id=meeting_id,
+            )
+            # Must return meeting-unavailable response (same as missing meeting)
+            assert "No accessible meetings or transcripts found" in resp_outsider.answer
+            assert "AI processing is disabled" not in resp_outsider.answer
+            assert len(model_calls) == 0
+
+            # Case B: Authorised caller (organiser)
+            resp_organiser = answer_workspace_chat(
+                workspace_id=workspace_id,
+                user_id=organiser_id,
+                query="What was discussed?",
+                history=[],
+                meeting_id=meeting_id,
+            )
+            # Must return explicit No-AI message
+            assert "AI processing is disabled for this meeting (No-AI mode)" in resp_organiser.answer
+            assert len(model_calls) == 0
+    finally:
+        ca_mod.get_supabase_client = orig_ca_db
+
+
+def test_route_chat_message_private_meeting_visibility_checks():
+    """Verify POST /api/chat/message returns 404 for an unauthorized private meeting."""
+    from fastapi.testclient import TestClient
+    from main import app
+    from app.core.deps import get_current_user
+
+    workspace_id = uuid4()
+    organiser_id = uuid4()
+    outsider_id = uuid4()
+    meeting_id = uuid4()
+    mock_user = CurrentUser(id=outsider_id, email="outsider@example.com")
+
+    db = MagicMock()
+    wm_mock = MagicMock()
+    wm_mock.select.return_value = wm_mock
+    wm_mock.eq.return_value = wm_mock
+    wm_mock.execute.return_value = MagicMock(data=[{"role": "member"}])
+
+    m_mock = MagicMock()
+    m_mock.select.return_value = m_mock
+    m_mock.eq.return_value = m_mock
+    m_mock.execute.return_value = MagicMock(data=[{
+        "id": str(meeting_id),
+        "workspace_id": str(workspace_id),
+        "visibility": "private",
+        "organiser_id": str(organiser_id),
+    }])
+
+    mp_mock = MagicMock()
+    mp_mock.select.return_value = mp_mock
+    mp_mock.eq.return_value = mp_mock
+    mp_mock.limit.return_value = mp_mock
+    mp_mock.execute.return_value = MagicMock(data=[])  # Not a participant
+
+    def table_router(name):
+        if name == "workspace_members":
+            return wm_mock
+        if name == "meetings":
+            return m_mock
+        if name == "meeting_participants":
+            return mp_mock
+        return MagicMock()
+
+    db.table.side_effect = table_router
+
+    test_client = TestClient(app)
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            import app.core.deps as deps_mod
+            import app.api.chat as chat_api
+            mp.setattr(deps_mod, "get_supabase_client", lambda: db)
+            mp.setattr(chat_api, "get_supabase_client", lambda: db)
+
+            res = test_client.post("/api/chat/message", json={
+                "workspace_id": str(workspace_id),
+                "meeting_id": str(meeting_id),
+                "query": "What are our action items?",
+            })
+            assert res.status_code == 404
+            assert "Meeting not found" in res.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_manual_task_list_and_delete_scoped_to_manual_tasks():
+    """Acceptance: With a manual task and an AI-approved task in one meeting,
+
+    only the manual task appears in the manual list. Deleting it removes exactly that task.
+    The manual delete endpoint rejects the AI-approved task and its records remain intact.
+    """
+    meeting_id = uuid4()
+    workspace_id = uuid4()
+    caller_id = uuid4()
+    manual_task_id = uuid4()
+    ai_task_id = uuid4()
+    mock_user = CurrentUser(id=caller_id, email="organiser@example.com")
+
+    db = MagicMock()
+
+    m_mock = MagicMock()
+    m_mock.select.return_value = m_mock
+    m_mock.eq.return_value = m_mock
+    m_mock.execute.return_value = MagicMock(data=[{
+        "id": str(meeting_id),
+        "workspace_id": str(workspace_id),
+        "organiser_id": str(caller_id),
+        "visibility": "workspace",
+        "ai_processing": True,
+    }])
+
+    wm_mock = MagicMock()
+    wm_mock.select.return_value = wm_mock
+    wm_mock.eq.return_value = wm_mock
+    wm_mock.execute.return_value = MagicMock(data=[{"user_id": str(caller_id), "role": "admin"}])
+
+    all_tasks = [
+        {
+            "id": str(manual_task_id),
+            "workspace_id": str(workspace_id),
+            "meeting_id": str(meeting_id),
+            "title": "Manually Assigned Task",
+            "description": "Manual task description",
+            "priority": "high",
+            "status": "todo",
+            "source_excerpt": "Manual task assignment (No-AI mode)",
+            "extracted_item_id": None,  # Manual
+            "created_by": str(caller_id),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+        {
+            "id": str(ai_task_id),
+            "workspace_id": str(workspace_id),
+            "meeting_id": str(meeting_id),
+            "title": "AI Approved Task",
+            "description": "Extracted from transcript by AI model",
+            "priority": "normal",
+            "status": "todo",
+            "source_excerpt": "AI generated excerpt",
+            "extracted_item_id": str(uuid4()),  # AI-approved
+            "created_by": str(caller_id),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+    ]
+
+    tasks_table = MagicMock()
+    tasks_table.select.return_value = tasks_table
+    tasks_table.eq.return_value = tasks_table
+    tasks_table.is_.return_value = tasks_table
+    tasks_table.order.return_value = tasks_table
+    tasks_table.delete.return_value = tasks_table
+
+    # When tasks table select is called, return both tasks (simulating DB query where backend filters)
+    def tasks_execute():
+        # If task existence check by id is called:
+        return MagicMock(data=all_tasks)
+
+    tasks_table.execute = tasks_execute
+
+    ta_mock = MagicMock()
+    ta_mock.select.return_value = ta_mock
+    ta_mock.in_.return_value = ta_mock
+    ta_mock.execute.return_value = MagicMock(data=[])
+
+    prof_mock = MagicMock()
+    prof_mock.select.return_value = prof_mock
+    prof_mock.in_.return_value = prof_mock
+    prof_mock.execute.return_value = MagicMock(data=[])
+
+    def table_router(name):
+        if name == "meetings":
+            return m_mock
+        if name == "workspace_members":
+            return wm_mock
+        if name == "tasks":
+            return tasks_table
+        if name == "task_assignees":
+            return ta_mock
+        if name == "profiles":
+            return prof_mock
+        return MagicMock()
+
+    db.table.side_effect = table_router
+
+    import app.api.meetings as m_api
+    import app.core.deps as deps_mod
+
+    orig_m_db = m_api.get_supabase_client
+    orig_d_db = deps_mod.get_supabase_client
+    try:
+        m_api.get_supabase_client = lambda: db
+        deps_mod.get_supabase_client = lambda: db
+
+        # 1. get_meeting_tasks MUST return ONLY manual tasks (extracted_item_id is None)
+        tasks = get_meeting_tasks(meeting_id, mock_user)
+        assert len(tasks) == 1
+        assert str(tasks[0].id) == str(manual_task_id)
+        assert tasks[0].title == "Manually Assigned Task"
+
+        # 2. Rejection of AI-approved task deletion
+        # Configure select execute for AI task existence check
+        def ai_task_lookup():
+            return MagicMock(data=[t for t in all_tasks if t["id"] == str(ai_task_id)])
+        tasks_table.execute = ai_task_lookup
+
+        with pytest.raises(HTTPException) as exc_ai:
+            delete_meeting_task(meeting_id, ai_task_id, mock_user)
+        assert exc_ai.value.status_code == 400
+        assert "Cannot delete an AI-approved task" in exc_ai.value.detail
+
+        # 3. Successful deletion of manual task
+        def manual_task_lookup():
+            return MagicMock(data=[t for t in all_tasks if t["id"] == str(manual_task_id)])
+        tasks_table.execute = manual_task_lookup
+
+        del_resp = delete_meeting_task(meeting_id, manual_task_id, mock_user)
+        assert "deleted successfully" in del_resp["message"]
+        tasks_table.delete.assert_called()
+    finally:
+        m_api.get_supabase_client = orig_m_db
+        deps_mod.get_supabase_client = orig_d_db
 
 
 
