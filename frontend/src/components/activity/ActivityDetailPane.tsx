@@ -63,8 +63,19 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
 
   const [isStarred, setIsStarred] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+
+  // Scoped sending state per thread/conversation so in-flight sends on activity A do not block activity B
+  const [sendingByScope, setSendingByScope] = useState<Record<string, boolean>>({});
+  const sending = draftScopeKey ? Boolean(sendingByScope[draftScopeKey]) : false;
+
+  // Scoped send error state per thread/conversation
+  const [sendErrorsByScope, setSendErrorsByScope] = useState<Record<string, string | null>>({});
+  const sendError = draftScopeKey ? sendErrorsByScope[draftScopeKey] || null : null;
+  const setSendError = (msg: string | null) => {
+    if (!draftScopeKey) return;
+    setSendErrorsByScope((prev) => ({ ...prev, [draftScopeKey]: msg }));
+  };
+
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
 
@@ -82,16 +93,22 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
 
   // Clear errors when selected activity/conversation changes
   useEffect(() => {
-    setSendError(null);
     setStatusError(null);
     setThreadLoadError(null);
   }, [draftScopeKey]);
 
   // Load actual conversation thread when activity selection changes
   const loadThread = (act: ActivityItem) => {
-    if (!act.meta?.conversationId || !isSupabaseConfigured) return;
     const reqId = ++activeThreadRequestIdRef.current;
     const targetActivityId = act.id;
+
+    // When switching to an entry without a thread request (e.g. meeting, deadline, or no Supabase),
+    // immediately clear loading and error states so spinners don't persist
+    if (!act.meta?.conversationId || !isSupabaseConfigured) {
+      setIsLoadingThread(false);
+      setThreadLoadError(null);
+      return;
+    }
 
     setIsLoadingThread(true);
     setThreadLoadError(null);
@@ -173,8 +190,11 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
     const sendingActivityId = activity?.id;
     const sendingDraftKey = draftScopeKey;
 
-    setSending(true);
-    setSendError(null);
+    if (sendingDraftKey) {
+      setSendingByScope((prev) => ({ ...prev, [sendingDraftKey]: true }));
+      setSendErrorsByScope((prev) => ({ ...prev, [sendingDraftKey]: null }));
+    }
+
     try {
       if (onSendMessage) {
         const sentMsg = await onSendMessage(trimmed);
@@ -194,12 +214,19 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
         }));
       }
     } catch (err: any) {
-      if (currentActivityIdRef.current === sendingActivityId) {
-        setSendError(err?.message || 'Failed to deliver message. Draft retained.');
+      if (sendingDraftKey) {
+        setSendErrorsByScope((prev) => ({
+          ...prev,
+          [sendingDraftKey]: err?.message || 'Failed to deliver message. Draft retained.',
+        }));
       }
     } finally {
-      if (currentActivityIdRef.current === sendingActivityId) {
-        setSending(false);
+      // Always release sending state for the thread/scope when that send settles
+      if (sendingDraftKey) {
+        setSendingByScope((prev) => ({
+          ...prev,
+          [sendingDraftKey]: false,
+        }));
       }
     }
   };
