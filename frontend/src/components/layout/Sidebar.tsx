@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, NavLink } from "react-router-dom";
 import {
   BarChart3,
+  Bell,
   CalendarDays,
   CalendarPlus,
   ChevronsUpDown,
@@ -33,6 +34,7 @@ const navGroups = [
     label: "Workspace",
     items: [
       { label: "Dashboard", path: "/dashboard", icon: LayoutDashboard },
+      { label: "Activity", path: "/activity", icon: Bell },
       { label: "Workspace Chat", path: "/workspace-chat", icon: MessageSquare },
       { label: "Meetings", path: "/meetings", icon: CalendarPlus },
       { label: "Calendar", path: "/calendar", icon: CalendarDays },

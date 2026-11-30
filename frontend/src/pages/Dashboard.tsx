@@ -29,6 +29,7 @@ import MeetingDetailsPage from "./MeetingDetailsPage";
 import CalendarPage from "./CalendarPage";
 import { postApi } from "../services/reviewApi";
 import KanbanBoard from "./KanbanBoard";
+import ActivityPage from "./ActivityPage";
 import { FollowUpModal } from "../components/meetings/FollowUpModal";
 
 const DASHBOARD_THEME_KEY = "actionpulse.dashboard-theme";
@@ -74,6 +75,7 @@ export default function Dashboard() {
   } = useWorkspace();
 
   const isChatPage = location.pathname === "/chat";
+  const isActivityPage = location.pathname === "/activity" || location.pathname === "/activity-inbox";
   const isTasksPage = location.pathname === "/tasks" || location.pathname === "/kanban";
   const isMeetingsPage = location.pathname === "/meetings";
   const isMeetingDetails = location.pathname.startsWith("/meetings/");
@@ -155,7 +157,9 @@ export default function Dashboard() {
 
         {/* Main Content */}
         <main className="min-w-0 flex-1">
-          {isAccountSettingsPage ? (
+          {isActivityPage ? (
+            <ActivityPage />
+          ) : isAccountSettingsPage ? (
             <AccountSettings />
           ) : isGitHubPage ? (
             <GitHubSettings key={currentWorkspace?.id} />
@@ -235,8 +239,8 @@ export default function Dashboard() {
             />
           )}
 
-          {/* Global Floating Chat Widget (available across all workspace views except /chat) */}
-          {!isChatPage && currentWorkspace && (
+          {/* Global Floating Chat Widget (available across all workspace views except /chat and /activity) */}
+          {!isChatPage && !isActivityPage && currentWorkspace && (
             <FloatingChatWidget workspaceId={currentWorkspace.id} />
           )}
         </main>
