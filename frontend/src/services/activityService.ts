@@ -678,7 +678,9 @@ export async function fetchWorkspaceActivities(
 }
 
 /**
- * Loads the actual thread or recent conversation messages for an activity selection.
+ * Loads the actual thread messages for an activity selection.
+ * Accepts a 1-message thread as a complete result so recent messages with zero replies
+ * stay in view and are not dropped by a fallback query.
  */
 export async function fetchActivityThread(activity: ActivityItem): Promise<ActivityMessageItem[]> {
   if (!isSupabaseConfigured || !activity.meta?.conversationId) {
@@ -689,61 +691,33 @@ export async function fetchActivityThread(activity: ActivityItem): Promise<Activ
   const parentId = activity.meta.parentId;
   const messageId = activity.meta.messageId;
 
-  try {
-    const rootThreadId = parentId || messageId;
-    if (rootThreadId) {
-      const { data: threadData } = await supabase
-        .from('messages')
-        .select(`
-          id,
-          content,
-          created_at,
-          parent_id,
-          sender:profiles!sender_id ( id, display_name, email, avatar_url )
-        `)
-        .eq('conversation_id', conversationId)
-        .or(`id.eq.${rootThreadId},parent_id.eq.${rootThreadId}`)
-        .order('created_at', { ascending: true });
+  // Use the same thread root: parentId for reply activities, or messageId for top-level messages
+  const rootThreadId = parentId || messageId;
+  if (!rootThreadId) {
+    return activity.meta?.messagesThread || [];
+  }
 
-      if (threadData && threadData.length > 1) {
-        return threadData.map((m: any) => {
-          const senderName = m.sender?.display_name || m.sender?.email?.split('@')[0] || 'Team Member';
-          return {
-            id: m.id,
-            sender: {
-              id: m.sender?.id || 'unknown',
-              name: senderName,
-              avatarUrl: m.sender?.avatar_url || undefined,
-              initials: senderName.charAt(0).toUpperCase(),
-              color: 'bg-indigo-600 text-white',
-            },
-            time: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            dateGroup: formatDateGroup(m.created_at),
-            content: m.content,
-          };
-        });
-      }
-    }
+  // Query thread root message and any replies targeting this root
+  const { data: threadData, error: threadError } = await supabase
+    .from('messages')
+    .select(`
+      id,
+      content,
+      created_at,
+      parent_id,
+      sender:profiles!sender_id ( id, display_name, email, avatar_url )
+    `)
+    .eq('conversation_id', conversationId)
+    .or(`id.eq.${rootThreadId},parent_id.eq.${rootThreadId}`)
+    .order('created_at', { ascending: true });
 
-    // Load recent conversation messages as the thread view
-    const { data: convMsgs, error } = await supabase
-      .from('messages')
-      .select(`
-        id,
-        content,
-        created_at,
-        parent_id,
-        sender:profiles!sender_id ( id, display_name, email, avatar_url )
-      `)
-      .eq('conversation_id', conversationId)
-      .order('created_at', { ascending: true })
-      .limit(30);
+  if (threadError) {
+    throw new Error(threadError.message || 'Failed to load thread messages');
+  }
 
-    if (error || !convMsgs || convMsgs.length === 0) {
-      return activity.meta?.messagesThread || [];
-    }
-
-    return convMsgs.map((m: any) => {
+  // Accept a one-message thread (root message with 0 replies) or multi-message thread as a complete result
+  if (threadData && threadData.length > 0) {
+    return threadData.map((m: any) => {
       const senderName = m.sender?.display_name || m.sender?.email?.split('@')[0] || 'Team Member';
       return {
         id: m.id,
@@ -759,10 +733,9 @@ export async function fetchActivityThread(activity: ActivityItem): Promise<Activ
         content: m.content,
       };
     });
-  } catch (err) {
-    console.warn('[ActivityService] fetchActivityThread error:', err);
-    return activity.meta?.messagesThread || [];
   }
+
+  return activity.meta?.messagesThread || [];
 }
 
 export function markActivityAsRead(activityId: string): void {

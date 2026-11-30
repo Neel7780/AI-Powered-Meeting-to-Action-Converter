@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  AlertCircle,
   Bold,
   Calendar,
   CheckCircle2,
@@ -30,7 +31,7 @@ import { Button } from '../ui/button';
 
 interface ActivityDetailPaneProps {
   activity: ActivityItem | null;
-  onSendMessage?: (text: string) => Promise<void>;
+  onSendMessage?: (text: string) => Promise<ActivityMessageItem | void>;
   onUpdateTaskStatus?: (taskId: string, newStatus: 'todo' | 'in_progress' | 'blocked' | 'done') => Promise<void>;
   onBackMobile?: () => void;
 }
@@ -71,16 +72,39 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
   const [threadMessages, setThreadMessages] = useState<ActivityMessageItem[]>(
     () => activity?.meta?.messagesThread || []
   );
+  const [threadLoadError, setThreadLoadError] = useState<string | null>(null);
+  const [isLoadingThread, setIsLoadingThread] = useState(false);
 
   // Clear errors when selected activity/conversation changes
   useEffect(() => {
     setSendError(null);
     setStatusError(null);
+    setThreadLoadError(null);
   }, [draftScopeKey]);
 
   // Load actual conversation thread when activity selection changes
+  const loadThread = (act: ActivityItem) => {
+    if (!act.meta?.conversationId || !isSupabaseConfigured) return;
+    setIsLoadingThread(true);
+    setThreadLoadError(null);
+
+    fetchActivityThread(act)
+      .then((msgs) => {
+        if (msgs && msgs.length > 0) {
+          setThreadMessages(msgs);
+        }
+      })
+      .catch((err) => {
+        console.warn('[ActivityDetailPane] Failed to load full thread:', err);
+        setThreadLoadError(err?.message || 'Could not load full thread');
+        // Keeps the selected message visible in threadMessages
+      })
+      .finally(() => {
+        setIsLoadingThread(false);
+      });
+  };
+
   useEffect(() => {
-    let isMounted = true;
     if (activity) {
       setThreadMessages(
         activity.meta?.messagesThread && activity.meta.messagesThread.length > 0
@@ -97,29 +121,19 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
             ]
       );
 
-      if (activity.meta?.conversationId && isSupabaseConfigured) {
-        fetchActivityThread(activity)
-          .then((msgs) => {
-            if (isMounted && msgs.length > 0) {
-              setThreadMessages(msgs);
-            }
-          })
-          .catch((err) => {
-            console.warn('[ActivityDetailPane] Failed to load full thread:', err);
-          });
-      }
+      loadThread(activity);
     }
+  }, [activity?.id, activity?.meta?.conversationId, activity?.meta?.parentId]);
 
-    return () => {
-      isMounted = false;
-    };
-  }, [activity?.id, activity?.meta?.conversationId]);
-
-  // Keep thread in sync if new messages are appended to activity.meta.messagesThread (e.g. from parent reply)
+  // Keep thread in sync by merging any new messages by ID (without length comparison)
   useEffect(() => {
-    if (activity?.meta?.messagesThread && activity.meta.messagesThread.length > threadMessages.length) {
-      setThreadMessages(activity.meta.messagesThread);
-    }
+    if (!activity?.meta?.messagesThread) return;
+    setThreadMessages((prev) => {
+      const prevIds = new Set(prev.map((m) => m.id));
+      const missing = activity.meta!.messagesThread!.filter((m) => !prevIds.has(m.id));
+      if (missing.length === 0) return prev;
+      return [...prev, ...missing];
+    });
   }, [activity?.meta?.messagesThread]);
 
   if (!activity) {
@@ -143,7 +157,14 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
     setSendError(null);
     try {
       if (onSendMessage) {
-        await onSendMessage(trimmed);
+        const sentMsg = await onSendMessage(trimmed);
+        if (sentMsg) {
+          // Merge saved reply by ID immediately into the loaded thread view
+          setThreadMessages((prev) => {
+            if (prev.some((m) => m.id === sentMsg.id)) return prev;
+            return [...prev, sentMsg];
+          });
+        }
       }
       setReplyText(''); // Only cleared when delivery is confirmed
     } catch (err: any) {
@@ -491,6 +512,43 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
                 </p>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Thread Load Error Banner with Retry & Source Conversation Link */}
+        {threadLoadError && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="size-4 shrink-0 text-amber-400" />
+              <span>Could not load full thread. Showing selected message.</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => loadThread(activity)}
+                className="font-medium underline hover:text-white"
+              >
+                Retry
+              </button>
+              {activity.meta?.conversationId && (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/workspace-chat/${activity.meta?.conversationId}`)}
+                  className="flex items-center gap-1 font-medium underline hover:text-white"
+                >
+                  <span>Open in chat</span>
+                  <ExternalLink className="size-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Loading Thread Indicator */}
+        {isLoadingThread && (
+          <div className="flex items-center gap-2 py-2 text-xs text-neutral-400">
+            <RefreshCw className="size-3 animate-spin text-neutral-400" />
+            <span>Loading thread...</span>
           </div>
         )}
 

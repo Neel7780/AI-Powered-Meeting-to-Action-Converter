@@ -118,7 +118,7 @@ export default function ActivityPage() {
   };
 
   // Handle reply sending through real chatService
-  const handleSendMessage = async (text: string): Promise<void> => {
+  const handleSendMessage = async (text: string): Promise<ActivityMessageItem | void> => {
     if (!selectedActivity) return;
 
     const conversationId = selectedActivity.meta?.conversationId;
@@ -126,7 +126,10 @@ export default function ActivityPage() {
     const senderId = user?.id;
 
     if (workspaceId && conversationId && senderId && isSupabaseConfigured) {
-      const parentId =
+      // Use the exact same thread root as the loader:
+      // When opening a reply activity, parentId is the thread root. If not a reply, messageId is the thread root.
+      const threadRootId =
+        selectedActivity.meta?.parentId ||
         selectedActivity.meta?.messageId ||
         (selectedActivity.id.startsWith('db-msg-') ? selectedActivity.id.replace('db-msg-', '') : null);
 
@@ -135,7 +138,7 @@ export default function ActivityPage() {
         conversationId,
         senderId,
         content: text,
-        parentId,
+        parentId: threadRootId,
       });
 
       if (!savedMsg) {
@@ -159,19 +162,24 @@ export default function ActivityPage() {
       setActivities((prev) =>
         prev.map((act) => {
           if (act.id === selectedActivityId) {
-            const thread = act.meta?.messagesThread ? [...act.meta.messagesThread, newMsg] : [newMsg];
+            const existingThread = act.meta?.messagesThread || [];
+            const merged = existingThread.some((m) => m.id === newMsg.id)
+              ? existingThread
+              : [...existingThread, newMsg];
             return {
               ...act,
               repliesCount: (act.repliesCount || 0) + 1,
               meta: {
                 ...act.meta,
-                messagesThread: thread,
+                messagesThread: merged,
               },
             };
           }
           return act;
         })
       );
+
+      return newMsg;
     } else if (isDemoMode) {
       const senderName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || 'You';
       const newMsg: ActivityMessageItem = {
@@ -190,19 +198,24 @@ export default function ActivityPage() {
       setActivities((prev) =>
         prev.map((act) => {
           if (act.id === selectedActivityId) {
-            const thread = act.meta?.messagesThread ? [...act.meta.messagesThread, newMsg] : [newMsg];
+            const existingThread = act.meta?.messagesThread || [];
+            const merged = existingThread.some((m) => m.id === newMsg.id)
+              ? existingThread
+              : [...existingThread, newMsg];
             return {
               ...act,
               repliesCount: (act.repliesCount || 0) + 1,
               meta: {
                 ...act.meta,
-                messagesThread: thread,
+                messagesThread: merged,
               },
             };
           }
           return act;
         })
       );
+
+      return newMsg;
     } else {
       throw new Error('No active conversation associated with this item to deliver reply');
     }
