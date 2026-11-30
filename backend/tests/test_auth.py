@@ -1,29 +1,38 @@
 """Unit tests for ActionPulse Authentication helper endpoints."""
 
-import sys
-import types
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
-# Graceful stubbing for heavy optional LLM packages in minimal test environments
-class _MockMsg:
-    def __init__(self, content="", **kwargs):
-        self.content = content
+# Only stub if packages are genuinely NOT installed in the environment (e.g. lightweight local dev)
+for _pkg in ["langchain_core", "botocore", "boto3", "langchain_aws", "langchain_google_genai"]:
+    try:
+        __import__(_pkg)
+    except ImportError:
+        import sys
+        import types
+        class _MockMsg:
+            def __init__(self, content="", **kwargs):
+                self.content = content
+        class _MockModule(types.ModuleType):
+            def __getattr__(self, name: str):
+                if name in ("HumanMessage", "SystemMessage", "AIMessage", "BaseMessage"):
+                    return _MockMsg
+                val = MagicMock()
+                setattr(self, name, val)
+                return val
+        if _pkg not in sys.modules:
+            sys.modules[_pkg] = _MockModule(_pkg)
 
-class _MockModule(types.ModuleType):
-    def __getattr__(self, name: str):
-        if name in ("HumanMessage", "SystemMessage", "AIMessage", "BaseMessage"):
-            return _MockMsg
-        val = MagicMock()
-        setattr(self, name, val)
-        return val
-
-for _pkg in [
-    "langchain_core", "langchain_core.messages", "langchain_core.prompts", "langchain_core.runnables",
-    "botocore", "botocore.config", "botocore.stub", "boto3", "langchain_aws", "langchain_google_genai"
+for _mod in [
+    "langchain_core.messages", "langchain_core.prompts", "langchain_core.runnables",
+    "botocore.config", "botocore.stub"
 ]:
-    if _pkg not in sys.modules:
-        sys.modules[_pkg] = _MockModule(_pkg)
+    try:
+        __import__(_mod)
+    except ImportError:
+        import sys
+        if _mod not in sys.modules:
+            sys.modules[_mod] = _MockModule(_mod)
 
 from fastapi.testclient import TestClient
 
