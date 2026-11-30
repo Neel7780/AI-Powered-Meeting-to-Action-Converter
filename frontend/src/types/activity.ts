@@ -38,6 +38,7 @@ export interface ActivityItem {
   repliesCount?: number;
   meta?: {
     // Chat context
+    messageId?: string;
     conversationId?: string;
     channelName?: string;
     messagesThread?: ActivityMessageItem[];

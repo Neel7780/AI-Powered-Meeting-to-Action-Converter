@@ -15,6 +15,7 @@ import {
   List,
   ListOrdered,
   MessageSquare,
+  RefreshCw,
   Send,
   Smile,
   Star,
@@ -27,8 +28,8 @@ import { Button } from '../ui/button';
 
 interface ActivityDetailPaneProps {
   activity: ActivityItem | null;
-  onSendMessage?: (text: string) => void;
-  onUpdateTaskStatus?: (taskId: string, newStatus: 'todo' | 'in_progress' | 'blocked' | 'done') => void;
+  onSendMessage?: (text: string) => Promise<void>;
+  onUpdateTaskStatus?: (taskId: string, newStatus: 'todo' | 'in_progress' | 'blocked' | 'done') => Promise<void>;
   onBackMobile?: () => void;
 }
 
@@ -42,6 +43,10 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
   const [replyText, setReplyText] = useState('');
   const [isStarred, setIsStarred] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
   if (!activity) {
     return (
@@ -57,12 +62,37 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
     );
   }
 
-  const handleSend = () => {
-    if (!replyText.trim()) return;
-    if (onSendMessage) {
-      onSendMessage(replyText);
+  const handleSend = async () => {
+    const trimmed = replyText.trim();
+    if (!trimmed || sending) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      if (onSendMessage) {
+        await onSendMessage(trimmed);
+      }
+      setReplyText(''); // Only cleared when delivery is confirmed
+    } catch (err: any) {
+      setSendError(err?.message || 'Failed to deliver message. Draft retained.');
+    } finally {
+      setSending(false);
     }
-    setReplyText('');
+  };
+
+  const handleStatusChange = async (st: 'todo' | 'in_progress' | 'blocked' | 'done') => {
+    if (!activity.meta?.taskId || updatingStatus) return;
+    if (activity.meta.taskStatus === st) return;
+    setUpdatingStatus(true);
+    setStatusError(null);
+    try {
+      if (onUpdateTaskStatus) {
+        await onUpdateTaskStatus(activity.meta.taskId, st);
+      }
+    } catch (err: any) {
+      setStatusError(err?.message || 'Failed to update task status in database');
+    } finally {
+      setUpdatingStatus(false);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -370,16 +400,13 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
                     <button
                       key={st}
                       type="button"
-                      onClick={() => {
-                        if (activity.meta?.taskId && onUpdateTaskStatus) {
-                          onUpdateTaskStatus(activity.meta.taskId, st);
-                        }
-                      }}
+                      disabled={updatingStatus}
+                      onClick={() => handleStatusChange(st)}
                       className={`rounded px-2.5 py-1 text-xs font-medium capitalize transition-all ${
                         isActive
                           ? 'bg-rose-600 text-white shadow-sm'
                           : 'text-neutral-400 hover:text-white'
-                      }`}
+                      } ${updatingStatus ? 'opacity-50 cursor-not-allowed' : ''}`}
                     >
                       {st.replace('_', ' ')}
                     </button>
@@ -387,6 +414,12 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
                 })}
               </div>
             </div>
+
+            {statusError && (
+              <div className="rounded bg-rose-500/15 border border-rose-500/30 px-3 py-1.5 text-xs text-rose-300">
+                {statusError}
+              </div>
+            )}
 
             {activity.meta?.sourceExcerpt && (
               <div className="rounded-lg border border-white/[0.06] bg-black/30 p-3.5">
@@ -575,6 +608,19 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
             </div>
           )}
 
+          {sendError && (
+            <div className="flex items-center justify-between px-3 py-1.5 bg-rose-500/10 border-t border-rose-500/20 text-xs text-rose-400">
+              <span>{sendError}</span>
+              <button
+                type="button"
+                onClick={() => setSendError(null)}
+                className="text-[11px] underline hover:text-rose-300 ml-2"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {/* Bottom Actions Bar */}
           <div
             className="flex items-center justify-between px-2.5 py-1.5"
@@ -607,15 +653,19 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
 
             <div className="flex items-center gap-2">
               <span className="hidden sm:inline text-[10px] text-neutral-500">
-                Press Enter to send
+                {sending ? 'Sending...' : 'Press Enter to send'}
               </span>
               <Button
                 size="sm"
                 onClick={handleSend}
-                disabled={!replyText.trim()}
+                disabled={!replyText.trim() || sending}
                 className="size-7 rounded-md bg-indigo-600 p-0 text-white hover:bg-indigo-500 disabled:opacity-40"
               >
-                <Send className="size-3.5" />
+                {sending ? (
+                  <RefreshCw className="size-3.5 animate-spin" />
+                ) : (
+                  <Send className="size-3.5" />
+                )}
               </Button>
             </div>
           </div>

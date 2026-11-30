@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { reviewApi } from './reviewApi';
 import type { ActivityItem } from '../types/activity';
 
 const READ_STORAGE_KEY = 'actionpulse.activity_read_ids';
@@ -368,207 +369,213 @@ Thanks!`,
   },
 ];
 
-export async function fetchWorkspaceActivities(workspaceId?: string): Promise<ActivityItem[]> {
+export function getSampleActivities(): ActivityItem[] {
+  const readIds = getStoredReadIds();
+  return INITIAL_ACTIVITIES.map((act) => ({
+    ...act,
+    isRead: readIds.has(act.id) ? true : act.isRead,
+  }));
+}
+
+export async function fetchWorkspaceActivities(
+  workspaceId?: string,
+  options?: { includeDemo?: boolean }
+): Promise<ActivityItem[]> {
   const readIds = getStoredReadIds();
 
-  // If Supabase is not configured or no workspaceId, return the initial list with stored read state
+  // Explicit demo entry point: return sample feed only when explicitly requested
+  if (options?.includeDemo) {
+    return getSampleActivities();
+  }
+
+  // If no workspace selected or Supabase is not configured, return empty live results
   if (!workspaceId || !isSupabaseConfigured) {
-    return INITIAL_ACTIVITIES.map((act) => ({
-      ...act,
-      isRead: readIds.has(act.id) ? true : act.isRead,
-    }));
+    return [];
   }
 
-  try {
-    // 1. Fetch real meetings for workspace
-    const { data: dbMeetings } = await supabase
-      .from('meetings')
-      .select('id, title, starts_at, duration_minutes, timezone, description, visibility')
-      .eq('workspace_id', workspaceId)
-      .eq('lifecycle', 'active')
-      .order('starts_at', { ascending: false })
-      .limit(10);
+  // 1. Fetch real meetings for workspace
+  const { data: dbMeetings, error: meetingsError } = await supabase
+    .from('meetings')
+    .select('id, title, starts_at, duration_minutes, timezone, description, visibility')
+    .eq('workspace_id', workspaceId)
+    .eq('lifecycle', 'active')
+    .order('starts_at', { ascending: false })
+    .limit(20);
 
-    // 2. Fetch real tasks with approaching deadlines
-    const { data: dbTasks } = await supabase
-      .from('tasks')
-      .select(`
-        id,
-        title,
-        description,
-        deadline_utc,
-        priority,
-        status,
-        source_excerpt,
-        meetings ( id, title )
-      `)
-      .eq('workspace_id', workspaceId)
-      .order('deadline_utc', { ascending: true })
-      .limit(10);
+  if (meetingsError) {
+    throw new Error(meetingsError.message || 'Failed to load workspace meetings');
+  }
 
-    // 3. Fetch recent workspace messages
-    const { data: dbMessages } = await supabase
-      .from('messages')
-      .select(`
-        id,
-        conversation_id,
-        content,
-        created_at,
-        sender:profiles ( id, display_name, avatar_url ),
-        conversations ( id, name, type )
-      `)
-      .eq('workspace_id', workspaceId)
-      .order('created_at', { ascending: false })
-      .limit(15);
+  // 2. Fetch real tasks with approaching deadlines
+  const { data: dbTasks, error: tasksError } = await supabase
+    .from('tasks')
+    .select(`
+      id,
+      title,
+      description,
+      deadline_utc,
+      priority,
+      status,
+      source_excerpt,
+      meetings ( id, title )
+    `)
+    .eq('workspace_id', workspaceId)
+    .order('deadline_utc', { ascending: true })
+    .limit(20);
 
-    const dynamicActivities: ActivityItem[] = [];
+  if (tasksError) {
+    throw new Error(tasksError.message || 'Failed to load workspace tasks');
+  }
 
-    // Map DB messages
-    if (dbMessages && dbMessages.length > 0) {
-      for (const m of dbMessages) {
-        const senderName = (m.sender as any)?.display_name || 'Team Member';
-        const convName = (m.conversations as any)?.name || 'general';
-        const isMention = m.content.includes('@');
-        dynamicActivities.push({
-          id: `db-msg-${m.id}`,
-          type: isMention ? 'mention' : 'chat',
-          title: `${isMention ? 'Mention' : 'Message'} from ${senderName} in #${convName}`,
-          actor: {
-            id: (m.sender as any)?.id || 'unknown',
-            name: senderName,
-            initials: senderName.charAt(0).toUpperCase(),
-            color: 'bg-indigo-600 text-white',
-          },
-          timestamp: m.created_at,
-          displayTime: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          dateGroup: formatDateGroup(m.created_at),
-          content: m.content,
-          sourceContext: {
-            type: 'channel',
-            id: m.conversation_id,
-            name: convName,
-            label: `${isMention ? '@ Mention' : 'Message'} in #${convName}`,
-          },
-          isRead: readIds.has(`db-msg-${m.id}`),
-          meta: {
-            conversationId: m.conversation_id,
-            channelName: convName,
-            messagesThread: [
-              {
-                id: m.id,
-                sender: {
-                  id: (m.sender as any)?.id || 'unknown',
-                  name: senderName,
-                  initials: senderName.charAt(0).toUpperCase(),
-                  color: 'bg-indigo-600 text-white',
-                },
-                time: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                content: m.content,
+  // 3. Fetch recent workspace messages
+  const { data: dbMessages, error: messagesError } = await supabase
+    .from('messages')
+    .select(`
+      id,
+      conversation_id,
+      content,
+      created_at,
+      sender:profiles!sender_id ( id, display_name, avatar_url ),
+      conversations ( id, name, type )
+    `)
+    .eq('workspace_id', workspaceId)
+    .order('created_at', { ascending: false })
+    .limit(25);
+
+  if (messagesError) {
+    throw new Error(messagesError.message || 'Failed to load workspace messages');
+  }
+
+  const dynamicActivities: ActivityItem[] = [];
+
+  // Map DB messages
+  if (dbMessages && dbMessages.length > 0) {
+    for (const m of dbMessages) {
+      const senderName = (m.sender as any)?.display_name || 'Team Member';
+      const convName = (m.conversations as any)?.name || 'general';
+      const isMention = m.content.includes('@');
+      dynamicActivities.push({
+        id: `db-msg-${m.id}`,
+        type: isMention ? 'mention' : 'chat',
+        title: `${isMention ? 'Mention' : 'Message'} from ${senderName} in #${convName}`,
+        actor: {
+          id: (m.sender as any)?.id || 'unknown',
+          name: senderName,
+          initials: senderName.charAt(0).toUpperCase(),
+          color: 'bg-indigo-600 text-white',
+        },
+        timestamp: m.created_at,
+        displayTime: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        dateGroup: formatDateGroup(m.created_at),
+        content: m.content,
+        sourceContext: {
+          type: 'channel',
+          id: m.conversation_id,
+          name: convName,
+          label: `${isMention ? '@ Mention' : 'Message'} in #${convName}`,
+        },
+        isRead: readIds.has(`db-msg-${m.id}`),
+        meta: {
+          messageId: m.id,
+          conversationId: m.conversation_id,
+          channelName: convName,
+          messagesThread: [
+            {
+              id: m.id,
+              sender: {
+                id: (m.sender as any)?.id || 'unknown',
+                name: senderName,
+                initials: senderName.charAt(0).toUpperCase(),
+                color: 'bg-indigo-600 text-white',
               },
-            ],
-          },
-        });
-      }
+              time: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              dateGroup: formatDateGroup(m.created_at),
+              content: m.content,
+            },
+          ],
+        },
+      });
     }
-
-    // Map DB meetings
-    if (dbMeetings && dbMeetings.length > 0) {
-      for (const meet of dbMeetings) {
-        const starts = new Date(meet.starts_at);
-        const timeStr = starts.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        dynamicActivities.push({
-          id: `db-meet-${meet.id}`,
-          type: 'meeting',
-          title: `Scheduled Meeting: ${meet.title}`,
-          actor: {
-            id: 'bot-cal',
-            name: 'Calendar Bot',
-            initials: 'M',
-            color: 'bg-emerald-600 text-white',
-          },
-          timestamp: meet.starts_at,
-          displayTime: timeStr,
-          dateGroup: formatDateGroup(meet.starts_at),
-          content: `Scheduled meeting: ${meet.title}. ${meet.description || 'Review agenda and notes.'}`,
-          sourceContext: {
-            type: 'meeting',
-            id: meet.id,
-            name: meet.title,
-            label: `Scheduled Meeting: ${meet.title}`,
-          },
-          isRead: readIds.has(`db-meet-${meet.id}`),
-          meta: {
-            meetingId: meet.id,
-            startsAt: meet.starts_at,
-            durationMinutes: meet.duration_minutes || 30,
-            timezone: meet.timezone || 'Asia/Kolkata',
-            agenda: meet.description,
-          },
-        });
-      }
-    }
-
-    // Map DB tasks with deadlines
-    if (dbTasks && dbTasks.length > 0) {
-      for (const t of dbTasks) {
-        const dl = t.deadline_utc ? new Date(t.deadline_utc) : null;
-        const dlStr = dl ? dl.toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'No deadline';
-        dynamicActivities.push({
-          id: `db-task-${t.id}`,
-          type: 'deadline',
-          title: `Deadline: ${t.title}`,
-          actor: {
-            id: 'bot-tasks',
-            name: 'Task Alert',
-            initials: 'T',
-            color: 'bg-amber-600 text-white',
-          },
-          timestamp: t.deadline_utc || new Date().toISOString(),
-          displayTime: dlStr,
-          dateGroup: dl ? formatDateGroup(t.deadline_utc!) : 'Upcoming',
-          content: `Task deadline alert: ${t.title}. Priority is ${t.priority.toUpperCase()}. Current status: ${t.status.toUpperCase()}.`,
-          sourceContext: {
-            type: 'task',
-            id: t.id,
-            name: t.title,
-            label: `Deadline: ${t.title}`,
-          },
-          isRead: readIds.has(`db-task-${t.id}`),
-          meta: {
-            taskId: t.id,
-            taskPriority: t.priority,
-            taskStatus: t.status,
-            deadlineUtc: t.deadline_utc,
-            sourceExcerpt: t.source_excerpt,
-          },
-        });
-      }
-    }
-
-    // Merge real data with screenshot items so all historical and realistic context stays available
-    const combined = [...dynamicActivities];
-    const existingTitles = new Set(combined.map((c) => c.title));
-
-    for (const init of INITIAL_ACTIVITIES) {
-      if (!existingTitles.has(init.title)) {
-        combined.push({
-          ...init,
-          isRead: readIds.has(init.id) ? true : init.isRead,
-        });
-      }
-    }
-
-    // Sort by timestamp descending
-    combined.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-
-    return combined;
-  } catch (err) {
-    console.warn('[ActivityService] Error fetching dynamic activities, using defaults:', err);
-    return INITIAL_ACTIVITIES.map((act) => ({
-      ...act,
-      isRead: readIds.has(act.id) ? true : act.isRead,
-    }));
   }
+
+  // Map DB meetings
+  if (dbMeetings && dbMeetings.length > 0) {
+    for (const meet of dbMeetings) {
+      const starts = new Date(meet.starts_at);
+      const timeStr = starts.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      dynamicActivities.push({
+        id: `db-meet-${meet.id}`,
+        type: 'meeting',
+        title: `Scheduled Meeting: ${meet.title}`,
+        actor: {
+          id: 'bot-cal',
+          name: 'Calendar Bot',
+          initials: 'M',
+          color: 'bg-emerald-600 text-white',
+        },
+        timestamp: meet.starts_at,
+        displayTime: timeStr,
+        dateGroup: formatDateGroup(meet.starts_at),
+        content: `Scheduled meeting: ${meet.title}. ${meet.description || 'Review agenda and notes.'}`,
+        sourceContext: {
+          type: 'meeting',
+          id: meet.id,
+          name: meet.title,
+          label: `Scheduled Meeting: ${meet.title}`,
+        },
+        isRead: readIds.has(`db-meet-${meet.id}`),
+        meta: {
+          meetingId: meet.id,
+          startsAt: meet.starts_at,
+          durationMinutes: meet.duration_minutes || 30,
+          timezone: meet.timezone || 'Asia/Kolkata',
+          agenda: meet.description,
+        },
+      });
+    }
+  }
+
+  // Map DB tasks with deadlines
+  if (dbTasks && dbTasks.length > 0) {
+    for (const t of dbTasks) {
+      const dl = t.deadline_utc ? new Date(t.deadline_utc) : null;
+      const dlStr = dl ? dl.toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'No deadline';
+      dynamicActivities.push({
+        id: `db-task-${t.id}`,
+        type: 'deadline',
+        title: `Deadline: ${t.title}`,
+        actor: {
+          id: 'bot-tasks',
+          name: 'Task Alert',
+          initials: 'T',
+          color: 'bg-amber-600 text-white',
+        },
+        timestamp: t.deadline_utc || new Date().toISOString(),
+        displayTime: dlStr,
+        dateGroup: dl ? formatDateGroup(t.deadline_utc!) : 'Upcoming',
+        content: `Task deadline alert: ${t.title}. Priority is ${t.priority.toUpperCase()}. Current status: ${t.status.toUpperCase()}.`,
+        sourceContext: {
+          type: 'task',
+          id: t.id,
+          name: t.title,
+          label: `Deadline: ${t.title}`,
+        },
+        isRead: readIds.has(`db-task-${t.id}`),
+        meta: {
+          taskId: t.id,
+          taskPriority: t.priority,
+          taskStatus: t.status,
+          deadlineUtc: t.deadline_utc,
+          sourceExcerpt: t.source_excerpt,
+        },
+      });
+    }
+  }
+
+  // Sort real workspace entries strictly by timestamp descending (do not append mock entries to live workspace)
+  dynamicActivities.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  return dynamicActivities;
 }
 
 export function markActivityAsRead(activityId: string): void {
@@ -584,19 +591,36 @@ export function markAllActivitiesAsRead(activityIds: string[]): void {
 }
 
 export async function updateActivityTaskStatus(
+  workspaceId: string | undefined,
   taskId: string,
   newStatus: 'todo' | 'in_progress' | 'blocked' | 'done'
 ): Promise<boolean> {
   if (!isSupabaseConfigured) return true;
-  try {
+
+  let backendUpdated = false;
+  if (workspaceId) {
+    try {
+      await reviewApi.updateTaskStatus(workspaceId, taskId, newStatus);
+      backendUpdated = true;
+    } catch (apiErr) {
+      console.warn('[ActivityService] reviewApi.updateTaskStatus fallback:', apiErr);
+    }
+  }
+
+  if (!backendUpdated) {
+    // Only update status — client grant does not permit writing updated_at directly
     const { error } = await supabase
       .from('tasks')
-      .update({ status: newStatus, updated_at: new Date().toISOString() })
+      .update({ status: newStatus })
       .eq('id', taskId);
-    return !error;
-  } catch {
-    return false;
+
+    if (error) {
+      console.error('[ActivityService] Direct task status update error:', error);
+      throw new Error(error.message || 'Failed to update task status in database');
+    }
   }
+
+  return true;
 }
 
 function formatDateGroup(dateString: string): string {

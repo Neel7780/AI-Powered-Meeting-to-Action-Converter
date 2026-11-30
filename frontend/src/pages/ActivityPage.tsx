@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
+  AlertCircle,
   CheckCheck,
   ChevronDown,
   RefreshCw,
@@ -8,13 +9,15 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useAuth } from '../context/AuthContext';
-import type { ActivityItem, ActivityTabFilter } from '../types/activity';
+import type { ActivityItem, ActivityMessageItem, ActivityTabFilter } from '../types/activity';
 import {
   fetchWorkspaceActivities,
   markActivityAsRead,
   markAllActivitiesAsRead,
   updateActivityTaskStatus,
 } from '../services/activityService';
+import * as chatService from '../services/chatService';
+import { isSupabaseConfigured } from '../lib/supabase';
 import { ActivityFeedItem } from '../components/activity/ActivityFeedItem';
 import { ActivityDetailPane } from '../components/activity/ActivityDetailPane';
 
@@ -29,22 +32,33 @@ export default function ActivityPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(() => {
+    return typeof window !== 'undefined' && window.location.search.includes('demo=1');
+  });
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
-  // Load activities on mount and whenever currentWorkspace changes
+  // Load activities on mount and whenever currentWorkspace or isDemoMode changes
   const loadActivities = async (refresh = false) => {
     if (refresh) setIsRefreshing(true);
     else setIsLoading(true);
+    setLoadError(null);
 
     try {
-      const data = await fetchWorkspaceActivities(currentWorkspace?.id);
+      const data = await fetchWorkspaceActivities(currentWorkspace?.id, { includeDemo: isDemoMode });
       setActivities(data);
-      // Auto-select first item if none selected or if invalid
-      if (!selectedActivityId && data.length > 0) {
-        setSelectedActivityId(data[0].id);
+      if (data.length > 0) {
+        if (!selectedActivityId || !data.some((d) => d.id === selectedActivityId)) {
+          setSelectedActivityId(data[0].id);
+        }
+      } else {
+        setSelectedActivityId(null);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('[ActivityPage] Failed to load activities:', err);
+      setLoadError(err?.message || 'Failed to load workspace activity');
+      setActivities([]);
+      setSelectedActivityId(null);
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -53,7 +67,7 @@ export default function ActivityPage() {
 
   useEffect(() => {
     loadActivities();
-  }, [currentWorkspace?.id]);
+  }, [currentWorkspace?.id, isDemoMode]);
 
   // Handle item selection & mark as read
   const handleSelectActivity = (item: ActivityItem) => {
@@ -75,48 +89,106 @@ export default function ActivityPage() {
     setActivities((prev) => prev.map((a) => ({ ...a, isRead: true })));
   };
 
-  // Handle reply sending
-  const handleSendMessage = (text: string) => {
-    if (!selectedActivityId) return;
+  // Handle reply sending through real chatService
+  const handleSendMessage = async (text: string): Promise<void> => {
+    if (!selectedActivity) return;
 
-    const senderName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || 'You';
-    const newMsg = {
-      id: `reply-${Date.now()}`,
-      sender: {
-        id: user?.id || 'me',
-        name: senderName,
-        initials: senderName.charAt(0).toUpperCase(),
-        color: 'bg-blue-600 text-white',
-      },
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      dateGroup: 'Today',
-      content: text,
-    };
+    const conversationId = selectedActivity.meta?.conversationId;
+    const workspaceId = currentWorkspace?.id;
+    const senderId = user?.id;
 
-    setActivities((prev) =>
-      prev.map((act) => {
-        if (act.id === selectedActivityId) {
-          const thread = act.meta?.messagesThread ? [...act.meta.messagesThread, newMsg] : [newMsg];
-          return {
-            ...act,
-            repliesCount: (act.repliesCount || 0) + 1,
-            meta: {
-              ...act.meta,
-              messagesThread: thread,
-            },
-          };
-        }
-        return act;
-      })
-    );
+    if (workspaceId && conversationId && senderId && isSupabaseConfigured) {
+      const parentId =
+        selectedActivity.meta?.messageId ||
+        (selectedActivity.id.startsWith('db-msg-') ? selectedActivity.id.replace('db-msg-', '') : null);
+
+      const savedMsg = await chatService.sendMessage({
+        workspaceId,
+        conversationId,
+        senderId,
+        content: text,
+        parentId,
+      });
+
+      if (!savedMsg) {
+        throw new Error('Message could not be saved to conversation');
+      }
+
+      const senderName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || 'You';
+      const newMsg: ActivityMessageItem = {
+        id: savedMsg.id,
+        sender: {
+          id: senderId,
+          name: senderName,
+          initials: senderName.charAt(0).toUpperCase(),
+          color: 'bg-indigo-600 text-white',
+        },
+        time: new Date(savedMsg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        dateGroup: 'Today',
+        content: savedMsg.content,
+      };
+
+      setActivities((prev) =>
+        prev.map((act) => {
+          if (act.id === selectedActivityId) {
+            const thread = act.meta?.messagesThread ? [...act.meta.messagesThread, newMsg] : [newMsg];
+            return {
+              ...act,
+              repliesCount: (act.repliesCount || 0) + 1,
+              meta: {
+                ...act.meta,
+                messagesThread: thread,
+              },
+            };
+          }
+          return act;
+        })
+      );
+    } else if (isDemoMode) {
+      const senderName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || 'You';
+      const newMsg: ActivityMessageItem = {
+        id: `reply-${Date.now()}`,
+        sender: {
+          id: user?.id || 'me',
+          name: senderName,
+          initials: senderName.charAt(0).toUpperCase(),
+          color: 'bg-blue-600 text-white',
+        },
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        dateGroup: 'Today',
+        content: text,
+      };
+
+      setActivities((prev) =>
+        prev.map((act) => {
+          if (act.id === selectedActivityId) {
+            const thread = act.meta?.messagesThread ? [...act.meta.messagesThread, newMsg] : [newMsg];
+            return {
+              ...act,
+              repliesCount: (act.repliesCount || 0) + 1,
+              meta: {
+                ...act.meta,
+                messagesThread: thread,
+              },
+            };
+          }
+          return act;
+        })
+      );
+    } else {
+      throw new Error('No active conversation associated with this item to deliver reply');
+    }
   };
 
-  // Handle task status update
+  // Handle task status update with confirmation
   const handleUpdateTaskStatus = async (
     taskId: string,
     newStatus: 'todo' | 'in_progress' | 'blocked' | 'done'
-  ) => {
-    await updateActivityTaskStatus(taskId, newStatus);
+  ): Promise<void> => {
+    // Await database write — if it fails, error will throw, detail pane shows feedback, and state remains unchanged
+    await updateActivityTaskStatus(currentWorkspace?.id, taskId, newStatus);
+
+    // Apply saved result only after confirmed success
     setActivities((prev) =>
       prev.map((act) => {
         if (act.meta?.taskId === taskId) {
@@ -199,6 +271,20 @@ export default function ActivityPage() {
           borderRight: '1px solid var(--dashboard-line, #3c333e)',
         }}
       >
+        {/* Demo banner indicator if in demo mode */}
+        {isDemoMode && (
+          <div className="flex items-center justify-between px-4 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-[11px] text-amber-300">
+            <span>Viewing sample demo feed</span>
+            <button
+              type="button"
+              onClick={() => setIsDemoMode(false)}
+              className="underline hover:text-white"
+            >
+              Switch to live workspace
+            </button>
+          </div>
+        )}
+
         {/* Top Header with Activity title */}
         <div
           className="px-4 pt-4 pb-2.5 space-y-3"
@@ -329,23 +415,46 @@ export default function ActivityPage() {
               <RefreshCw className="mr-2 size-4 animate-spin text-indigo-400" />
               Loading updates...
             </div>
+          ) : loadError ? (
+            <div className="p-4 m-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs space-y-2">
+              <div className="flex items-center gap-2 font-semibold">
+                <AlertCircle className="size-4 text-rose-400" />
+                <span>Unable to load workspace activity</span>
+              </div>
+              <p className="text-[11px] opacity-90">{loadError}</p>
+              <button
+                type="button"
+                onClick={() => loadActivities(true)}
+                className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 bg-rose-600 text-white hover:bg-rose-500 transition-colors font-medium text-[11px]"
+              >
+                <RefreshCw className="size-3" />
+                Retry
+              </button>
+            </div>
           ) : filteredActivities.length === 0 ? (
             <div
-              className="flex h-48 flex-col items-center justify-center p-6 text-center"
+              className="flex h-56 flex-col items-center justify-center p-6 text-center"
               style={{ color: 'var(--dashboard-muted, #b4a6b3)' }}
             >
-              <Sparkles className="size-6 opacity-60" />
+              <Sparkles className="size-7 opacity-60" />
               <p
-                className="mt-2 text-xs font-medium"
+                className="mt-2.5 text-xs font-semibold"
                 style={{ color: 'var(--dashboard-copy, #d4c8d3)' }}
               >
-                No activity found
+                No activity yet in this workspace
               </p>
-              <p className="mt-1 text-[11px] opacity-75">
-                {unreadOnly
-                  ? 'You are all caught up on unread updates!'
-                  : 'No updates match the selected filters.'}
+              <p className="mt-1 text-[11px] max-w-xs opacity-75">
+                Updates from team conversations, scheduled meetings, and upcoming deadlines will appear here.
               </p>
+              {!isDemoMode && (
+                <button
+                  type="button"
+                  onClick={() => setIsDemoMode(true)}
+                  className="mt-3.5 inline-flex items-center gap-1 text-[11px] font-medium text-sky-400 hover:text-sky-300 underline underline-offset-2"
+                >
+                  Explore sample preview feed
+                </button>
+              )}
             </div>
           ) : (
             Object.entries(groupedActivities).map(([dateGroup, items]) => (
