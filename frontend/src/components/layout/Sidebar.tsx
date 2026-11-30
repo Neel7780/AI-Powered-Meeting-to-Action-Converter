@@ -119,13 +119,23 @@ export default function Sidebar({ onClose }: SidebarProps) {
             )}
           </select>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowCreate(true)}
-          className="dashboard-nav-link mt-1.5 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm"
-        >
-          <Plus className="size-3.5" /> New workspace
-        </button>
+        <div className="mt-1.5 flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="dashboard-nav-link flex flex-1 items-center gap-2 rounded-lg px-3 py-2 text-sm"
+          >
+            <Plus className="size-3.5" /> New workspace
+          </button>
+          <Link
+            to="/workspaces"
+            onClick={onClose}
+            className="dashboard-nav-link rounded-lg px-2.5 py-2 text-xs text-neutral-400 hover:text-white"
+            title="View all workspaces"
+          >
+            All
+          </Link>
+        </div>
       </div>
 
       <nav aria-label="App navigation" className="mt-5 flex-1 space-y-5 overflow-y-auto px-3 pb-4">

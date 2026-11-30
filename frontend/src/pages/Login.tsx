@@ -8,6 +8,7 @@ import {
   EyeOff,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { useWorkspace } from "../context/WorkspaceContext";
 import { signupConfirmationPath } from "../lib/authRedirects";
 import { supabase } from "../lib/supabase";
 import { requestApi } from "../lib/api";
@@ -22,6 +23,7 @@ export default function Login() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, signIn } = useAuth();
+  const { currentWorkspace, loading: workspaceLoading } = useWorkspace();
 
   // Navigation & View State
   const [view, setView] = useState<AuthView>("login");
@@ -44,7 +46,7 @@ export default function Login() {
   const [successMessage, setSuccessMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // Redirect authenticated users to dashboard (unless completing a password recovery flow)
+  // Redirect authenticated users to workspace selector (or cached workspace if already active)
   useEffect(() => {
     const hash = window.location.hash || "";
     const search = window.location.search || "";
@@ -54,10 +56,14 @@ export default function Login() {
       search.includes("type=recovery") ||
       search.includes("flow=reset");
 
-    if (user && !isRecovery) {
-      navigate(location.state?.from || "/dashboard", { replace: true });
+    if (user && !isRecovery && !workspaceLoading) {
+      if (currentWorkspace) {
+        navigate(location.state?.from || "/dashboard", { replace: true });
+      } else {
+        navigate("/workspaces", { replace: true, state: { from: location.state?.from } });
+      }
     }
-  }, [user, navigate, location.state, view]);
+  }, [user, currentWorkspace, workspaceLoading, navigate, location.state, view]);
 
   // Check if arriving from a recovery link or password reset redirect
   useEffect(() => {
@@ -131,7 +137,7 @@ export default function Login() {
 
     try {
       await signIn(email, password);
-      navigate(location.state?.from || "/dashboard");
+      navigate("/workspaces", { replace: true, state: { from: location.state?.from } });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to sign in";
       setError(message);

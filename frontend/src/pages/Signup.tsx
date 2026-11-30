@@ -24,7 +24,7 @@ export default function Signup() {
 
   useEffect(() => {
     if (user) {
-      navigate("/dashboard", { replace: true });
+      navigate("/workspaces", { replace: true });
     }
   }, [user, navigate]);
 
