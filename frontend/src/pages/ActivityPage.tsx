@@ -121,7 +121,10 @@ export default function ActivityPage() {
   const handleSendMessage = async (text: string): Promise<ActivityMessageItem | void> => {
     if (!selectedActivity) return;
 
-    const conversationId = selectedActivity.meta?.conversationId;
+    // Lock target activity to the selection when the send was initiated
+    const targetActivity = selectedActivity;
+    const targetActivityId = targetActivity.id;
+    const conversationId = targetActivity.meta?.conversationId;
     const workspaceId = currentWorkspace?.id;
     const senderId = user?.id;
 
@@ -129,9 +132,9 @@ export default function ActivityPage() {
       // Use the exact same thread root as the loader:
       // When opening a reply activity, parentId is the thread root. If not a reply, messageId is the thread root.
       const threadRootId =
-        selectedActivity.meta?.parentId ||
-        selectedActivity.meta?.messageId ||
-        (selectedActivity.id.startsWith('db-msg-') ? selectedActivity.id.replace('db-msg-', '') : null);
+        targetActivity.meta?.parentId ||
+        targetActivity.meta?.messageId ||
+        (targetActivity.id.startsWith('db-msg-') ? targetActivity.id.replace('db-msg-', '') : null);
 
       const savedMsg = await chatService.sendMessage({
         workspaceId,
@@ -161,7 +164,7 @@ export default function ActivityPage() {
 
       setActivities((prev) =>
         prev.map((act) => {
-          if (act.id === selectedActivityId) {
+          if (act.id === targetActivityId) {
             const existingThread = act.meta?.messagesThread || [];
             const merged = existingThread.some((m) => m.id === newMsg.id)
               ? existingThread
@@ -197,7 +200,7 @@ export default function ActivityPage() {
 
       setActivities((prev) =>
         prev.map((act) => {
-          if (act.id === selectedActivityId) {
+          if (act.id === targetActivityId) {
             const existingThread = act.meta?.messagesThread || [];
             const merged = existingThread.some((m) => m.id === newMsg.id)
               ? existingThread

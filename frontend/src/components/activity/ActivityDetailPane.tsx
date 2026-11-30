@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -75,6 +75,11 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
   const [threadLoadError, setThreadLoadError] = useState<string | null>(null);
   const [isLoadingThread, setIsLoadingThread] = useState(false);
 
+  // Guard refs to keep async thread results and sends tied strictly to the active selection
+  const currentActivityIdRef = useRef<string | null>(activity?.id || null);
+  currentActivityIdRef.current = activity?.id || null;
+  const activeThreadRequestIdRef = useRef<number>(0);
+
   // Clear errors when selected activity/conversation changes
   useEffect(() => {
     setSendError(null);
@@ -85,22 +90,33 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
   // Load actual conversation thread when activity selection changes
   const loadThread = (act: ActivityItem) => {
     if (!act.meta?.conversationId || !isSupabaseConfigured) return;
+    const reqId = ++activeThreadRequestIdRef.current;
+    const targetActivityId = act.id;
+
     setIsLoadingThread(true);
     setThreadLoadError(null);
 
     fetchActivityThread(act)
       .then((msgs) => {
+        // Discard superseded responses from previous selection
+        if (reqId !== activeThreadRequestIdRef.current || currentActivityIdRef.current !== targetActivityId) {
+          return;
+        }
         if (msgs && msgs.length > 0) {
           setThreadMessages(msgs);
         }
       })
       .catch((err) => {
+        if (reqId !== activeThreadRequestIdRef.current || currentActivityIdRef.current !== targetActivityId) {
+          return;
+        }
         console.warn('[ActivityDetailPane] Failed to load full thread:', err);
         setThreadLoadError(err?.message || 'Could not load full thread');
-        // Keeps the selected message visible in threadMessages
       })
       .finally(() => {
-        setIsLoadingThread(false);
+        if (reqId === activeThreadRequestIdRef.current && currentActivityIdRef.current === targetActivityId) {
+          setIsLoadingThread(false);
+        }
       });
   };
 
@@ -153,24 +169,38 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
   const handleSend = async () => {
     const trimmed = replyText.trim();
     if (!trimmed || sending) return;
+
+    const sendingActivityId = activity?.id;
+    const sendingDraftKey = draftScopeKey;
+
     setSending(true);
     setSendError(null);
     try {
       if (onSendMessage) {
         const sentMsg = await onSendMessage(trimmed);
-        if (sentMsg) {
-          // Merge saved reply by ID immediately into the loaded thread view
+        // Only append to the current preview if the user is still on the same activity
+        if (sentMsg && currentActivityIdRef.current === sendingActivityId) {
           setThreadMessages((prev) => {
             if (prev.some((m) => m.id === sentMsg.id)) return prev;
             return [...prev, sentMsg];
           });
         }
       }
-      setReplyText(''); // Only cleared when delivery is confirmed
+      // Only clear the draft for the scope key that sent it
+      if (sendingDraftKey) {
+        setDraftsByScope((prev) => ({
+          ...prev,
+          [sendingDraftKey]: '',
+        }));
+      }
     } catch (err: any) {
-      setSendError(err?.message || 'Failed to deliver message. Draft retained.');
+      if (currentActivityIdRef.current === sendingActivityId) {
+        setSendError(err?.message || 'Failed to deliver message. Draft retained.');
+      }
     } finally {
-      setSending(false);
+      if (currentActivityIdRef.current === sendingActivityId) {
+        setSending(false);
+      }
     }
   };
 
