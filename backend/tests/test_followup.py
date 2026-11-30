@@ -149,3 +149,72 @@ def test_send_followup_success():
         )
         assert res.success is True
         assert res.recipients_count == 2
+
+
+def test_send_followup_preserves_html_or_rerenders_edited_markdown():
+    """Unedited drafts keep provided HTML; edited drafts get full branded HTML rendering."""
+    meeting_id = uuid4()
+    mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
+    meeting_record = {
+        "id": str(meeting_id),
+        "workspace_id": str(uuid4()),
+        "title": "Sprint 3 Review",
+        "status": "ready",
+    }
+
+    with patch("app.api.followup.require_meeting_role", return_value=meeting_record), \
+         patch("app.api.followup.send_meeting_followup", return_value=(1, [])) as mock_send:
+        send_followup(
+            meeting_id=meeting_id,
+            payload=SendFollowUpRequest(
+                recipient_emails=["member@workspace.io"],
+                subject="Recap",
+                content_markdown="### Summary\nBody paragraph",
+                content_html="<html><body>Branded HTML</body></html>",
+            ),
+            user=mock_user,
+        )
+        assert mock_send.call_args.kwargs["html_body"] == "<html><body>Branded HTML</body></html>"
+
+        send_followup(
+            meeting_id=meeting_id,
+            payload=SendFollowUpRequest(
+                recipient_emails=["member@workspace.io"],
+                subject="Edited Recap",
+                content_markdown="### Action Items\n| Task | Owner |\n| :--- | :--- |\n| **Ship fix** | Arnav |",
+                content_html=None,
+            ),
+            user=mock_user,
+        )
+        rendered_html = mock_send.call_args.kwargs["html_body"]
+        assert "ActionPulse" in rendered_html
+        assert "<table" in rendered_html
+        assert "<strong>Ship fix</strong>" in rendered_html
+        assert "<h3" in rendered_html and "Body paragraph" not in rendered_html
+
+
+def test_render_email_html_and_whatsapp_preserve_sections_and_tables():
+    """Headings stay separate from lists/paragraphs and WhatsApp keeps action tables."""
+    import urllib.parse
+    from app.services.llm.followup_generator import (
+        _build_deterministic_followup,
+        _generate_whatsapp_url,
+        _get_demo_meeting_data,
+        _render_email_html,
+    )
+
+    ctx = _get_demo_meeting_data(uuid4())
+    subj, exec_md = _build_deterministic_followup(ctx, None, None, FollowUpTone.EXECUTIVE)
+    exec_html = _render_email_html(ctx["title"], subj, exec_md)
+
+    assert "<h3>" not in exec_html
+    assert "<h3 style=\"font-size:16px;" in exec_html
+    assert "</h3>\n<ul " in exec_html
+    assert "<strong>Decision:</strong>" in exec_html
+    assert "- **Decision:**" not in exec_html
+
+    action_subj, action_md = _build_deterministic_followup(ctx, None, None, FollowUpTone.ACTION_FOCUSED)
+    wa_url = _generate_whatsapp_url(action_subj, action_md)
+    decoded = urllib.parse.unquote_plus(wa_url.split("text=", 1)[1])
+    assert "Build 1-Click WhatsApp share link generator" in decoded
+    assert "Harshil Patel" in decoded

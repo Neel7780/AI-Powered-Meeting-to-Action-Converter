@@ -6,7 +6,9 @@ multi-channel follow-up drafts using Amazon Bedrock (with deterministic fallback
 
 import html
 import logging
+import re
 import urllib.parse
+from email.utils import parseaddr
 from typing import Any, List, Optional
 from uuid import UUID
 
@@ -129,8 +131,13 @@ def _load_meeting_context(meeting_id: UUID | str) -> dict[str, Any]:
             ta_resp = supabase.table("task_assignees").select("task_id, user_id, is_primary").in_("task_id", task_ids).eq("is_primary", True).execute()
             assignees_map = {a["task_id"]: a["user_id"] for a in (ta_resp.data or [])}
 
-        # 3. Union participant user IDs with assignee user IDs before querying profiles (Fix: issue 5)
-        all_user_ids = list(set(participant_user_ids + [uid for uid in assignees_map.values() if uid]))
+        # 3. Union participant, assignee, and organiser user IDs before querying profiles
+        organiser_id = meeting.get("organiser_id")
+        all_user_ids = list({
+            *participant_user_ids,
+            *[uid for uid in assignees_map.values() if uid],
+            *([organiser_id] if organiser_id else []),
+        })
 
         profiles_map = {}
         if all_user_ids:
@@ -138,17 +145,34 @@ def _load_meeting_context(meeting_id: UUID | str) -> dict[str, Any]:
             profiles_map = {p["id"]: p for p in (prof_resp.data or [])}
 
         participants: List[dict] = []
+        seen_user_ids: set[str] = set()
         for p in participants_data:
             uid = p.get("user_id")
+            if uid:
+                seen_user_ids.add(str(uid))
             prof = profiles_map.get(uid, {})
-            name = prof.get("display_name") or p.get("external_name") or "Team Member"
-            email_addr = prof.get("email")
+            ext_raw = (p.get("external_name") or "").strip()
+            parsed_name, parsed_email = parseaddr(ext_raw) if "@" in ext_raw else ("", "")
+            name = prof.get("display_name") or parsed_name or ext_raw or "Team Member"
+            email_addr = prof.get("email") or (parsed_email if "@" in parsed_email else None)
             participants.append({
                 "user_id": uid,
                 "name": name,
                 "email": email_addr,
-                "is_organiser": uid == meeting.get("organiser_id"),
+                "is_organiser": uid == organiser_id,
             })
+
+        # Ensure task assignees who are not in meeting_participants can still be targeted
+        for uid in assignees_map.values():
+            if uid and str(uid) not in seen_user_ids:
+                seen_user_ids.add(str(uid))
+                prof = profiles_map.get(uid, {})
+                participants.append({
+                    "user_id": uid,
+                    "name": prof.get("display_name") or prof.get("email") or "Team Member",
+                    "email": prof.get("email"),
+                    "is_organiser": uid == organiser_id,
+                })
 
         tasks: List[dict] = []
         for t in raw_tasks:
@@ -276,6 +300,106 @@ def _build_deterministic_followup(
     return subject, "\n".join(lines)
 
 
+def _format_inline_html(text: str) -> str:
+    """Escape HTML and convert inline markdown (**bold**, *italic*, `code`) cleanly."""
+    escaped = html.escape(text)
+    escaped = re.sub(
+        r"`([^`]+)`",
+        r"<code style=\"background:#f1f5f9;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12px;color:#312e81;\">\1</code>",
+        escaped,
+    )
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
+    escaped = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"<em>\1</em>", escaped)
+    return escaped
+
+
+def _render_markdown_body_html(markdown_content: str) -> str:
+    """Convert markdown blocks (headings, bullets, checkboxes, tables, paragraphs) into email-safe HTML."""
+    lines = markdown_content.replace("\\n", "\n").splitlines()
+    html_blocks: list[str] = []
+    in_list = False
+    table_rows: list[str] = []
+
+    def close_list() -> None:
+        nonlocal in_list
+        if in_list:
+            html_blocks.append("</ul>")
+            in_list = False
+
+    def flush_table() -> None:
+        nonlocal table_rows
+        if not table_rows:
+            return
+        parse_cells = lambda row: [c.strip() for c in row.strip().strip("|").split("|")]
+        headers = parse_cells(table_rows[0])
+        data_start = 2 if len(table_rows) > 1 and re.match(r"^\|?[\s:|-]+\|?$", table_rows[1]) else 1
+        th_markup = "".join(
+            f'<th style="padding:8px 10px;text-align:left;background:#f8fafc;border-bottom:2px solid #e2e8f0;color:#1e293b;font-size:12px;font-weight:600;">{_format_inline_html(h)}</th>'
+            for h in headers
+        )
+        body_rows = []
+        for row_line in table_rows[data_start:]:
+            cells = parse_cells(row_line)
+            td_markup = "".join(
+                f'<td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;color:#334155;font-size:12px;">{_format_inline_html(c)}</td>'
+                for c in cells
+            )
+            body_rows.append(f"<tr>{td_markup}</tr>")
+        html_blocks.append(
+            f'<div style="overflow-x:auto;margin:14px 0;">'
+            f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;border:1px solid #e2e8f0;border-radius:6px;">'
+            f"<thead><tr>{th_markup}</tr></thead>"
+            f"<tbody>{''.join(body_rows)}</tbody>"
+            f"</table></div>"
+        )
+        table_rows = []
+
+    for raw_line in lines:
+        clean = raw_line.strip()
+        if clean.startswith("|"):
+            close_list()
+            table_rows.append(clean)
+            continue
+        flush_table()
+
+        if not clean:
+            close_list()
+            continue
+
+        if clean.startswith("### "):
+            close_list()
+            html_blocks.append(
+                f'<h3 style="font-size:16px;color:#1e293b;margin:20px 0 8px 0;border-bottom:1px solid #e2e8f0;padding-bottom:4px;">{_format_inline_html(clean[4:])}</h3>'
+            )
+        elif clean.startswith("## "):
+            close_list()
+            html_blocks.append(
+                f'<h2 style="font-size:18px;color:#1e293b;margin:22px 0 10px 0;border-bottom:1px solid #e2e8f0;padding-bottom:6px;">{_format_inline_html(clean[3:])}</h2>'
+            )
+        elif clean.startswith("# "):
+            close_list()
+            html_blocks.append(
+                f'<h1 style="font-size:20px;color:#1e293b;margin:22px 0 10px 0;">{_format_inline_html(clean[2:])}</h1>'
+            )
+        elif re.match(r"^[-*_]{3,}$", clean):
+            close_list()
+            html_blocks.append('<hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0;" />')
+        elif clean.startswith(("- ", "* ", "• ")):
+            if not in_list:
+                html_blocks.append('<ul style="margin:8px 0 16px 20px;padding:0;">')
+                in_list = True
+            item_text = re.sub(r"^[-*•]\s+(?:\[[ xX]\]\s+)?", "", clean)
+            prefix = "&#9744; " if re.match(r"^[-*]\s+\[\s*\]\s+", clean) else ("&#9745; " if re.match(r"^[-*]\s+\[[xX]\]\s+", clean) else "")
+            html_blocks.append(f'<li style="margin-bottom:6px;color:#334155;">{prefix}{_format_inline_html(item_text)}</li>')
+        else:
+            close_list()
+            html_blocks.append(f'<p style="font-size:14px;line-height:1.6;color:#334155;margin:8px 0;">{_format_inline_html(clean)}</p>')
+
+    close_list()
+    flush_table()
+    return "\n".join(html_blocks)
+
+
 def _render_email_html(
     meeting_title: str,
     subject: str,
@@ -285,29 +409,9 @@ def _render_email_html(
     """Format markdown content into a clean, responsive HTML email template."""
     safe_title = html.escape(meeting_title)
     safe_subject = html.escape(subject)
-    safe_target = html.escape(target_name or "Team")
     app_url = html.escape(settings.APP_URL)
 
-    # Basic markdown formatting to clean HTML paragraphs/lists
-    html_paragraphs = []
-    for line in markdown_content.split("\n\n"):
-        clean = line.strip()
-        if not clean:
-            continue
-        if clean.startswith("### "):
-            html_paragraphs.append(f'<h3 style="font-size: 16px; color: #1e293b; margin: 20px 0 8px 0; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px;">{html.escape(clean[4:])}</h3>')
-        elif clean.startswith("- "):
-            items = clean.split("\n- ")
-            list_items = "".join([f'<li style="margin-bottom: 6px; color: #334155;">{html.escape(item.lstrip("- "))}</li>' for item in items])
-            html_paragraphs.append(f'<ul style="margin: 8px 0 16px 20px; padding: 0;">{list_items}</ul>')
-        elif clean.startswith("|"):
-            html_paragraphs.append(f'<div style="overflow-x: auto; margin: 12px 0;"><pre style="font-family: monospace; font-size: 12px; background: #f8fafc; padding: 12px; border-radius: 6px; border: 1px solid #e2e8f0;">{html.escape(clean)}</pre></div>')
-        elif clean.startswith("---"):
-            html_paragraphs.append('<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />')
-        else:
-            html_paragraphs.append(f'<p style="font-size: 14px; line-height: 1.6; color: #334155; margin: 8px 0;">{html.escape(clean)}</p>')
-
-    body_markup = "\n".join(html_paragraphs)
+    body_markup = _render_markdown_body_html(markdown_content)
 
     return f"""<!DOCTYPE html>
 <html>
@@ -395,20 +499,53 @@ def _parse_subject_and_body(raw_text: str, default_title: str) -> tuple[str, str
     return f"[ActionPulse] Follow-Up: {default_title}", clean_text
 
 
+def _format_whatsapp_inline(text: str) -> str:
+    """Convert Markdown bold/code inline syntax into WhatsApp formatting."""
+    text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", text)
+    text = text.replace("`", "")
+    return text
+
+
 def _generate_whatsapp_url(subject: str, markdown_content: str) -> str:
     """Generate zero-cost prefilled wa.me URL for instant 1-tap WhatsApp sharing."""
-    # Convert markdown headers and formatting to WhatsApp syntax (*bold*, _italic_)
-    wa_text = f"*{subject}*\n\n"
-    for line in markdown_content.split("\n"):
+    wa_text = f"*{_format_whatsapp_inline(subject)}*\n\n"
+    table_headers: list[str] = []
+
+    for line in markdown_content.replace("\\n", "\n").split("\n"):
         clean = line.strip()
-        if clean.startswith("### "):
-            wa_text += f"\n*{clean[4:].upper()}*\n"
-        elif clean.startswith("- "):
-            wa_text += f"• {clean[2:]}\n"
-        elif clean.startswith("|") or clean.startswith("---"):
+        if clean.startswith("|"):
+            # Skip table alignment rows like | :--- | :--- |
+            if re.match(r"^\|?[\s:|-]+\|?$", clean):
+                continue
+            cells = [_format_whatsapp_inline(c.strip()) for c in clean.strip("|").split("|")]
+            if not table_headers:
+                table_headers = cells
+                continue
+            labeled = [
+                f"{table_headers[i]}: {cell}" if i < len(table_headers) and table_headers[i] else cell
+                for i, cell in enumerate(cells)
+                if cell
+            ]
+            if labeled:
+                wa_text += f"• {' | '.join(labeled)}\n"
+            continue
+
+        table_headers = []
+        if clean.startswith(("### ", "## ", "# ")):
+            heading = re.sub(r"^#{1,3}\s+", "", clean)
+            wa_text += f"\n*{heading.upper()}*\n"
+        elif re.match(r"^[-*]\s+\[\s*\]\s+", clean):
+            item = re.sub(r"^[-*]\s+\[\s*\]\s+", "", clean)
+            wa_text += f"☐ {_format_whatsapp_inline(item)}\n"
+        elif re.match(r"^[-*]\s+\[[xX]\]\s+", clean):
+            item = re.sub(r"^[-*]\s+\[[xX]\]\s+", "", clean)
+            wa_text += f"✅ {_format_whatsapp_inline(item)}\n"
+        elif clean.startswith(("- ", "* ")):
+            wa_text += f"• {_format_whatsapp_inline(clean[2:])}\n"
+        elif re.match(r"^[-*_]{3,}$", clean):
             continue
         elif clean:
-            wa_text += f"{clean}\n"
+            wa_text += f"{_format_whatsapp_inline(clean)}\n"
 
     encoded = urllib.parse.quote_plus(wa_text.strip())
     return f"https://wa.me/?text={encoded}"
@@ -424,11 +561,15 @@ def generate_meeting_followup(
     ctx = _load_meeting_context(meeting_id)
     m_title = ctx.get("title", "Meeting")
 
-    # Determine effective target member name
+    # Determine effective target member name and participant record
     effective_name = target_name
     target_participant = None
     for p in ctx.get("participants", []):
         if target_user_id and str(p.get("user_id")) == str(target_user_id):
+            target_participant = p
+            effective_name = p.get("name")
+            break
+        if not target_user_id and target_name and (p.get("name") or "").strip().lower() == target_name.strip().lower():
             target_participant = p
             effective_name = p.get("name")
             break
@@ -454,9 +595,9 @@ def generate_meeting_followup(
         p.get("email") for p in ctx.get("participants", [])
         if p.get("email")
     ]
-    if target_participant and target_participant.get("email"):
-        # For personalized 1-to-1, prioritize recipient's email
-        recipient_emails = [target_participant["email"]]
+    if target_participant is not None:
+        # For targeted 1-to-1 follow-ups, do not fall back to emailing everyone else
+        recipient_emails = [target_participant["email"]] if target_participant.get("email") else []
 
     # 1. No-AI mode check
     if not ctx.get("ai_processing", True) or not llm_is_configured():

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Sparkles,
   X,
@@ -222,6 +222,59 @@ function FollowUpPreview({ content }: { content: string }) {
   return <div className="space-y-2">{elements}</div>;
 }
 
+/** Formats inline markdown into WhatsApp-friendly bold/plain text. */
+function formatWhatsAppInline(text: string): string {
+  return text.replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/`/g, '');
+}
+
+/** Builds a prefilled wa.me share URL from the current follow-up subject and markdown body. */
+function buildWhatsAppShareUrl(subject: string, markdownContent: string): string {
+  const lines: string[] = [`*${formatWhatsAppInline(subject)}*`, ''];
+  let tableHeaders: string[] = [];
+
+  for (const rawLine of markdownContent.replace(/\\n/g, '\n').split('\n')) {
+    const clean = rawLine.trim();
+    if (clean.startsWith('|')) {
+      if (/^\|?[\s:|-]+\|?$/.test(clean)) continue;
+      const cells = clean
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map(c => formatWhatsAppInline(c.trim()));
+      if (tableHeaders.length === 0) {
+        tableHeaders = cells;
+        continue;
+      }
+      const labeled = cells
+        .map((cell, idx) => (cell ? (tableHeaders[idx] ? `${tableHeaders[idx]}: ${cell}` : cell) : ''))
+        .filter(Boolean);
+      if (labeled.length > 0) {
+        lines.push(`• ${labeled.join(' | ')}`);
+      }
+      continue;
+    }
+
+    tableHeaders = [];
+    if (/^#{1,3}\s+/.test(clean)) {
+      const heading = clean.replace(/^#{1,3}\s+/, '');
+      lines.push('');
+      lines.push(`*${heading.toUpperCase()}*`);
+    } else if (/^[-*]\s+\[\s*\]\s+/.test(clean)) {
+      lines.push(`☐ ${formatWhatsAppInline(clean.replace(/^[-*]\s+\[\s*\]\s+/, ''))}`);
+    } else if (/^[-*]\s+\[[xX]\]\s+/.test(clean)) {
+      lines.push(`✅ ${formatWhatsAppInline(clean.replace(/^[-*]\s+\[[xX]\]\s+/, ''))}`);
+    } else if (clean.startsWith('- ') || clean.startsWith('* ')) {
+      lines.push(`• ${formatWhatsAppInline(clean.slice(2))}`);
+    } else if (/^[-*_]{3,}$/.test(clean)) {
+      continue;
+    } else if (clean) {
+      lines.push(formatWhatsAppInline(clean));
+    }
+  }
+
+  return `https://wa.me/?text=${encodeURIComponent(lines.join('\n').trim())}`;
+}
+
 export const FollowUpModal: React.FC<FollowUpModalProps> = ({
   isOpen,
   onClose,
@@ -231,12 +284,14 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [sending, setSending] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [tone, setTone] = useState<FollowUpTone>('executive');
   const [selectedTargetId, setSelectedTargetId] = useState<string>('all');
   const [participants, setParticipants] = useState<FollowUpParticipant[]>([]);
 
   const [subject, setSubject] = useState<string>('');
+  const [initialSubject, setInitialSubject] = useState<string>('');
   const [markdownBody, setMarkdownBody] = useState<string>('');
   const [initialMarkdown, setInitialMarkdown] = useState<string>('');
   const [htmlBody, setHtmlBody] = useState<string>('');
@@ -245,6 +300,7 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
 
   const [viewMode, setViewMode] = useState<'preview' | 'edit'>('preview');
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
     setToast({ text, type });
@@ -253,12 +309,19 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
 
   const handleGenerate = async (
     targetId: string = selectedTargetId,
-    targetTone: FollowUpTone = tone
+    targetTone: FollowUpTone = tone,
+    participantPool: FollowUpParticipant[] = participants
   ) => {
+    const seq = ++requestSeqRef.current;
     try {
       setLoading(true);
-      const targetUser = participants.find(p => p.user_id === targetId || p.name === targetId);
+      setErrorMsg(null);
       const isAll = targetId === 'all';
+      const targetUser = isAll
+        ? undefined
+        : participantPool.find(
+            p => (p.user_id && p.user_id === targetId) || `ext:${p.name}` === targetId || p.name === targetId
+          );
 
       const draft: DraftFollowUpResponse = await reviewApi.draftFollowUp(meetingId, {
         targetUserId: isAll ? null : (targetUser?.user_id || null),
@@ -266,12 +329,15 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
         tone: targetTone
       });
 
+      if (seq !== requestSeqRef.current) return;
+
       // Sanitize subject if any raw python tokens leaked
       let cleanSubject = draft.subject || '';
       if (cleanSubject.includes("'text':")) {
         cleanSubject = cleanSubject.replace(/.*'text':\s*['"]?/, '').replace(/['"]?}.*/, '').trim();
       }
       cleanSubject = cleanSubject.replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim();
+      const resolvedSubject = cleanSubject || `[ActionPulse] Follow-Up: ${meetingTitle}`;
 
       // Sanitize markdown
       let cleanMarkdown = draft.content_markdown || '';
@@ -280,31 +346,57 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
       }
       cleanMarkdown = cleanMarkdown.replace(/\\n/g, '\n');
 
-      setSubject(cleanSubject || `[ActionPulse] Follow-Up: ${meetingTitle}`);
+      setSubject(resolvedSubject);
+      setInitialSubject(resolvedSubject);
       setMarkdownBody(cleanMarkdown);
       setInitialMarkdown(cleanMarkdown);
       setHtmlBody(draft.content_html);
       setWhatsappUrl(draft.whatsapp_share_url);
       setRecipientEmails(draft.recipient_emails || []);
 
-      if (draft.participants && draft.participants.length > 0) {
+      if (draft.participants) {
         setParticipants(draft.participants);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (seq !== requestSeqRef.current) return;
+      const msg = err?.message || 'Error generating follow-up draft';
       console.error('Failed to generate draft follow-up:', err);
-      showToast('Error generating follow-up draft', 'error');
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     if (isOpen) {
-      handleGenerate('all', 'executive');
+      setSelectedTargetId('all');
+      setTone('executive');
+      setViewMode('preview');
+      setCopied(false);
+      setErrorMsg(null);
+      setSubject('');
+      setInitialSubject('');
+      setMarkdownBody('');
+      setInitialMarkdown('');
+      setHtmlBody('');
+      setWhatsappUrl('');
+      setRecipientEmails([]);
+      setParticipants([]);
+      void handleGenerate('all', 'executive', []);
+    } else {
+      requestSeqRef.current += 1;
     }
   }, [isOpen, meetingId]);
 
   if (!isOpen) return null;
+
+  const hasEditedDraft = markdownBody !== initialMarkdown || subject !== initialSubject;
+  const activeWhatsappUrl = hasEditedDraft
+    ? buildWhatsAppShareUrl(subject, markdownBody)
+    : (whatsappUrl || buildWhatsAppShareUrl(subject, markdownBody));
 
   const handleTargetChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const val = e.target.value;
@@ -341,7 +433,7 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
         recipient_emails: recipientEmails,
         subject,
         content_markdown: markdownBody,
-        content_html: markdownBody === initialMarkdown ? htmlBody : undefined,
+        content_html: hasEditedDraft ? undefined : htmlBody,
       });
       showToast(res.message || `Dispatched to ${res.recipients_count} recipients`, 'success');
       setTimeout(() => {
@@ -413,8 +505,8 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
               className="rounded-md border border-white/10 dashboard-control bg-[#14151e] px-2.5 py-1 text-xs text-white focus:border-indigo-500 focus:outline-none"
             >
               <option value="all">👥 All Attendees (Team-Wide Summary)</option>
-              {participants.map(p => (
-                <option key={p.user_id || p.name} value={p.user_id || p.name}>
+              {participants.map((p, idx) => (
+                <option key={p.user_id || `ext:${p.name}:${idx}`} value={p.user_id || `ext:${p.name}`}>
                   👤 {p.name} {p.task_count > 0 ? `(${p.task_count} tasks)` : ''}
                 </option>
               ))}
@@ -526,6 +618,20 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
                 Preparing follow-up…
               </p>
             </div>
+          ) : errorMsg && !markdownBody ? (
+            <div role="alert" className="flex flex-col items-center justify-center gap-3 rounded-lg border border-rose-500/30 bg-rose-950/20 py-12 px-6 text-center">
+              <AlertCircle className="size-7 text-rose-400" />
+              <p className="text-sm font-medium text-rose-200">{errorMsg}</p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => handleGenerate(selectedTargetId, tone)}
+                className="border-rose-500/30 text-rose-200 hover:bg-rose-500/10"
+              >
+                <RefreshCw className="size-3.5 mr-1.5" />
+                Retry
+              </Button>
+            </div>
           ) : viewMode === 'preview' ? (
             <div className="rounded-lg border border-white/10 dashboard-surface bg-[#0e0f17] p-5 text-neutral-200 text-xs leading-relaxed overflow-x-auto select-text">
               <FollowUpPreview content={markdownBody} />
@@ -555,10 +661,16 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
           <div className="flex items-center gap-2">
             {/* 1-Tap WhatsApp Share */}
             <a
-              href={whatsappUrl}
+              href={activeWhatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-400 hover:bg-emerald-500/20 transition-colors"
+              aria-disabled={loading || !markdownBody}
+              onClick={e => {
+                if (loading || !markdownBody) e.preventDefault();
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-400 transition-colors ${
+                loading || !markdownBody ? 'opacity-50 pointer-events-none' : 'hover:bg-emerald-500/20'
+              }`}
               title="Open WhatsApp with prefilled recap message"
             >
               <Share2 className="size-3.5" />

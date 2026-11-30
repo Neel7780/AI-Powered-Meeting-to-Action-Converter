@@ -95,7 +95,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const displayName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || "there";
 
-  // Query latest meeting in workspace to avoid hardcoded dummy IDs
+  // Query latest AI-enabled meeting in workspace for 1-click follow-up
   useEffect(() => {
     if (!workspaceId) {
       setLatestMeeting(null);
@@ -105,6 +105,7 @@ export default function Dashboard() {
       .from("meetings")
       .select("id, title")
       .eq("workspace_id", workspaceId)
+      .eq("ai_processing", true)
       .order("starts_at", { ascending: false })
       .limit(1)
       .then(({ data }) => {
@@ -226,7 +227,7 @@ export default function Dashboard() {
           />
 
           {/* 1-Click Meeting Follow-Up Modal (dynamically loaded with real meeting UUID) */}
-          {latestMeeting && (
+          {canOrganise(currentRole) && latestMeeting && (
             <FollowUpModal
               isOpen={showFollowUp}
               onClose={() => setShowFollowUp(false)}
