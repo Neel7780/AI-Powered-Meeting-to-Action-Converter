@@ -2,23 +2,373 @@ import secrets
 import hashlib
 import logging
 from datetime import datetime, timezone, timedelta
+from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 
 from app.core.supabase import get_supabase_client
-from app.core.deps import ADMIN_ROLES, OWNER_ROLES, CurrentUser, get_current_user, require_role
+from app.core.deps import (
+    ADMIN_ROLES,
+    DEV_USER_ID,
+    OWNER_ROLES,
+    WORKSPACE_ROLES,
+    CurrentUser,
+    get_current_user,
+    require_role,
+)
 from app.schemas.workspaces import (
     InviteCreateRequest,
     InviteCreateResponse,
     MemberRoleUpdateRequest,
     MemberRoleUpdateResponse,
+    WorkspaceDeleteRequest,
+    WorkspaceDeleteResponse,
+    WorkspaceDetailResponse,
+    WorkspaceTransferOwnershipRequest,
+    WorkspaceTransferOwnershipResponse,
+    WorkspaceUpdateRequest,
 )
 from app.services.email import send_invite_email
 from app.core.config import settings
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+CHAT_ATTACHMENTS_BUCKET = "chat-attachments"
+
+
+def _is_missing_rpc_error(exc: Exception, fn_name: str) -> bool:
+    msg = str(exc).lower()
+    return fn_name.lower() in msg and (
+        "could not find the function" in msg
+        or "does not exist" in msg
+        or "pgrst202" in msg
+    )
+
+
+def _cleanup_workspace_storage(db: Any, workspace_id: str) -> None:
+    """Best-effort cleanup of Supabase Storage files belonging to a workspace."""
+    try:
+        meetings_res = (
+            db.table("meetings")
+            .select("id")
+            .eq("workspace_id", workspace_id)
+            .execute()
+        )
+        meeting_ids = [m["id"] for m in (meetings_res.data or []) if m.get("id")]
+        if meeting_ids:
+            transcripts_res = (
+                db.table("transcripts")
+                .select("storage_path")
+                .in_("meeting_id", meeting_ids)
+                .execute()
+            )
+            transcript_paths = [
+                row["storage_path"]
+                for row in (transcripts_res.data or [])
+                if row.get("storage_path")
+            ]
+            if transcript_paths:
+                db.storage.from_(settings.STORAGE_BUCKET_TRANSCRIPTS).remove(transcript_paths)
+    except Exception as exc:
+        logger.warning("Best-effort transcript storage cleanup failed for workspace %s: %s", workspace_id, exc)
+
+    try:
+        attachments_res = (
+            db.table("message_attachments")
+            .select("storage_path")
+            .eq("workspace_id", workspace_id)
+            .execute()
+        )
+        attachment_paths = [
+            row["storage_path"]
+            for row in (attachments_res.data or [])
+            if row.get("storage_path")
+        ]
+        if attachment_paths:
+            db.storage.from_(CHAT_ATTACHMENTS_BUCKET).remove(attachment_paths)
+    except Exception as exc:
+        logger.warning("Best-effort chat attachment cleanup failed for workspace %s: %s", workspace_id, exc)
+
+
+@router.get("/{workspace_id}", response_model=WorkspaceDetailResponse)
+def get_workspace_details(
+    workspace_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Fetch workspace metadata and settings for an authenticated workspace member."""
+    caller_role = require_role(workspace_id, WORKSPACE_ROLES, user)
+
+    if settings.ENVIRONMENT == "development" and user.id == DEV_USER_ID:
+        return WorkspaceDetailResponse(
+            id=str(workspace_id),
+            name="ActionPulse Engineering Workspace",
+            retention_days=90,
+            created_by=str(DEV_USER_ID),
+            created_at=None,
+            updated_at=None,
+            role=caller_role,
+        )
+
+    db = get_supabase_client()
+    ws_res = (
+        db.table("workspaces")
+        .select("id, name, retention_days, created_by, created_at, updated_at")
+        .eq("id", str(workspace_id))
+        .execute()
+    )
+    if not ws_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+
+    ws = ws_res.data[0]
+    return WorkspaceDetailResponse(
+        id=str(ws["id"]),
+        name=ws["name"],
+        retention_days=int(ws.get("retention_days") or 90),
+        created_by=str(ws["created_by"]) if ws.get("created_by") else None,
+        created_at=ws.get("created_at"),
+        updated_at=ws.get("updated_at"),
+        role=caller_role,
+    )
+
+
+@router.patch("/{workspace_id}", response_model=WorkspaceDetailResponse)
+def update_workspace(
+    workspace_id: UUID,
+    payload: WorkspaceUpdateRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Update workspace name and/or data retention policy. Owner or Admin only."""
+    caller_role = require_role(workspace_id, ADMIN_ROLES, user)
+
+    updates: dict[str, Any] = {}
+    if payload.name is not None:
+        trimmed_name = payload.name.strip()
+        if not (1 <= len(trimmed_name) <= 120):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Workspace name must be between 1 and 120 characters.",
+            )
+        updates["name"] = trimmed_name
+
+    if payload.retention_days is not None:
+        updates["retention_days"] = payload.retention_days
+
+    if not updates:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No workspace updates provided.",
+        )
+
+    if settings.ENVIRONMENT == "development" and user.id == DEV_USER_ID:
+        return WorkspaceDetailResponse(
+            id=str(workspace_id),
+            name=updates.get("name", "ActionPulse Engineering Workspace"),
+            retention_days=int(updates.get("retention_days", 90)),
+            created_by=str(DEV_USER_ID),
+            created_at=None,
+            updated_at=datetime.now(timezone.utc).isoformat(),
+            role=caller_role,
+        )
+
+    db = get_supabase_client()
+    update_res = (
+        db.table("workspaces")
+        .update(updates)
+        .eq("id", str(workspace_id))
+        .execute()
+    )
+    if not update_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+
+    ws = update_res.data[0]
+    return WorkspaceDetailResponse(
+        id=str(ws["id"]),
+        name=ws["name"],
+        retention_days=int(ws.get("retention_days") or 90),
+        created_by=str(ws["created_by"]) if ws.get("created_by") else None,
+        created_at=ws.get("created_at"),
+        updated_at=ws.get("updated_at"),
+        role=caller_role,
+    )
+
+
+@router.post("/{workspace_id}/transfer-ownership", response_model=WorkspaceTransferOwnershipResponse)
+def transfer_workspace_ownership(
+    workspace_id: UUID,
+    payload: WorkspaceTransferOwnershipRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Transfer workspace ownership to another member. Current owner becomes admin."""
+    require_role(workspace_id, OWNER_ROLES, user)
+
+    if payload.new_owner_id == user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Selected member is already the workspace owner.",
+        )
+
+    db = get_supabase_client()
+    target_res = (
+        db.table("workspace_members")
+        .select("role")
+        .eq("workspace_id", str(workspace_id))
+        .eq("user_id", str(payload.new_owner_id))
+        .execute()
+    )
+    if not target_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Target user is not a member of this workspace.",
+        )
+
+    target_old_role = target_res.data[0]["role"]
+
+    try:
+        db.rpc(
+            "transfer_workspace_ownership",
+            {
+                "p_workspace_id": str(workspace_id),
+                "p_new_owner_id": str(payload.new_owner_id),
+                "p_current_owner_id": str(user.id),
+            },
+        ).execute()
+    except Exception as exc:
+        if not _is_missing_rpc_error(exc, "transfer_workspace_ownership"):
+            logger.error("Ownership transfer RPC failed for workspace %s: %s", workspace_id, exc)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to transfer workspace ownership.",
+            ) from exc
+
+        # Fallback if migration RPC has not been applied yet: promote target first, then demote caller.
+        promote_res = (
+            db.table("workspace_members")
+            .update({"role": "owner"})
+            .eq("workspace_id", str(workspace_id))
+            .eq("user_id", str(payload.new_owner_id))
+            .execute()
+        )
+        if not promote_res.data:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to promote target member to owner.",
+            )
+
+        try:
+            demote_res = (
+                db.table("workspace_members")
+                .update({"role": "admin"})
+                .eq("workspace_id", str(workspace_id))
+                .eq("user_id", str(user.id))
+                .execute()
+            )
+            if not demote_res.data:
+                raise RuntimeError("Empty update response while demoting previous owner")
+        except Exception as demote_exc:
+            # Best-effort rollback so we don't leave two owners
+            try:
+                db.table("workspace_members").update({"role": target_old_role}).eq(
+                    "workspace_id", str(workspace_id)
+                ).eq("user_id", str(payload.new_owner_id)).execute()
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to finalize workspace ownership transfer.",
+            ) from demote_exc
+
+    return WorkspaceTransferOwnershipResponse(
+        workspace_id=str(workspace_id),
+        previous_owner_id=str(user.id),
+        new_owner_id=str(payload.new_owner_id),
+        role="admin",
+    )
+
+
+@router.delete("/{workspace_id}", response_model=WorkspaceDeleteResponse)
+def delete_workspace(
+    workspace_id: UUID,
+    payload: WorkspaceDeleteRequest | None = Body(default=None),
+    confirm_name: str | None = Query(default=None),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Permanently delete a workspace and all associated data. Owner only."""
+    require_role(workspace_id, OWNER_ROLES, user)
+
+    provided_name = (payload.confirm_name if payload else confirm_name) or ""
+    provided_name = provided_name.strip()
+    if not provided_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workspace name confirmation is required.",
+        )
+
+    if settings.ENVIRONMENT == "development" and user.id == DEV_USER_ID:
+        return WorkspaceDeleteResponse(
+            workspace_id=str(workspace_id),
+            deleted=True,
+            name=provided_name,
+        )
+
+    db = get_supabase_client()
+    ws_res = (
+        db.table("workspaces")
+        .select("id, name")
+        .eq("id", str(workspace_id))
+        .execute()
+    )
+    if not ws_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+
+    actual_name = (ws_res.data[0].get("name") or "").strip()
+    if provided_name != actual_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Confirmation name does not match the workspace name.",
+        )
+
+    _cleanup_workspace_storage(db, str(workspace_id))
+
+    try:
+        db.rpc("delete_workspace", {"p_workspace_id": str(workspace_id)}).execute()
+    except Exception as exc:
+        if not _is_missing_rpc_error(exc, "delete_workspace"):
+            logger.error("Workspace deletion failed for %s: %s", workspace_id, exc)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to delete workspace.",
+            ) from exc
+
+        # Fallback ordered deletion if RPC is not yet deployed: tasks -> meetings -> workspace
+        try:
+            db.table("tasks").delete().eq("workspace_id", str(workspace_id)).execute()
+            db.table("meetings").delete().eq("workspace_id", str(workspace_id)).execute()
+            del_res = db.table("workspaces").delete().eq("id", str(workspace_id)).execute()
+            if not del_res.data:
+                raise RuntimeError("Workspace row was not deleted")
+        except Exception as fallback_exc:
+            logger.error("Fallback workspace deletion failed for %s: %s", workspace_id, fallback_exc)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to delete workspace. Ensure the workspace management database migration is applied.",
+            ) from fallback_exc
+
+    return WorkspaceDeleteResponse(
+        workspace_id=str(workspace_id),
+        deleted=True,
+        name=actual_name,
+    )
 
 @router.post("/{workspace_id}/invites", response_model=InviteCreateResponse, status_code=status.HTTP_201_CREATED)
 def create_invite(

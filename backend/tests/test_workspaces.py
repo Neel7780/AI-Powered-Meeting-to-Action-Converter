@@ -161,3 +161,203 @@ def test_update_member_role_admin_cannot_demote_admin():
         assert "owner" in response.json()["detail"].lower()
 
     app.dependency_overrides.clear()
+
+
+def test_get_workspace_details_success():
+    app.dependency_overrides[get_current_user] = mock_get_current_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role, \
+         patch("app.api.workspaces.get_supabase_client") as mock_get_db:
+        mock_req_role.return_value = "member"
+        ws_id = str(uuid4())
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_db.table().select().eq().execute.return_value = MagicMock(data=[{
+            "id": ws_id,
+            "name": "Engineering",
+            "retention_days": 90,
+            "created_by": str(uuid4()),
+            "created_at": "2026-10-01T00:00:00Z",
+            "updated_at": "2026-10-01T00:00:00Z",
+        }])
+
+        response = client.get(f"/api/workspaces/{ws_id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["id"] == ws_id
+        assert data["name"] == "Engineering"
+        assert data["retention_days"] == 90
+        assert data["role"] == "member"
+
+    app.dependency_overrides.clear()
+
+
+def test_update_workspace_success():
+    app.dependency_overrides[get_current_user] = mock_get_current_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role, \
+         patch("app.api.workspaces.get_supabase_client") as mock_get_db:
+        mock_req_role.return_value = "owner"
+        ws_id = str(uuid4())
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_db.table().update().eq().execute.return_value = MagicMock(data=[{
+            "id": ws_id,
+            "name": "Platform Core",
+            "retention_days": 180,
+            "created_by": str(uuid4()),
+            "created_at": "2026-10-01T00:00:00Z",
+            "updated_at": "2026-12-01T00:00:00Z",
+        }])
+
+        response = client.patch(
+            f"/api/workspaces/{ws_id}",
+            json={"name": "  Platform Core  ", "retention_days": 180},
+        )
+        assert response.status_code == 200
+        assert response.json()["name"] == "Platform Core"
+        assert response.json()["retention_days"] == 180
+        mock_db.table().update.assert_called_with({"name": "Platform Core", "retention_days": 180})
+
+    app.dependency_overrides.clear()
+
+
+def test_update_workspace_non_admin_forbidden():
+    app.dependency_overrides[get_current_user] = mock_get_current_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role:
+        mock_req_role.side_effect = HTTPException(status_code=403, detail="Forbidden")
+        ws_id = str(uuid4())
+        response = client.patch(f"/api/workspaces/{ws_id}", json={"name": "New Name"})
+        assert response.status_code == 403
+
+    app.dependency_overrides.clear()
+
+
+def test_update_workspace_blank_name_rejected():
+    app.dependency_overrides[get_current_user] = mock_get_current_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role:
+        mock_req_role.return_value = "owner"
+        ws_id = str(uuid4())
+        response = client.patch(f"/api/workspaces/{ws_id}", json={"name": "   "})
+        assert response.status_code == 422
+
+    app.dependency_overrides.clear()
+
+
+def test_transfer_workspace_ownership_success():
+    owner_user = CurrentUser(id=uuid4(), email="owner@example.com")
+    app.dependency_overrides[get_current_user] = lambda: owner_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role, \
+         patch("app.api.workspaces.get_supabase_client") as mock_get_db:
+        mock_req_role.return_value = "owner"
+        ws_id = str(uuid4())
+        new_owner_id = str(uuid4())
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_db.table().select().eq().eq().execute.return_value = MagicMock(data=[{"role": "admin"}])
+        mock_db.rpc().execute.return_value = MagicMock(data=None)
+
+        response = client.post(
+            f"/api/workspaces/{ws_id}/transfer-ownership",
+            json={"new_owner_id": new_owner_id},
+        )
+        assert response.status_code == 200
+        assert response.json() == {
+            "workspace_id": ws_id,
+            "previous_owner_id": str(owner_user.id),
+            "new_owner_id": new_owner_id,
+            "role": "admin",
+        }
+
+    app.dependency_overrides.clear()
+
+
+def test_transfer_workspace_ownership_non_owner_forbidden():
+    app.dependency_overrides[get_current_user] = mock_get_current_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role:
+        mock_req_role.side_effect = HTTPException(status_code=403, detail="Forbidden")
+        ws_id = str(uuid4())
+        response = client.post(
+            f"/api/workspaces/{ws_id}/transfer-ownership",
+            json={"new_owner_id": str(uuid4())},
+        )
+        assert response.status_code == 403
+
+    app.dependency_overrides.clear()
+
+
+def test_delete_workspace_requires_matching_name():
+    app.dependency_overrides[get_current_user] = mock_get_current_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role, \
+         patch("app.api.workspaces.get_supabase_client") as mock_get_db:
+        mock_req_role.return_value = "owner"
+        ws_id = str(uuid4())
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_db.table().select().eq().execute.return_value = MagicMock(data=[{
+            "id": ws_id,
+            "name": "Engineering Team",
+        }])
+
+        response = client.request(
+            "DELETE",
+            f"/api/workspaces/{ws_id}",
+            json={"confirm_name": "Wrong Name"},
+        )
+        assert response.status_code == 400
+        assert "match" in response.json()["detail"].lower()
+
+    app.dependency_overrides.clear()
+
+
+def test_delete_workspace_success():
+    app.dependency_overrides[get_current_user] = mock_get_current_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role, \
+         patch("app.api.workspaces.get_supabase_client") as mock_get_db, \
+         patch("app.api.workspaces._cleanup_workspace_storage") as mock_cleanup:
+        mock_req_role.return_value = "owner"
+        ws_id = str(uuid4())
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_db.table().select().eq().execute.return_value = MagicMock(data=[{
+            "id": ws_id,
+            "name": "Engineering Team",
+        }])
+        mock_db.rpc().execute.return_value = MagicMock(data=None)
+
+        response = client.request(
+            "DELETE",
+            f"/api/workspaces/{ws_id}",
+            json={"confirm_name": "Engineering Team"},
+        )
+        assert response.status_code == 200
+        assert response.json() == {
+            "workspace_id": ws_id,
+            "deleted": True,
+            "name": "Engineering Team",
+        }
+        mock_cleanup.assert_called_once_with(mock_db, ws_id)
+
+    app.dependency_overrides.clear()
+
+
+def test_delete_workspace_non_owner_forbidden():
+    app.dependency_overrides[get_current_user] = mock_get_current_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role:
+        mock_req_role.side_effect = HTTPException(status_code=403, detail="Forbidden")
+        ws_id = str(uuid4())
+        response = client.request(
+            "DELETE",
+            f"/api/workspaces/{ws_id}",
+            json={"confirm_name": "Engineering Team"},
+        )
+        assert response.status_code == 403
+
+    app.dependency_overrides.clear()
