@@ -1162,6 +1162,11 @@ def create_manual_task(
             client.table("task_assignees").insert(assignee_insert).execute()
         except Exception as exc:
             logger.error("Failed to insert task assignee for task %s: %s", task_id, exc)
+            # Atomicity rollback: delete the newly inserted task so a failed assignment cannot leave an unassigned task behind
+            try:
+                client.table("tasks").delete().eq("id", str(task_id)).execute()
+            except Exception as del_err:
+                logger.error("Failed to clean up unassigned task %s after assignee write failure: %s", task_id, del_err)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Failed to assign task: {exc}"

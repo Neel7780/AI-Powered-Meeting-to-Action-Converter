@@ -115,7 +115,7 @@ export function MeetingCreationForm({ workspaceId, initialDate, onComplete, onBu
     if (source === 'transcript' && !addTranscriptLater && !uploaded && (transcriptTab === 'paste' ? !text.trim() : !file)) {
       setError('Upload a transcript or paste your meeting notes.'); return;
     }
-    if (source === 'in_person' && (!audio || memberIds.length + externals.length === 0)) {
+    if (!isNoAiMode && source === 'in_person' && (!audio || memberIds.length + externals.length === 0)) {
       setError('Add everyone in the room and record or upload the meeting audio.'); return;
     }
     if (source === 'live') {
@@ -144,17 +144,30 @@ export function MeetingCreationForm({ workspaceId, initialDate, onComplete, onBu
         return;
       }
       if (!uploaded) {
-        const form = new FormData();
-        if (source === 'in_person' && audio) form.append('file', audio);
-        else if (transcriptTab === 'upload' && file) form.append('file', file);
-        else form.append('text', text.trim());
-        setProgress(source === 'in_person' ? 'Uploading recording…' : 'Uploading transcript…');
-        await postApi(`/api/meetings/${meeting.id}/${source === 'in_person' ? 'audio' : 'transcript'}`, form);
-        setUploaded(true);
+        if (!isNoAiMode) {
+          const form = new FormData();
+          if (source === 'in_person' && audio) form.append('file', audio);
+          else if (transcriptTab === 'upload' && file) form.append('file', file);
+          else form.append('text', text.trim());
+          setProgress(source === 'in_person' ? 'Uploading recording…' : 'Uploading transcript…');
+          await postApi(`/api/meetings/${meeting.id}/${source === 'in_person' ? 'audio' : 'transcript'}`, form);
+          setUploaded(true);
+        } else if (source === 'transcript' && !addTranscriptLater) {
+          // No-AI mode: save existing transcript/notes text or file without triggering AI extraction
+          const form = new FormData();
+          if (transcriptTab === 'upload' && file) form.append('file', file);
+          else if (text.trim()) form.append('text', text.trim());
+          if (file || text.trim()) {
+            setProgress('Saving transcript…');
+            await postApi(`/api/meetings/${meeting.id}/transcript`, form);
+            setUploaded(true);
+          }
+        }
+        // In No-AI mode manual path (in_person or addTranscriptLater), no audio upload is attempted
       }
       if (isNoAiMode) {
         onComplete(meeting);
-        navigate(`/meetings/${meeting.id}?tab=tasks`);
+        navigate(`/meetings/${meeting.id}?tab=review`);
       } else if (source === 'in_person') {
         onComplete(meeting);
         navigate(`/meetings/${meeting.id}/speakers`);
@@ -267,8 +280,22 @@ export function MeetingCreationForm({ workspaceId, initialDate, onComplete, onBu
           </div>
         ) : source === 'in_person' ? (
           <div className="space-y-3">
-            <p className="text-xs leading-5 text-neutral-400">Add participants and confirm their consent to enable recording. You can identify each speaker after recording.</p>
-            <AudioRecorder canRecord={attested} onRecordingChange={(active) => { setRecording(active); onBusyChange?.(active); }} onChange={(f) => { setAudio(f); setError(''); }} onError={setError} />
+            {isNoAiMode ? (
+              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 space-y-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="size-4 text-emerald-400" />
+                  <span className="text-sm font-medium text-white">Manual task assignment path</span>
+                </div>
+                <p className="text-xs leading-5 text-neutral-300">
+                  Audio recordings are not uploaded in No-AI mode to protect privacy. This meeting will be created directly so you can manually assign tasks to participants, or you can switch to <strong>Upload transcript</strong> above to attach meeting notes.
+                </p>
+              </div>
+            ) : (
+              <>
+                <p className="text-xs leading-5 text-neutral-400">Add participants and confirm their consent to enable recording. You can identify each speaker after recording.</p>
+                <AudioRecorder canRecord={attested} onRecordingChange={(active) => { setRecording(active); onBusyChange?.(active); }} onChange={(f) => { setAudio(f); setError(''); }} onError={setError} />
+              </>
+            )}
           </div>
         ) : (
           <div className="rounded-xl border border-white/10 p-4 space-y-4">
@@ -295,7 +322,24 @@ export function MeetingCreationForm({ workspaceId, initialDate, onComplete, onBu
       {error && <p role="alert" className="rounded-lg border border-rose-500/20 bg-rose-500/10 p-3 text-sm text-rose-300">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-white/10 pt-5">
         <Button type="submit" disabled={busy || recording || !workspaceId} className="bg-indigo-500 text-white hover:bg-indigo-400">
-          {busy ? <><LoaderCircle className="animate-spin" /><span role="status">{progress}</span></> : <>{addTranscriptLater ? 'Create meeting' : created ? 'Retry' : source === 'live' ? 'Create live meeting' : source === 'in_person' ? 'Transcribe meeting' : 'Create & find action items'}<ArrowRight /></>}
+          {busy ? (
+            <><LoaderCircle className="animate-spin" /><span role="status">{progress}</span></>
+          ) : (
+            <>
+              {isNoAiMode
+                ? 'Create meeting & assign tasks'
+                : addTranscriptLater
+                ? 'Create meeting'
+                : created
+                ? 'Retry'
+                : source === 'live'
+                ? 'Create live meeting'
+                : source === 'in_person'
+                ? 'Transcribe meeting'
+                : 'Create & find action items'}
+              <ArrowRight />
+            </>
+          )}
         </Button>
       </div>
     </form>

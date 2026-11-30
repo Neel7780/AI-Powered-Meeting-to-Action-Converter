@@ -15,12 +15,18 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 # Provide mock modules for heavy LLM packages if not installed in current environment
+class _MockMsg:
+    def __init__(self, content="", **kwargs):
+        self.content = content
+
 class _MockPackage(types.ModuleType):
     def __init__(self, name: str):
         super().__init__(name)
         self.__path__ = []
 
     def __getattr__(self, name: str):
+        if name in ("HumanMessage", "SystemMessage", "AIMessage", "BaseMessage"):
+            return _MockMsg
         mock = MagicMock()
         setattr(self, name, mock)
         return mock
@@ -626,5 +632,294 @@ def test_copilot_excludes_no_ai_transcripts():
     transcripts_table.in_.assert_called_once_with("meeting_id", [ai_meeting_id])
     assert len(transcripts) == 1
     assert transcripts[0]["meeting_id"] == ai_meeting_id
+    # No-AI meeting is completely filtered out of meetings list
+    assert len(meetings) == 1
+    assert meetings[0]["id"] == ai_meeting_id
+    assert meetings[0]["title"] == "Public Sprint Planning"
+
+
+def test_create_manual_task_atomic_rollback_on_assignee_failure():
+    """Verify that if assigning a task fails, the newly created task is deleted (atomic rollback)."""
+    meeting_id = uuid4()
+    workspace_id = uuid4()
+    caller_id = uuid4()
+    assignee_id = uuid4()
+    mock_user = CurrentUser(id=caller_id, email="manager@example.com")
+
+    db = MagicMock()
+    m_mock = MagicMock()
+    m_mock.select.return_value = m_mock
+    m_mock.eq.return_value = m_mock
+    m_mock.execute.return_value = MagicMock(data=[{
+        "id": str(meeting_id),
+        "workspace_id": str(workspace_id),
+        "ai_processing": False,
+        "visibility": "private",
+        "organiser_id": str(caller_id),
+    }])
+
+    wm_mock = MagicMock()
+    wm_mock.select.return_value = wm_mock
+    wm_mock.eq.return_value = wm_mock
+    wm_mock.execute.return_value = MagicMock(data=[
+        {"user_id": str(caller_id), "role": "admin"},
+        {"user_id": str(assignee_id), "role": "member"}
+    ])
+
+    inserted_task_id = str(uuid4())
+    tasks_mock = MagicMock()
+    tasks_mock.insert.return_value = tasks_mock
+    tasks_mock.execute.return_value = MagicMock(data=[{
+        "id": inserted_task_id,
+        "workspace_id": str(workspace_id),
+        "meeting_id": str(meeting_id),
+        "title": "Atomic rollback test task",
+        "status": "todo",
+        "priority": "normal",
+        "source_excerpt": "Manual task assignment (No-AI mode)",
+        "created_by": str(caller_id),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }])
+    tasks_mock.delete.return_value = tasks_mock
+    tasks_mock.eq.return_value = tasks_mock
+
+    # Simulate failure on task_assignees insert
+    ta_mock = MagicMock()
+    ta_mock.insert.return_value = ta_mock
+    ta_mock.execute.side_effect = RuntimeError("Simulated DB connection drop on assignee insert")
+
+    prof_mock = MagicMock()
+    prof_mock.select.return_value = prof_mock
+    prof_mock.eq.return_value = prof_mock
+    prof_mock.execute.return_value = MagicMock(data=[{"display_name": "Bob", "email": "bob@example.com"}])
+
+    def table_lookup(name):
+        if name == "meetings":
+            return m_mock
+        if name == "workspace_members":
+            return wm_mock
+        if name == "tasks":
+            return tasks_mock
+        if name == "task_assignees":
+            return ta_mock
+        if name == "profiles":
+            return prof_mock
+        return MagicMock()
+
+    db.table.side_effect = table_lookup
+
+    import app.api.meetings as m_api
+    import app.core.deps as deps_mod
+
+    orig_m_db = m_api.get_supabase_client
+    orig_d_db = deps_mod.get_supabase_client
+    try:
+        m_api.get_supabase_client = lambda: db
+        deps_mod.get_supabase_client = lambda: db
+
+        bg = BackgroundTasks()
+        task_req = ManualTaskCreateRequest(
+            title="Atomic rollback test task",
+            assignee_user_id=assignee_id,
+            priority="normal",
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            create_manual_task(meeting_id, task_req, bg, mock_user)
+
+        assert exc_info.value.status_code == 500
+        assert "Failed to assign task" in exc_info.value.detail
+
+        # Verify atomic rollback was invoked on tasks table
+        tasks_mock.delete.assert_called_once()
+        tasks_mock.eq.assert_any_call("id", inserted_task_id)
+    finally:
+        m_api.get_supabase_client = orig_m_db
+        deps_mod.get_supabase_client = orig_d_db
+
+
+def test_copilot_scoped_to_no_ai_meeting_makes_zero_model_calls():
+    """Verify that Copilot queries scoped to a No-AI meeting make ZERO model calls and return clear message."""
+    from app.services.llm.chat_assistant import answer_workspace_chat
+
+    workspace_id = uuid4()
+    caller_id = uuid4()
+    no_ai_meeting_id = uuid4()
+
+    db = MagicMock()
+    m_table = MagicMock()
+    m_table.select.return_value = m_table
+    m_table.eq.return_value = m_table
+    m_table.execute.return_value = MagicMock(data=[{
+        "id": str(no_ai_meeting_id),
+        "ai_processing": False,
+        "visibility": "private",
+    }])
+
+    db.table.side_effect = lambda name: m_table if name == "meetings" else MagicMock()
+
+    import app.services.llm.chat_assistant as ca_mod
+    orig_ca_db = ca_mod.get_supabase_client
+    try:
+        ca_mod.get_supabase_client = lambda: db
+
+        # Call with mock LLM patched to raise an error if ever called
+        mock_model = MagicMock()
+        mock_model.invoke.side_effect = AssertionError("Model should NOT be called for No-AI scoped queries!")
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(ca_mod, "create_structured_model", lambda *args, **kwargs: mock_model)
+            resp = answer_workspace_chat(
+                workspace_id=workspace_id,
+                user_id=caller_id,
+                query="Summarize the action items from this meeting",
+                history=[],
+                meeting_id=no_ai_meeting_id
+            )
+
+        assert "AI processing is disabled for this meeting" in resp.answer
+        assert resp.meeting_context_count == 0
+        mock_model.invoke.assert_not_called()
+    finally:
+        ca_mod.get_supabase_client = orig_ca_db
+
+
+def test_copilot_prompt_excludes_no_ai_titles_and_tasks_with_stub_model():
+    """Verify outbound Copilot prompt contains AI-enabled data but strictly excludes No-AI titles, tasks, and notes."""
+    from app.services.llm.chat_assistant import answer_workspace_chat
+
+    workspace_id = uuid4()
+    caller_id = uuid4()
+    ai_meeting_id = str(uuid4())
+    no_ai_meeting_id = str(uuid4())
+
+    db = MagicMock()
+
+    meetings_data = [
+        {
+            "id": ai_meeting_id,
+            "workspace_id": str(workspace_id),
+            "title": "Public Q3 Strategy Sync",
+            "starts_at": "2026-11-26T10:00:00Z",
+            "timezone": "UTC",
+            "organiser_id": str(caller_id),
+            "visibility": "workspace",
+            "status": "completed",
+            "lifecycle": "active",
+            "ai_processing": True,
+        },
+        {
+            "id": no_ai_meeting_id,
+            "workspace_id": str(workspace_id),
+            "title": "Confidential Board Compensation Review",
+            "starts_at": "2026-11-26T11:00:00Z",
+            "timezone": "UTC",
+            "organiser_id": str(caller_id),
+            "visibility": "private",
+            "status": "completed",
+            "lifecycle": "active",
+            "ai_processing": False,
+        },
+    ]
+
+    m_table = MagicMock()
+    m_table.select.return_value = m_table
+    m_table.eq.return_value = m_table
+    m_table.neq.return_value = m_table
+    m_table.order.return_value = m_table
+    m_table.limit.return_value = m_table
+    m_table.execute.return_value = MagicMock(data=meetings_data)
+
+    tasks_table = MagicMock()
+    tasks_table.select.return_value = tasks_table
+    tasks_table.eq.return_value = tasks_table
+    tasks_table.in_.return_value = tasks_table
+    tasks_table.order.return_value = tasks_table
+    tasks_table.execute.return_value = MagicMock(data=[
+        {
+            "id": str(uuid4()),
+            "meeting_id": ai_meeting_id,
+            "title": "Deploy Q3 public cloud infra",
+            "description": "Public infrastructure task",
+            "deadline_utc": None,
+            "priority": "high",
+            "status": "todo",
+            "source_excerpt": "Public excerpt from AI meeting",
+            "external_owner_label": None,
+            "created_at": "2026-11-26T10:30:00Z",
+        }
+    ])
+
+    transcripts_table = MagicMock()
+    transcripts_table.select.return_value = transcripts_table
+    transcripts_table.in_.return_value = transcripts_table
+    transcripts_table.execute.return_value = MagicMock(data=[
+        {
+            "id": str(uuid4()),
+            "meeting_id": ai_meeting_id,
+            "canonical_text": "Public Q3 transcript discussion text",
+            "raw_text": "Public Q3 transcript discussion text",
+        }
+    ])
+
+    empty_table = MagicMock()
+    empty_table.select.return_value = empty_table
+    empty_table.in_.return_value = empty_table
+    empty_table.eq.return_value = empty_table
+    empty_table.execute.return_value = MagicMock(data=[])
+
+    def table_router(name):
+        if name == "meetings":
+            return m_table
+        if name == "tasks":
+            return tasks_table
+        if name == "transcripts":
+            return transcripts_table
+        return empty_table
+
+    db.table.side_effect = table_router
+
+    import app.services.llm.chat_assistant as ca_mod
+    orig_ca_db = ca_mod.get_supabase_client
+    try:
+        ca_mod.get_supabase_client = lambda: db
+
+        captured_messages = []
+
+        class StubModel:
+            def invoke(self, messages):
+                captured_messages.extend(messages)
+                mock_out = MagicMock()
+                mock_out.answer = "Based on Public Q3 Strategy Sync, Deploy Q3 public cloud infra is scheduled."
+                mock_out.citations = []
+                mock_out.suggested_followups = []
+                return {"parsed": mock_out, "raw": MagicMock(usage_metadata={})}
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(ca_mod, "llm_is_configured", lambda: True)
+            mp.setattr(ca_mod, "create_structured_model", lambda *args, **kwargs: StubModel())
+
+            resp = answer_workspace_chat(
+                workspace_id=workspace_id,
+                user_id=caller_id,
+                query="What tasks are scheduled across our meetings?",
+                history=[]
+            )
+
+        assert len(captured_messages) > 0
+        prompt_content = "\n".join(str(m.content) for m in captured_messages)
+
+        # AI-enabled meeting content MUST be present
+        assert "Public Q3 Strategy Sync" in prompt_content
+        assert "Deploy Q3 public cloud infra" in prompt_content
+        assert "Public Q3 transcript discussion text" in prompt_content
+
+        # No-AI meeting content MUST be strictly absent
+        assert "Confidential Board Compensation Review" not in prompt_content
+        assert "Classified acquisition task" not in prompt_content
+        assert no_ai_meeting_id not in prompt_content
+    finally:
+        ca_mod.get_supabase_client = orig_ca_db
+
 
 

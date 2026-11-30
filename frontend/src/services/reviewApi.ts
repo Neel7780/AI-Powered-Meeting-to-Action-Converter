@@ -9,7 +9,7 @@ import type {
   FollowUpTone,
 } from '../types/review';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { getApiUrl } from '../lib/api';
+import { getApiUrl, requestApi } from '../lib/api';
 import { canAdministerWorkspace } from '../lib/workspaceRoles';
 
 const STORAGE_KEY_ITEMS = 'staging_gate_candidate_items';
@@ -945,98 +945,7 @@ async draftFollowUp(
    * Fetch manually assigned tasks for a meeting
    */
   async fetchMeetingTasks(meetingId: string): Promise<ManualTask[]> {
-    // 1. Try Backend API
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const headers: Record<string, string> = {};
-        if (session?.access_token) {
-          headers['Authorization'] = `Bearer ${session.access_token}`;
-        }
-        const res = await fetch(getApiUrl(`/meetings/${meetingId}/tasks`), { headers });
-        if (res.ok) {
-          const list = await res.json();
-          const members = INITIAL_MEMBERS;
-          return list.map((t: any) => ({
-            id: t.id,
-            meeting_id: t.meeting_id,
-            workspace_id: t.workspace_id,
-            title: t.title,
-            description: t.description,
-            priority: t.priority,
-            status: t.status,
-            deadline_utc: t.deadline_utc,
-            source_excerpt: t.source_excerpt,
-            assignee_user_id: t.assignee_user_id,
-            assignee: t.assignee_user_id ? members.find(m => m.user_id === t.assignee_user_id || m.id === t.assignee_user_id) || {
-              id: t.assignee_user_id,
-              user_id: t.assignee_user_id,
-              full_name: t.assignee_name || 'Assigned Member',
-              email: t.assignee_email || '',
-              role: 'team_member' as const
-            } : null,
-            created_at: t.created_at
-          }));
-        }
-      } catch (err) {
-        console.warn('Backend fetchMeetingTasks fallback:', err);
-      }
-    }
-
-    // 2. Direct Supabase Query
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const { data: tasks, error } = await supabase
-          .from('tasks')
-          .select('*, task_assignees(user_id, is_primary)')
-          .eq('meeting_id', meetingId)
-          .order('created_at', { ascending: true });
-
-        if (!error && tasks && tasks.length > 0) {
-          const members = INITIAL_MEMBERS;
-          return tasks.map((t: any) => {
-            const assigneeId = t.task_assignees?.[0]?.user_id || null;
-            return {
-              id: t.id,
-              meeting_id: t.meeting_id,
-              workspace_id: t.workspace_id,
-              title: t.title,
-              description: t.description,
-              priority: t.priority,
-              status: t.status,
-              deadline_utc: t.deadline_utc,
-              source_excerpt: t.source_excerpt,
-              assignee_user_id: assigneeId,
-              assignee: assigneeId ? members.find(m => m.user_id === assigneeId || m.id === assigneeId) || null : null,
-              created_at: t.created_at
-            };
-          });
-        }
-      } catch (err) {
-        console.warn('Supabase fetch tasks error:', err);
-      }
-    }
-
-    // 3. Local storage fallback
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY_MANUAL_TASKS);
-        if (raw) {
-          const allTasks: ManualTask[] = JSON.parse(raw);
-          const members = INITIAL_MEMBERS;
-          return allTasks
-            .filter(t => t.meeting_id === meetingId)
-            .map(t => ({
-              ...t,
-              assignee: t.assignee_user_id ? members.find(m => m.user_id === t.assignee_user_id || m.id === t.assignee_user_id) || null : null
-            }));
-        }
-      } catch (e) {
-        console.warn('Local storage tasks read error:', e);
-      }
-    }
-
-    // Default mock task for demonstration in No-AI mode
+    // 1. Explicit demo meeting check
     if (meetingId === 'mtg-private-no-ai') {
       return [
         {
@@ -1070,7 +979,29 @@ async draftFollowUp(
       ];
     }
 
-    return [];
+    // 2. Real meeting: authenticated API request to /api/meetings/{id}/tasks
+    const list = await requestApi<any[]>(`/api/meetings/${meetingId}/tasks`);
+    const members = INITIAL_MEMBERS;
+    return list.map((t: any) => ({
+      id: t.id,
+      meeting_id: t.meeting_id,
+      workspace_id: t.workspace_id,
+      title: t.title,
+      description: t.description,
+      priority: t.priority,
+      status: t.status,
+      deadline_utc: t.deadline_utc,
+      source_excerpt: t.source_excerpt,
+      assignee_user_id: t.assignee_user_id,
+      assignee: t.assignee_user_id ? members.find(m => m.user_id === t.assignee_user_id || m.id === t.assignee_user_id) || {
+        id: t.assignee_user_id,
+        user_id: t.assignee_user_id,
+        full_name: t.assignee_name || 'Assigned Member',
+        email: t.assignee_email || '',
+        role: 'team_member' as const
+      } : null,
+      created_at: t.created_at
+    }));
   },
 
   /**
@@ -1088,75 +1019,64 @@ async draftFollowUp(
       source_excerpt?: string;
     }
   ): Promise<ManualTask> {
-    const taskId = crypto.randomUUID();
     const members = INITIAL_MEMBERS;
     const assigneeObj = params.assignee_user_id
       ? members.find(m => m.user_id === params.assignee_user_id || m.id === params.assignee_user_id) || null
       : null;
 
-    // 1. Try Backend API
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (session?.access_token) {
-          headers['Authorization'] = `Bearer ${session.access_token}`;
-        }
-
-        const res = await fetch(getApiUrl(`/meetings/${meetingId}/tasks`), {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            title: params.title,
-            description: params.description,
-            assignee_user_id: params.assignee_user_id || null,
-            priority: params.priority,
-            deadline_utc: params.deadline_utc || null,
-            source_excerpt: params.source_excerpt || 'Manual task assignment (No-AI mode)'
-          })
-        });
-
-        if (res.ok) {
-          const data = await res.json();
-          const created: ManualTask = {
-            id: data.id,
-            meeting_id: data.meeting_id,
-            workspace_id: data.workspace_id,
-            title: data.title,
-            description: data.description,
-            priority: data.priority,
-            status: data.status,
-            deadline_utc: data.deadline_utc,
-            source_excerpt: data.source_excerpt,
-            assignee_user_id: data.assignee_user_id,
-            assignee: assigneeObj,
-            created_at: data.created_at
-          };
-          this.saveManualTaskToLocal(created);
-          return created;
-        }
-      } catch (err) {
-        console.warn('Backend createManualTask fallback:', err);
-      }
+    // Explicit demo meeting check
+    if (meetingId === 'mtg-private-no-ai') {
+      const created: ManualTask = {
+        id: crypto.randomUUID(),
+        meeting_id: meetingId,
+        workspace_id: workspaceId,
+        title: params.title,
+        description: params.description,
+        priority: params.priority,
+        status: 'todo',
+        deadline_utc: params.deadline_utc || null,
+        source_excerpt: params.source_excerpt || 'Manual task assignment (No-AI mode)',
+        assignee_user_id: params.assignee_user_id,
+        assignee: assigneeObj,
+        created_at: new Date().toISOString()
+      };
+      this.saveManualTaskToLocal(created);
+      return created;
     }
 
-    // 2. Fallback record
-    const created: ManualTask = {
-      id: taskId,
-      meeting_id: meetingId,
-      workspace_id: workspaceId,
-      title: params.title,
-      description: params.description,
-      priority: params.priority,
-      status: 'todo',
-      deadline_utc: params.deadline_utc || null,
-      source_excerpt: params.source_excerpt || 'Manual task assignment (No-AI mode)',
-      assignee_user_id: params.assignee_user_id,
-      assignee: assigneeObj,
-      created_at: new Date().toISOString()
-    };
+    // Real meeting: call backend API with full path /api/meetings/{id}/tasks
+    const data = await requestApi<any>(`/api/meetings/${meetingId}/tasks`, {
+      method: 'POST',
+      body: JSON.stringify({
+        title: params.title,
+        description: params.description,
+        assignee_user_id: params.assignee_user_id || null,
+        priority: params.priority,
+        deadline_utc: params.deadline_utc || null,
+        source_excerpt: params.source_excerpt || 'Manual task assignment (No-AI mode)'
+      })
+    });
 
-    this.saveManualTaskToLocal(created);
+    const created: ManualTask = {
+      id: data.id,
+      meeting_id: data.meeting_id,
+      workspace_id: data.workspace_id,
+      title: data.title,
+      description: data.description,
+      priority: data.priority,
+      status: data.status,
+      deadline_utc: data.deadline_utc,
+      source_excerpt: data.source_excerpt,
+      assignee_user_id: data.assignee_user_id,
+      assignee: data.assignee_user_id ? (assigneeObj || {
+        id: data.assignee_user_id,
+        user_id: data.assignee_user_id,
+        full_name: data.assignee_name || 'Assigned Member',
+        email: data.assignee_email || '',
+        role: 'team_member' as const
+      }) : null,
+      created_at: data.created_at
+    };
     return created;
   },
 
@@ -1173,34 +1093,25 @@ async draftFollowUp(
   },
 
   async deleteManualTask(meetingId: string, taskId: string): Promise<void> {
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const headers: Record<string, string> = {};
-        if (session?.access_token) {
-          headers['Authorization'] = `Bearer ${session.access_token}`;
+    if (meetingId === 'mtg-private-no-ai') {
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY_MANUAL_TASKS);
+          if (raw) {
+            const list: ManualTask[] = JSON.parse(raw);
+            const filtered = list.filter(t => t.id !== taskId);
+            localStorage.setItem(STORAGE_KEY_MANUAL_TASKS, JSON.stringify(filtered));
+          }
+        } catch (e) {
+          console.warn('Local storage delete error:', e);
         }
-        await fetch(getApiUrl(`/meetings/${meetingId}/tasks/${taskId}`), {
-          method: 'DELETE',
-          headers
-        });
-      } catch (e) {
-        console.warn('Backend deleteManualTask error:', e);
       }
+      return;
     }
 
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY_MANUAL_TASKS);
-        if (raw) {
-          const list: ManualTask[] = JSON.parse(raw);
-          const filtered = list.filter(t => t.id !== taskId);
-          localStorage.setItem(STORAGE_KEY_MANUAL_TASKS, JSON.stringify(filtered));
-        }
-      } catch (e) {
-        console.warn('Local storage delete error:', e);
-      }
-    }
-
+    // Real meeting: call backend API with full path /api/meetings/{id}/tasks/{taskId}
+    await requestApi<any>(`/api/meetings/${meetingId}/tasks/${taskId}`, {
+      method: 'DELETE'
+    });
   }
 };
