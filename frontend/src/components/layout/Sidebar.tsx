@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { NavLink } from "react-router-dom";
+import { Link, NavLink } from "react-router-dom";
 import {
   BarChart3,
   CalendarDays,
@@ -13,6 +13,7 @@ import {
   Sparkles,
   SquareKanban,
   TrendingUp,
+  UserCog,
   Users,
   X,
 } from "lucide-react";
@@ -47,9 +48,10 @@ const navGroups = [
     ],
   },
   {
-    label: "People",
+    label: "People & Settings",
     items: [
       { label: "Team", path: "/team", icon: Users },
+      { label: "Account Settings", path: "/settings/account", icon: UserCog },
       { label: "Workspace Settings", path: "/settings/github", icon: Settings },
     ],
   },
@@ -145,14 +147,21 @@ export default function Sidebar({ onClose }: SidebarProps) {
       {/* User card */}
       <div className="dashboard-sidebar-account border-t p-3">
         <div className="flex items-center gap-3 rounded-lg px-2 py-1.5">
-          <span className="relative grid size-8 shrink-0 place-items-center rounded-full dashboard-on-accent bg-gradient-to-br from-neutral-600 to-neutral-800 text-xs font-semibold text-white ring-1 ring-white/10">
-            {displayName.charAt(0).toUpperCase()}
-            <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full dashboard-avatar-dot border-2 border-[#0b0b0e] bg-emerald-400" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium text-white">{displayName}</span>
-            <span className="block truncate text-[11px] text-neutral-500">{user?.email}</span>
-          </span>
+          <Link
+            to="/settings/account"
+            onClick={onClose}
+            className="flex min-w-0 flex-1 items-center gap-3 rounded-lg hover:opacity-85 transition-opacity"
+            title="Account settings"
+          >
+            <span className="relative grid size-8 shrink-0 place-items-center rounded-full dashboard-on-accent bg-gradient-to-br from-neutral-600 to-neutral-800 text-xs font-semibold text-white ring-1 ring-white/10">
+              {displayName.charAt(0).toUpperCase()}
+              <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full dashboard-avatar-dot border-2 border-[#0b0b0e] bg-emerald-400" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-medium text-white">{displayName}</span>
+              <span className="block truncate text-[11px] text-neutral-500">{user?.email}</span>
+            </span>
+          </Link>
           <Button
             variant="ghost"
             size="icon"
