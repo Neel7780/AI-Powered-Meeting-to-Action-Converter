@@ -22,6 +22,8 @@ const titles: Record<string, string> = {
   "/velocity": "Meeting progress",
   "/chat": "AI Assistant",
   "/team": "Team",
+  "/settings": "Account settings",
+  "/settings/account": "Account settings",
   "/settings/github": "GitHub settings",
 };
 

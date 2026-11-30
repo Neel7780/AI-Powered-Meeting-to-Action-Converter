@@ -1,9 +1,33 @@
 """Unit tests for ActionPulse Authentication helper endpoints."""
 
+import sys
+import types
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
+
+# Graceful stubbing for heavy optional LLM packages in minimal test environments
+class _MockMsg:
+    def __init__(self, content="", **kwargs):
+        self.content = content
+
+class _MockModule(types.ModuleType):
+    def __getattr__(self, name: str):
+        if name in ("HumanMessage", "SystemMessage", "AIMessage", "BaseMessage"):
+            return _MockMsg
+        val = MagicMock()
+        setattr(self, name, val)
+        return val
+
+for _pkg in [
+    "langchain_core", "langchain_core.messages", "langchain_core.prompts", "langchain_core.runnables",
+    "botocore", "botocore.config", "botocore.stub", "boto3", "langchain_aws", "langchain_google_genai"
+]:
+    if _pkg not in sys.modules:
+        sys.modules[_pkg] = _MockModule(_pkg)
 
 from fastapi.testclient import TestClient
 
+from app.core.deps import CurrentUser, get_current_user
 from main import app
 
 client = TestClient(app)
@@ -65,3 +89,99 @@ class TestForgotPasswordEndpoint:
             json={"email": "not-an-email"},
         )
         assert response.status_code == 422
+
+
+class TestProfileEndpoints:
+    """Tests for GET & PATCH /api/auth/profile."""
+
+    def test_get_profile_unauthenticated(self):
+        response = client.get("/api/auth/profile")
+        assert response.status_code == 401
+
+    @patch("app.api.auth.get_supabase_client")
+    def test_get_profile_authenticated(self, mock_get_supabase):
+        user_id = uuid4()
+        mock_user = CurrentUser(id=user_id, email="alice@example.com")
+        mock_client = MagicMock()
+        mock_profiles = MagicMock()
+        mock_profiles.select.return_value = mock_profiles
+        mock_profiles.eq.return_value = mock_profiles
+        mock_profiles.limit.return_value = mock_profiles
+        mock_profiles.execute.return_value = MagicMock(data=[{
+            "id": str(user_id),
+            "display_name": "Alice Wonderland",
+            "email": "alice@example.com",
+            "timezone": "Asia/Kolkata",
+            "avatar_url": None,
+        }])
+        mock_client.table.return_value = mock_profiles
+        mock_get_supabase.return_value = mock_client
+
+        app.dependency_overrides[get_current_user] = lambda: mock_user
+        try:
+            response = client.get("/api/auth/profile")
+            assert response.status_code == 200
+            data = response.json()
+            assert data["id"] == str(user_id)
+            assert data["display_name"] == "Alice Wonderland"
+            assert data["email"] == "alice@example.com"
+            assert data["timezone"] == "Asia/Kolkata"
+        finally:
+            app.dependency_overrides.clear()
+
+    @patch("app.api.auth.get_supabase_client")
+    def test_update_profile_display_name_success(self, mock_get_supabase):
+        user_id = uuid4()
+        mock_user = CurrentUser(id=user_id, email="alice@example.com")
+        mock_client = MagicMock()
+        mock_profiles = MagicMock()
+        mock_profiles.update.return_value = mock_profiles
+        mock_profiles.select.return_value = mock_profiles
+        mock_profiles.eq.return_value = mock_profiles
+        mock_profiles.limit.return_value = mock_profiles
+        mock_profiles.execute.return_value = MagicMock(data=[{
+            "id": str(user_id),
+            "display_name": "Alice Cooper",
+            "email": "alice@example.com",
+            "timezone": "UTC",
+            "avatar_url": None,
+        }])
+        mock_client.table.return_value = mock_profiles
+        mock_get_supabase.return_value = mock_client
+
+        app.dependency_overrides[get_current_user] = lambda: mock_user
+        try:
+            response = client.patch(
+                "/api/auth/profile",
+                json={"display_name": "Alice Cooper", "timezone": "UTC"},
+            )
+            assert response.status_code == 200
+            data = response.json()
+            assert data["display_name"] == "Alice Cooper"
+            assert data["timezone"] == "UTC"
+            mock_profiles.update.assert_called_once_with({"display_name": "Alice Cooper", "timezone": "UTC"})
+            mock_client.auth.admin.update_user_by_id.assert_called_once_with(
+                str(user_id),
+                {"user_metadata": {"display_name": "Alice Cooper", "full_name": "Alice Cooper"}},
+            )
+        finally:
+            app.dependency_overrides.clear()
+
+    @patch("app.api.auth.get_supabase_client")
+    def test_update_profile_display_name_validation(self, mock_get_supabase):
+        user_id = uuid4()
+        mock_user = CurrentUser(id=user_id, email="alice@example.com")
+        mock_get_supabase.return_value = MagicMock()
+        app.dependency_overrides[get_current_user] = lambda: mock_user
+        try:
+            # Empty display name
+            res_empty = client.patch("/api/auth/profile", json={"display_name": "   "})
+            assert res_empty.status_code == 422
+            assert "between 1 and 120" in res_empty.json()["detail"]
+
+            # Exceeding length display name
+            res_long = client.patch("/api/auth/profile", json={"display_name": "A" * 121})
+            assert res_long.status_code == 422
+            assert "between 1 and 120" in res_long.json()["detail"]
+        finally:
+            app.dependency_overrides.clear()

@@ -23,6 +23,7 @@ import TeamPage from "../pages/TeamPage";
 import AnalyticsPage from "../pages/AnalyticsPage";
 import SprintVelocityPage from "../pages/SprintVelocityPage";
 import GitHubSettings from "./GitHubSettings";
+import AccountSettings from "./AccountSettings";
 import MeetingsPage from "../pages/MeetingsPage";
 import MeetingDetailsPage from "./MeetingDetailsPage";
 import CalendarPage from "./CalendarPage";
@@ -81,6 +82,7 @@ export default function Dashboard() {
   const isAnalyticsPage = location.pathname === "/analytics";
   const isVelocityPage = location.pathname === "/velocity";
   const isGitHubPage = location.pathname === "/settings/github";
+  const isAccountSettingsPage = location.pathname === "/settings" || location.pathname === "/settings/account";
 
   const [showAddMember, setShowAddMember] = useState(false);
   const [showFollowUp, setShowFollowUp] = useState(false);
@@ -153,7 +155,9 @@ export default function Dashboard() {
 
         {/* Main Content */}
         <main className="min-w-0 flex-1">
-          {isGitHubPage ? (
+          {isAccountSettingsPage ? (
+            <AccountSettings />
+          ) : isGitHubPage ? (
             <GitHubSettings key={currentWorkspace?.id} />
           ) : isChatPage ? (
             <ChatPage />

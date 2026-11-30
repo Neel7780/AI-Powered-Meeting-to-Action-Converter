@@ -5,11 +5,13 @@ Endpoints:
 """
 
 import logging
+from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr
 
 from app.core.config import settings
+from app.core.deps import CurrentUser, get_current_user
 from app.core.supabase import get_supabase_client
 from app.services.email import send_email
 
@@ -154,3 +156,100 @@ This link will expire in 1 hour. If you did not make this request, you can safel
         success=True,
         message=f"Password reset link sent to {email}",
     )
+
+
+class ProfileResponse(BaseModel):
+    id: UUID
+    email: str
+    display_name: str | None = None
+    timezone: str = "Asia/Kolkata"
+    avatar_url: str | None = None
+
+
+class UpdateProfileRequest(BaseModel):
+    display_name: str | None = None
+    timezone: str | None = None
+
+
+@router.get(
+    "/profile",
+    response_model=ProfileResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_current_user_profile(user: CurrentUser = Depends(get_current_user)):
+    """Fetch current user's profile details."""
+    client = get_supabase_client()
+    try:
+        resp = (
+            client.table("profiles")
+            .select("id, display_name, email, timezone, avatar_url")
+            .eq("id", str(user.id))
+            .limit(1)
+            .execute()
+        )
+        row = resp.data[0] if resp.data else {}
+    except Exception as exc:
+        logger.warning("Failed to query profile table for user %s: %s", user.id, exc)
+        row = {}
+
+    return ProfileResponse(
+        id=user.id,
+        email=row.get("email") or user.email,
+        display_name=row.get("display_name"),
+        timezone=row.get("timezone") or "Asia/Kolkata",
+        avatar_url=row.get("avatar_url"),
+    )
+
+
+@router.patch(
+    "/profile",
+    response_model=ProfileResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def update_current_user_profile(
+    payload: UpdateProfileRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Update current user's mutable profile details (e.g. display_name, timezone)."""
+    updates: dict = {}
+
+    if payload.display_name is not None:
+        trimmed_name = payload.display_name.strip()
+        if not trimmed_name or len(trimmed_name) > 120:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Display name must be between 1 and 120 characters",
+            )
+        updates["display_name"] = trimmed_name
+
+    if payload.timezone is not None:
+        trimmed_tz = payload.timezone.strip()
+        if not trimmed_tz:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Timezone cannot be empty",
+            )
+        updates["timezone"] = trimmed_tz
+
+    client = get_supabase_client()
+
+    if updates:
+        try:
+            client.table("profiles").update(updates).eq("id", str(user.id)).execute()
+        except Exception as exc:
+            logger.error("Failed to update profile for user %s: %s", user.id, exc)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to update profile: {exc}",
+            )
+
+        if "display_name" in updates:
+            try:
+                client.auth.admin.update_user_by_id(
+                    str(user.id),
+                    {"user_metadata": {"display_name": updates["display_name"], "full_name": updates["display_name"]}},
+                )
+            except Exception as auth_err:
+                logger.debug("Failed to sync display_name to auth user_metadata: %s", auth_err)
+
+    return await get_current_user_profile(user)
