@@ -70,7 +70,7 @@ def test_install_state_is_random_hashed_and_bound(environment, monkeypatch):
     assert state not in repr(calls)
 
 
-@pytest.mark.parametrize("role", ["member", "outsider"])
+@pytest.mark.parametrize("role", ["organiser", "member", "outsider"])
 def test_non_admin_cannot_start_connection(environment, monkeypatch, role):
     def deny(*_):
         raise HTTPException(404 if role == "outsider" else 403, "Access denied")
@@ -327,7 +327,7 @@ def test_database_pagination_does_not_truncate_permission_rows():
 def role_database(environment, monkeypatch):
     """Exercise the real membership check; only the Supabase query transport is replaced."""
     rows = {
-        "workspace_members": [{"workspace_id": str(WORKSPACE), "user_id": str(USER), "role": "admin"}],
+        "workspace_members": [{"workspace_id": str(WORKSPACE), "user_id": str(USER), "role": "owner"}],
         "profiles": [{"id": str(USER), "display_name": "Workspace owner", "email": "owner@example.test"}],
         "github_workspace_installations": [{
             "workspace_id": str(WORKSPACE), "installation_id": 101,
@@ -366,7 +366,7 @@ def role_database(environment, monkeypatch):
 
 
 @pytest.mark.parametrize(("role", "can_manage"), [
-    ("admin", True), ("member", False), ("organiser", False),
+    ("owner", True), ("admin", True), ("member", False), ("organiser", False),
 ])
 def test_settings_accept_workspace_roles(environment, role_database, role, can_manage):
     role_database["workspace_members"][0]["role"] = role
@@ -406,7 +406,7 @@ def management_effects(monkeypatch):
     return effects
 
 
-@pytest.mark.parametrize("role", ["admin"])
+@pytest.mark.parametrize("role", ["owner", "admin"])
 @pytest.mark.parametrize(("method", "path", "body", "operation"), MANAGEMENT_REQUESTS)
 def test_workspace_managers_can_manage_github(
     environment, role_database, management_effects, role, method, path, body, operation,
@@ -438,7 +438,7 @@ def test_non_managers_cannot_manage_github(
         effect.assert_not_called()
 
 
-@pytest.mark.parametrize("role", ["admin"])
+@pytest.mark.parametrize("role", ["owner", "admin"])
 def test_manager_role_does_not_bypass_repository_grants(
     environment, role_database, management_effects, role,
 ):

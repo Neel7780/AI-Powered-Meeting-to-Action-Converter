@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback, useRef, type MouseEvent } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CalendarPlus,
@@ -21,9 +21,7 @@ import {
   Calendar,
   ChevronDown,
   RefreshCw,
-  Trash2,
 } from 'lucide-react';
-import { requestApi } from '../lib/api';
 import { supabase } from '../lib/supabase';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { WorkflowChainsView } from '../components/kanban/WorkflowChainsView';
@@ -326,7 +324,6 @@ export default function MeetingsPage() {
   const workspaceId = currentWorkspace?.id;
   const navigate = useNavigate();
 
-  const isAdmin = currentRole === 'admin';
   const isOrganiserOrAdmin = currentRole === 'admin' || currentRole === 'organiser';
 
   const [meetings, setMeetings] = useState<MeetingItem[]>([]);
@@ -335,7 +332,6 @@ export default function MeetingsPage() {
   const [candidateItems, setCandidateItems] = useState<ExtractedActionCandidate[]>([]);
   const [loading, setLoading] = useState(true);
   const [approving, setApproving] = useState(false);
-  const [deletingMeetingId, setDeletingMeetingId] = useState<string | null>(null);
 
   // Modals & Navigation
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -484,36 +480,6 @@ export default function MeetingsPage() {
   useEffect(() => {
     loadWorkspaceMeetingData();
   }, [loadWorkspaceMeetingData]);
-
-  const handleDeleteMeeting = async (meetingId: string, title: string, e: MouseEvent) => {
-    e.stopPropagation();
-    if (!workspaceId || !isAdmin) return;
-    if (!window.confirm(`Delete meeting "${title}"? It will be archived and removed from the meetings list.`)) {
-      return;
-    }
-
-    setDeletingMeetingId(meetingId);
-    try {
-      await requestApi(`/api/workspaces/${workspaceId}/meetings/${meetingId}`, {
-        method: 'DELETE',
-      });
-      setMeetings((prev) => {
-        const remaining = prev.filter((m) => m.id !== meetingId);
-        if (selectedMeetingId === meetingId) {
-          setSelectedMeetingId(remaining.length > 0 ? remaining[0].id : null);
-        }
-        return remaining;
-      });
-      setToastMessage(`Deleted "${title}".`);
-      setTimeout(() => setToastMessage(null), 4000);
-    } catch (err: any) {
-      console.error('Failed to delete meeting:', err);
-      setToastMessage(err?.message || 'Failed to delete meeting.');
-      setTimeout(() => setToastMessage(null), 4000);
-    } finally {
-      setDeletingMeetingId(null);
-    }
-  };
 
   // 2. Fetch transcript specifically for the active meeting
   useEffect(() => {
@@ -1182,23 +1148,7 @@ export default function MeetingsPage() {
                             <FileText className="size-3" /> No transcript
                           </span>
                         )}
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] text-neutral-500">{m.timezone || 'UTC'}</span>
-                          {isAdmin && !m.id.startsWith('mtg-') && (
-                            <button
-                              type="button"
-                              onClick={(e) => handleDeleteMeeting(m.id, m.title, e)}
-                              disabled={deletingMeetingId === m.id}
-                              title="Delete meeting (Admin only)"
-                              aria-label={`Delete ${m.title}`}
-                              className="p-1 text-neutral-500 hover:text-rose-400 transition-colors rounded"
-                            >
-                              {deletingMeetingId === m.id
-                                ? <LoaderCircle className="size-3.5 animate-spin" />
-                                : <Trash2 className="size-3.5" />}
-                            </button>
-                          )}
-                        </div>
+                        <span className="text-[10px] text-neutral-500">{m.timezone || 'UTC'}</span>
                       </div>
                     </div>
                   );
