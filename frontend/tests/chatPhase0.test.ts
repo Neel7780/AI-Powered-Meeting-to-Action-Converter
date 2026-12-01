@@ -9,6 +9,7 @@ import {
   buildParentPreview,
   computeInitialUnreadCounts,
   createLinkPreviewLoader,
+  extractErrorMessage,
   extractFirstUrl,
   extractSafeHostname,
   getOldestMessageCursor,
@@ -457,5 +458,53 @@ test('Hardening 4: malformed URLs never crash LinkPreviewCard and 400/404 are ca
   const recoveredNet = await loader.load('https://example.com/network-err');
   assert.equal(recoveredNet?.title, 'Recovered Network');
   assert.equal(callsByUrl['https://example.com/network-err'], 2);
+});
+
+test('Production fix regression: extractErrorMessage handles Error, PostgrestError objects, strings, and fallback', () => {
+  assert.equal(
+    extractErrorMessage(new Error('Network timeout'), 'Fallback message'),
+    'Network timeout'
+  );
+  assert.equal(
+    extractErrorMessage(
+      {
+        code: 'PGRST200',
+        message: "Could not find a relationship between 'workspace_members' and 'user_id'",
+      },
+      'Fallback message'
+    ),
+    "Could not find a relationship between 'workspace_members' and 'user_id' (PGRST200)"
+  );
+  assert.equal(
+    extractErrorMessage({ detail: 'Forbidden channel access' }, 'Fallback message'),
+    'Forbidden channel access'
+  );
+  assert.equal(extractErrorMessage('Plain failure string', 'Fallback message'), 'Plain failure string');
+  assert.equal(extractErrorMessage({}, 'Fallback message'), 'Fallback message');
+  assert.equal(extractErrorMessage(null, 'Fallback message'), 'Fallback message');
+});
+
+test('Production fix regression: fetchWorkspaceMembers avoids PGRST200 embedded profiles join and ChatContext isolates member failure', () => {
+  const serviceSrc = readFileSync(resolve(FRONTEND_ROOT, 'src/services/chatService.ts'), 'utf8');
+  const fetchMembersStart = serviceSrc.indexOf('export async function fetchWorkspaceMembers');
+  const fetchMembersEnd = serviceSrc.indexOf('export async function fetchWorkspaceConversations');
+  assert.ok(fetchMembersStart !== -1 && fetchMembersEnd > fetchMembersStart);
+  const fetchMembersBody = serviceSrc.slice(fetchMembersStart, fetchMembersEnd);
+
+  // Must NOT embed profiles:user_id on workspace_members (no FK between workspace_members and profiles)
+  assert.equal(fetchMembersBody.includes('profiles:user_id'), false);
+  assert.equal(fetchMembersBody.includes(".from('workspace_members')"), true);
+  assert.equal(fetchMembersBody.includes(".from('profiles')"), true);
+
+  const contextSrc = readFileSync(resolve(FRONTEND_ROOT, 'src/context/ChatContext.tsx'), 'utf8');
+  assert.equal(contextSrc.includes('Promise.allSettled(['), true);
+  assert.equal(contextSrc.includes('extractErrorMessage('), true);
+
+  const messageListSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/MessageList.tsx'),
+    'utf8'
+  );
+  assert.equal(messageListSrc.includes('!activeConversation && conversationsError'), true);
+  assert.equal(messageListSrc.includes('No conversation selected'), true);
 });
 
