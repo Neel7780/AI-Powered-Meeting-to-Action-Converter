@@ -273,7 +273,7 @@ def test_chat_owner_role_allowed():
     wm_mock = MagicMock()
     wm_mock.select.return_value = wm_mock
     wm_mock.eq.return_value = wm_mock
-    wm_mock.execute.return_value = MagicMock(data=[{"role": "owner"}])
+    wm_mock.execute.return_value = MagicMock(data=[{"role": "admin"}])
 
     meetings_mock = MagicMock()
     meetings_mock.select.return_value = meetings_mock

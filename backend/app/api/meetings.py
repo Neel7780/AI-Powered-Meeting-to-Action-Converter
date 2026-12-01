@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 
 from app.core.config import settings
 from app.core.deps import (
+    ADMIN_ROLES,
     ORGANISER_ROLES,
     CurrentUser,
     get_current_user,
@@ -588,6 +589,37 @@ def get_meeting(
         participants=participants,
         transcript_id=transcript_id,
     )
+
+
+@router.delete(
+    "/workspaces/{workspace_id}/meetings/{meeting_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Soft-delete a meeting (admin only)",
+)
+def delete_meeting(
+    workspace_id: UUID,
+    meeting_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> None:
+    """Soft-delete a meeting by setting lifecycle='archived'. Admin only."""
+    require_role(workspace_id, ADMIN_ROLES, user)
+
+    db = get_supabase_client()
+    meeting_res = (
+        db.table("meetings")
+        .select("id")
+        .eq("id", str(meeting_id))
+        .eq("workspace_id", str(workspace_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not meeting_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Meeting not found in this workspace",
+        )
+
+    db.table("meetings").update({"lifecycle": "archived"}).eq("id", str(meeting_id)).execute()
 
 
 @router.get(

@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.supabase import get_supabase_client
-from app.core.deps import ADMIN_ROLES, OWNER_ROLES, CurrentUser, get_current_user, require_role
+from app.core.deps import ADMIN_ROLES, CurrentUser, get_current_user, require_role
 from app.schemas.workspaces import (
     InviteCreateRequest,
     InviteCreateResponse,
@@ -26,7 +26,7 @@ def create_invite(
     invite_req: InviteCreateRequest,
     user: CurrentUser = Depends(get_current_user)
 ):
-    # 1. Require Admin or Owner Role
+    # 1. Require Admin Role
     require_role(workspace_id, ADMIN_ROLES, user)
     
     clean_email = str(invite_req.email).strip().lower()
@@ -148,7 +148,8 @@ def update_member_role(
     payload: MemberRoleUpdateRequest,
     user: CurrentUser = Depends(get_current_user)
 ):
-    caller_role = require_role(workspace_id, ADMIN_ROLES, user)
+    """Change a workspace member's role. Any workspace admin can promote or update members."""
+    require_role(workspace_id, ADMIN_ROLES, user)
 
     db = get_supabase_client()
 
@@ -165,24 +166,29 @@ def update_member_role(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Member not found in workspace"
         )
-    target_current_role = target_res.data[0]["role"]
 
-    # Owner restriction: Only the workspace owner can make a member admin or modify an admin/owner
-    if payload.role == "admin" or target_current_role in ("admin", "owner"):
-        if caller_role != "owner":
+    # Update role; DB last-admin trigger prevents removing the final admin
+    try:
+        update_res = (
+            db.table("workspace_members")
+            .update({"role": payload.role})
+            .eq("workspace_id", str(workspace_id))
+            .eq("user_id", str(member_id))
+            .execute()
+        )
+    except Exception as exc:
+        exc_str = str(exc).lower()
+        if "last admin" in exc_str or "prevent_last_admin" in exc_str:
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the workspace owner can make a member admin or modify an admin role."
-            )
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot demote the last admin of a workspace"
+            ) from exc
+        logger.error("Failed to update member role: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update member role"
+        ) from exc
 
-    # Update role
-    update_res = (
-        db.table("workspace_members")
-        .update({"role": payload.role})
-        .eq("workspace_id", str(workspace_id))
-        .eq("user_id", str(member_id))
-        .execute()
-    )
     if not update_res.data:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
