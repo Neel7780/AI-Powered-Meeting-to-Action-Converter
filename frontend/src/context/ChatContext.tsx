@@ -27,6 +27,7 @@ import * as chatService from '../services/chatService';
 import { getStickerLabel } from '../components/chat/stickers';
 import {
   buildParentPreview,
+  extractErrorMessage,
   getOldestMessageCursor,
   reconcileUnreadCounts,
   resolveActiveConversationId,
@@ -254,12 +255,22 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setLoadingConversations(true);
     setConversationsError(null);
     try {
-      const [members, convList] = await Promise.all([
+      const [membersResult, convResult] = await Promise.allSettled([
         chatService.fetchWorkspaceMembers(wsId),
         chatService.fetchWorkspaceConversations(wsId, userId),
       ]);
 
-      setWorkspaceMembers(members);
+      if (membersResult.status === 'fulfilled') {
+        setWorkspaceMembers(membersResult.value);
+      } else {
+        console.error('Error loading workspace members:', membersResult.reason);
+      }
+
+      if (convResult.status === 'rejected') {
+        throw convResult.reason;
+      }
+
+      const convList = convResult.value;
       setConversations(convList);
 
       const resolvedActiveId = resolveActiveConversationId(
@@ -287,9 +298,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       );
     } catch (err: unknown) {
       console.error('Error loading chat workspace data:', err);
-      const message =
-        err instanceof Error ? err.message : 'Unable to load workspace channels and messages.';
-      setConversationsError(message);
+      setConversationsError(
+        extractErrorMessage(err, 'Unable to load workspace channels and messages.')
+      );
     } finally {
       setLoadingConversations(false);
     }
@@ -477,9 +488,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     } catch (err: unknown) {
       console.error('Error fetching messages:', err);
       if (activeConversationIdRef.current === convId) {
-        const message =
-          err instanceof Error ? err.message : 'Failed to load messages for this conversation.';
-        setMessagesError(message);
+        setMessagesError(
+          extractErrorMessage(err, 'Failed to load messages for this conversation.')
+        );
       }
     } finally {
       if (activeConversationIdRef.current === convId) {
@@ -554,9 +565,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
     } catch (err: unknown) {
       console.error('Error loading older messages:', err);
-      const message =
-        err instanceof Error ? err.message : 'Failed to load older messages.';
-      setMessagesError(message);
+      setMessagesError(extractErrorMessage(err, 'Failed to load older messages.'));
     } finally {
       setLoadingOlderMessages(false);
     }

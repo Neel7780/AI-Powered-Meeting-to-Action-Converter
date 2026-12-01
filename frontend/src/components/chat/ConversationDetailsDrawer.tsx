@@ -12,6 +12,7 @@ import {
   UserMinus,
   Crown,
   Pin,
+  Users,
 } from 'lucide-react';
 
 import type { ConversationMember, MessageAttachment } from '../../types/chat';
@@ -23,17 +24,22 @@ import {
   getSignedAttachmentUrl,
   sanitizeAttachmentUrl,
 } from '../../services/chatService';
+import type { DetailsDrawerTab } from '../../pages/WorkspaceChatPage';
 import EditChannelModal from './EditChannelModal';
 import InviteMemberModal from './InviteMemberModal';
 
 interface ConversationDetailsDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  activeTab?: DetailsDrawerTab;
+  onTabChange?: (tab: DetailsDrawerTab) => void;
 }
 
 export default function ConversationDetailsDrawer({
   isOpen,
   onClose,
+  activeTab: controlledTab,
+  onTabChange,
 }: ConversationDetailsDrawerProps) {
   const { user } = useAuth();
   const { currentRole } = useWorkspace();
@@ -56,7 +62,13 @@ export default function ConversationDetailsDrawer({
   const [fileError, setFileError] = useState<string | null>(null);
   const [refreshedUrls, setRefreshedUrls] = useState<Record<string, string>>({});
   const refreshAttemptedRef = useRef<Set<string>>(new Set());
-  const [activeTab, setActiveTab] = useState<'about' | 'members' | 'files' | 'pinned'>('about');
+  const [internalTab, setInternalTab] = useState<DetailsDrawerTab>('about');
+
+  const activeTab = controlledTab ?? internalTab;
+  const setActiveTab = (tab: DetailsDrawerTab) => {
+    setInternalTab(tab);
+    onTabChange?.(tab);
+  };
 
   // Channel management modals & actions
   const [showEditModal, setShowEditModal] = useState(false);
@@ -67,6 +79,8 @@ export default function ConversationDetailsDrawer({
   const [isLeaving, setIsLeaving] = useState(false);
 
   const isChannel = activeConversation?.type === 'channel';
+  const isGroupDm =
+    !isChannel && Boolean(activeConversation?.other_users && activeConversation.other_users.length > 1);
   const isGeneral = activeConversation?.name === 'general';
   const isWorkspaceAdmin = currentRole === 'admin' || currentRole === 'owner';
   const isChannelCreator = activeConversation?.created_by === user?.id;
@@ -131,6 +145,8 @@ export default function ConversationDetailsDrawer({
     void loadMembers();
   }, [isOpen, activeConversation, loadMembers]);
 
+  if (!isOpen || !activeConversation) return null;
+
   const handleConfirmRemoveMember = async () => {
     if (!memberToRemove || !activeConversation) return;
     setIsRemovingMember(true);
@@ -157,44 +173,42 @@ export default function ConversationDetailsDrawer({
       setShowConfirmLeave(false);
       onClose();
     } catch (err: unknown) {
-      setLeaveError(
-        err instanceof Error ? err.message : 'Failed to leave channel.'
-      );
+      setLeaveError(err instanceof Error ? err.message : 'Failed to leave channel.');
     } finally {
       setIsLeaving(false);
     }
   };
 
-  if (!isOpen || !activeConversation) return null;
-
-  // Extract shared files from messages
   const allAttachments: MessageAttachment[] = messages.flatMap(
     (m) => m.attachments || []
   );
 
   return (
-    <div className="flex h-full w-72 flex-col border-l border-slate-200 bg-white shadow-sm lg:w-80">
+    <div className="flex h-full w-72 flex-col border-l border-white/[0.07] bg-[#09090c] text-neutral-200 lg:w-80">
       {/* Header */}
-      <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4">
-        <h3 className="text-sm font-bold text-slate-900">Details</h3>
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.06] px-4">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+          Details
+        </h3>
         <button
           type="button"
           onClick={onClose}
-          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          className="rounded-md p-1.5 text-neutral-400 transition-colors hover:bg-white/[0.07] hover:text-white"
+          aria-label="Close details panel"
         >
-          <X className="h-4 w-4" />
+          <X className="size-4" />
         </button>
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 bg-slate-50/50 text-xs font-semibold">
+      <div className="flex border-b border-white/[0.06] bg-[#070709] text-xs font-medium">
         <button
           type="button"
           onClick={() => setActiveTab('about')}
-          className={`flex-1 py-2.5 text-center transition ${
+          className={`flex-1 py-2.5 text-center transition-colors ${
             activeTab === 'about'
-              ? 'border-b-2 border-indigo-600 bg-white text-indigo-600 font-bold'
-              : 'text-slate-500 hover:text-slate-900'
+              ? 'border-b-2 border-white bg-white/[0.03] font-semibold text-white'
+              : 'text-neutral-500 hover:text-neutral-200'
           }`}
         >
           About
@@ -203,10 +217,10 @@ export default function ConversationDetailsDrawer({
           <button
             type="button"
             onClick={() => setActiveTab('members')}
-            className={`flex-1 py-2.5 text-center transition ${
+            className={`flex-1 py-2.5 text-center transition-colors ${
               activeTab === 'members'
-                ? 'border-b-2 border-indigo-600 bg-white text-indigo-600 font-bold'
-                : 'text-slate-500 hover:text-slate-900'
+                ? 'border-b-2 border-white bg-white/[0.03] font-semibold text-white'
+                : 'text-neutral-500 hover:text-neutral-200'
             }`}
           >
             Members ({members.length})
@@ -215,10 +229,10 @@ export default function ConversationDetailsDrawer({
         <button
           type="button"
           onClick={() => setActiveTab('pinned')}
-          className={`flex-1 py-2.5 text-center transition ${
+          className={`flex-1 py-2.5 text-center transition-colors ${
             activeTab === 'pinned'
-              ? 'border-b-2 border-indigo-600 bg-white text-indigo-600 font-bold'
-              : 'text-slate-500 hover:text-slate-900'
+              ? 'border-b-2 border-white bg-white/[0.03] font-semibold text-white'
+              : 'text-neutral-500 hover:text-neutral-200'
           }`}
         >
           Pinned ({pinnedMessages.length})
@@ -226,10 +240,10 @@ export default function ConversationDetailsDrawer({
         <button
           type="button"
           onClick={() => setActiveTab('files')}
-          className={`flex-1 py-2.5 text-center transition ${
+          className={`flex-1 py-2.5 text-center transition-colors ${
             activeTab === 'files'
-              ? 'border-b-2 border-indigo-600 bg-white text-indigo-600 font-bold'
-              : 'text-slate-500 hover:text-slate-900'
+              ? 'border-b-2 border-white bg-white/[0.03] font-semibold text-white'
+              : 'text-neutral-500 hover:text-neutral-200'
           }`}
         >
           Files ({allAttachments.length})
@@ -237,57 +251,83 @@ export default function ConversationDetailsDrawer({
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
         {activeTab === 'about' && (
           <div className="space-y-4 text-xs">
-            <div>
-              <p className="font-semibold uppercase tracking-wider text-slate-400">
-                {isChannel ? 'Channel Name' : 'Direct Message'}
+            <div className="rounded-lg border border-white/[0.08] bg-[#0c0c10] p-3">
+              <p className="eyebrow">
+                {isChannel ? 'Channel' : isGroupDm ? 'Group Conversation' : 'Direct Message'}
               </p>
-              <div className="mt-1 flex items-center gap-1.5 font-bold text-sm text-slate-900">
+              <div className="mt-1.5 flex items-center gap-1.5 text-sm font-semibold text-white">
                 {isChannel ? (
                   activeConversation.is_private ? (
-                    <Lock className="h-4 w-4 text-slate-500" />
+                    <Lock className="size-3.5 text-neutral-400" />
                   ) : (
-                    <Hash className="h-4 w-4 text-slate-500" />
+                    <Hash className="size-3.5 text-neutral-400" />
                   )
+                ) : isGroupDm ? (
+                  <Users className="size-3.5 text-neutral-400" />
                 ) : null}
-                <span>{activeConversation.name}</span>
+                <span className="truncate">{activeConversation.name}</span>
                 {isChannel && (
-                  <span className="ml-1 inline-block rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                  <span className="ml-auto rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-neutral-400">
                     {activeConversation.is_private ? 'Private' : 'Public'}
                   </span>
                 )}
               </div>
             </div>
 
+            {isGroupDm && activeConversation.other_users && (
+              <div>
+                <p className="eyebrow">Participants ({activeConversation.other_users.length + 1})</p>
+                <div className="mt-2 space-y-1">
+                  {activeConversation.other_users.map((participant) => {
+                    const pOnline = onlineUsers.has(participant.id);
+                    const pName = participant.display_name || participant.email?.split('@')[0] || 'Member';
+                    return (
+                      <div
+                        key={participant.id}
+                        className="flex items-center gap-2 rounded-md border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5"
+                      >
+                        <div className="relative shrink-0">
+                          <div className="flex size-6 items-center justify-center rounded border border-white/10 bg-[#141418] text-[10px] font-semibold text-white">
+                            {pName.charAt(0).toUpperCase()}
+                          </div>
+                          {pOnline && (
+                            <span className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full border border-[#09090c] bg-emerald-400" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-medium text-neutral-200">{pName}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {isChannel && (
-              <>
+              <div className="space-y-3">
                 <div>
-                  <p className="font-semibold uppercase tracking-wider text-slate-400">
-                    Topic
-                  </p>
-                  <p className="mt-1 text-slate-700">
-                    {activeConversation.topic || 'No topic configured'}
+                  <p className="eyebrow">Topic</p>
+                  <p className="mt-1 text-neutral-300">
+                    {activeConversation.topic || 'No topic set'}
                   </p>
                 </div>
 
                 <div>
-                  <p className="font-semibold uppercase tracking-wider text-slate-400">
-                    Description
-                  </p>
-                  <p className="mt-1 text-slate-700">
-                    {activeConversation.description || 'No description provided'}
+                  <p className="eyebrow">Description</p>
+                  <p className="mt-1 leading-relaxed text-neutral-400">
+                    {activeConversation.description || 'No description provided.'}
                   </p>
                 </div>
-              </>
+              </div>
             )}
 
             <div>
-              <p className="font-semibold uppercase tracking-wider text-slate-400">
-                Created
-              </p>
-              <p className="mt-1 text-slate-700">
+              <p className="eyebrow">Created</p>
+              <p className="mt-1 text-neutral-300">
                 {new Date(activeConversation.created_at).toLocaleDateString(undefined, {
                   month: 'short',
                   day: 'numeric',
@@ -297,26 +337,31 @@ export default function ConversationDetailsDrawer({
             </div>
 
             {/* Notifications & Muting Toggle */}
-            <div className="pt-3 border-t border-slate-100">
-              <div className="flex items-center justify-between">
+            <div className="border-t border-white/[0.06] pt-3">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <p className="font-semibold text-slate-800 text-xs">Mute Notifications</p>
-                  <p className="text-[10px] text-slate-400">
-                    Mute sound and banner alerts for this conversation
+                  <p className="text-xs font-medium text-white">Mute Notifications</p>
+                  <p className="text-[11px] text-neutral-500">
+                    Silence banners for this conversation
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => toggleMuteConversation(activeConversation.id)}
-                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                    isConversationMuted(activeConversation.id) ? 'bg-indigo-600' : 'bg-slate-200'
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border border-white/10 transition-colors ${
+                    isConversationMuted(activeConversation.id)
+                      ? 'bg-white'
+                      : 'bg-white/10'
                   }`}
                   role="switch"
                   aria-checked={isConversationMuted(activeConversation.id)}
+                  aria-label="Mute notifications"
                 >
                   <span
-                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                      isConversationMuted(activeConversation.id) ? 'translate-x-4' : 'translate-x-0'
+                    className={`pointer-events-none inline-block size-4 translate-y-[1px] transform rounded-full shadow-sm transition ${
+                      isConversationMuted(activeConversation.id)
+                        ? 'translate-x-4 bg-black'
+                        : 'translate-x-0.5 bg-neutral-300'
                     }`}
                   />
                 </button>
@@ -324,36 +369,34 @@ export default function ConversationDetailsDrawer({
             </div>
 
             {isChannel && (
-              <div className="pt-4 border-t border-slate-100 space-y-3">
-                {/* Channel settings button for creator or admins */}
+              <div className="space-y-2.5 border-t border-white/[0.06] pt-4">
                 {canManageChannel && (
                   <button
                     type="button"
                     onClick={() => setShowEditModal(true)}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 shadow-xs hover:border-indigo-200 hover:bg-indigo-50/50 transition"
+                    className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 bg-white/[0.03] py-2 text-xs font-medium text-white transition-colors hover:border-white/30 hover:bg-white/[0.08]"
                   >
-                    <Settings className="h-3.5 w-3.5 text-slate-500" />
+                    <Settings className="size-3.5 text-neutral-400" />
                     <span>Edit Channel Details</span>
                   </button>
                 )}
 
-                {/* Leave channel section */}
                 {leaveError && (
-                  <p className="rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] text-red-600">
+                  <p className="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-300">
                     {leaveError}
                   </p>
                 )}
 
                 {isGeneral ? (
-                  <div className="rounded-xl bg-slate-50 p-2.5 text-center text-[11px] text-slate-500">
+                  <div className="rounded-md border border-white/[0.06] bg-white/[0.02] p-2.5 text-center text-[11px] text-neutral-500">
                     The #general channel cannot be left.
                   </div>
                 ) : showConfirmLeave ? (
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-3 space-y-2">
-                    <p className="text-xs font-semibold text-red-800">
+                  <div className="space-y-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3">
+                    <p className="text-xs font-semibold text-white">
                       Leave #{activeConversation.name}?
                     </p>
-                    <p className="text-[11px] text-red-600">
+                    <p className="text-[11px] text-red-200/80">
                       {activeConversation.is_private
                         ? 'This is a private channel. You will need an invite to rejoin.'
                         : 'You can rejoin anytime from the channel browser.'}
@@ -363,7 +406,7 @@ export default function ConversationDetailsDrawer({
                         type="button"
                         disabled={isLeaving}
                         onClick={handleConfirmLeave}
-                        className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                        className="rounded-md bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-300 border border-red-500/40 hover:bg-red-500/30 disabled:opacity-50"
                       >
                         {isLeaving ? 'Leaving...' : 'Confirm Leave'}
                       </button>
@@ -371,7 +414,7 @@ export default function ConversationDetailsDrawer({
                         type="button"
                         disabled={isLeaving}
                         onClick={() => setShowConfirmLeave(false)}
-                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+                        className="rounded-md border border-white/15 px-3 py-1.5 text-xs text-neutral-300 hover:bg-white/[0.06]"
                       >
                         Cancel
                       </button>
@@ -381,9 +424,9 @@ export default function ConversationDetailsDrawer({
                   <button
                     type="button"
                     onClick={() => setShowConfirmLeave(true)}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 py-2 font-semibold text-red-600 hover:bg-red-100 transition"
+                    className="flex w-full items-center justify-center gap-2 rounded-md border border-red-500/25 bg-red-500/10 py-2 font-medium text-red-300 transition-colors hover:bg-red-500/20"
                   >
-                    <LogOut className="h-4 w-4" />
+                    <LogOut className="size-3.5" />
                     Leave Channel
                   </button>
                 )}
@@ -394,44 +437,40 @@ export default function ConversationDetailsDrawer({
 
         {activeTab === 'members' && isChannel && (
           <div className="space-y-3">
-            {/* Members header with Add Member button */}
-            <div className="flex items-center justify-between pb-1 border-b border-slate-100">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Members ({members.length})
-              </span>
+            <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
+              <span className="eyebrow">Members ({members.length})</span>
               <button
                 type="button"
                 onClick={() => setShowInviteModal(true)}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-600 hover:bg-indigo-100 transition"
+                className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/[0.04] px-2 py-1 text-xs font-medium text-white transition-colors hover:border-white/30 hover:bg-white/[0.1]"
               >
-                <UserPlus className="h-3.5 w-3.5" />
-                <span>Add Member</span>
+                <UserPlus className="size-3.5" />
+                <span>Add</span>
               </button>
             </div>
 
-            {/* Member removal confirmation prompt */}
             {memberToRemove && (
-              <div className="rounded-xl border border-red-200 bg-red-50 p-3 space-y-2">
-                <p className="text-xs font-semibold text-red-800">
-                  Remove {memberToRemove.profile?.display_name || 'member'} from #{activeConversation.name}?
+              <div className="space-y-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3">
+                <p className="text-xs font-semibold text-white">
+                  Remove {memberToRemove.profile?.display_name || 'member'}?
                 </p>
-                <p className="text-[11px] text-red-600">
-                  They will no longer have access to this channel and its history.
+                <p className="text-[11px] text-red-200/80">
+                  They will lose access to #{activeConversation.name}.
                 </p>
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="button"
                     disabled={isRemovingMember}
                     onClick={handleConfirmRemoveMember}
-                    className="rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                    className="rounded-md border border-red-500/40 bg-red-500/20 px-2.5 py-1 text-xs font-medium text-red-300 hover:bg-red-500/30 disabled:opacity-50"
                   >
-                    {isRemovingMember ? 'Removing...' : 'Confirm Remove'}
+                    {isRemovingMember ? 'Removing...' : 'Remove'}
                   </button>
                   <button
                     type="button"
                     disabled={isRemovingMember}
                     onClick={() => setMemberToRemove(null)}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50"
+                    className="rounded-md border border-white/15 px-2.5 py-1 text-xs text-neutral-300 hover:bg-white/[0.06]"
                   >
                     Cancel
                   </button>
@@ -441,16 +480,14 @@ export default function ConversationDetailsDrawer({
 
             {loadingMembers ? (
               <div className="flex justify-center py-8">
-                <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+                <Loader2 className="size-5 animate-spin text-neutral-400" />
               </div>
             ) : membersError ? (
-              <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-center text-xs text-red-600">
+              <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-center text-xs text-red-300">
                 {membersError}
               </div>
             ) : members.length === 0 ? (
-              <p className="text-center text-xs text-slate-400 py-6">
-                No members found
-              </p>
+              <p className="py-6 text-center text-xs text-neutral-500">No members found</p>
             ) : (
               <div className="space-y-1">
                 {members.map((m) => {
@@ -461,49 +498,49 @@ export default function ConversationDetailsDrawer({
                   return (
                     <div
                       key={m.user_id}
-                      className="group flex items-center justify-between gap-2 rounded-xl p-2 hover:bg-slate-50 transition"
+                      className="group flex items-center justify-between gap-2 rounded-md p-2 transition-colors hover:bg-white/[0.04]"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
                         <div className="relative shrink-0">
-                          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-500 to-purple-600 text-xs font-bold text-white">
+                          <div className="flex size-8 items-center justify-center rounded-md border border-white/10 bg-[#141418] text-xs font-semibold text-white">
                             {m.profile?.display_name?.charAt(0).toUpperCase() || 'U'}
                           </div>
                           {isOnline && (
-                            <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-white bg-emerald-500" />
+                            <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border border-[#09090c] bg-emerald-400" />
                           )}
                         </div>
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <p className="truncate text-xs font-semibold text-slate-900">
+                            <p className="truncate text-xs font-medium text-white">
                               {m.profile?.display_name || 'Member'}
                               {isSelf && ' (You)'}
                             </p>
                             {isCreator && (
                               <span
-                                className="inline-flex items-center gap-0.5 rounded-md bg-amber-50 px-1 py-0.5 text-[9px] font-semibold text-amber-700"
+                                className="inline-flex items-center gap-0.5 rounded border border-amber-500/25 bg-amber-500/10 px-1 py-0.2 font-mono text-[9px] text-amber-300"
                                 title="Channel Creator"
                               >
-                                <Crown className="h-2.5 w-2.5 text-amber-600" />
+                                <Crown className="size-2.5" />
                                 Creator
                               </span>
                             )}
                           </div>
-                          <p className="truncate text-[10px] text-slate-400">
+                          <p className="truncate text-[10px] text-neutral-500">
                             {m.profile?.email}
                           </p>
                         </div>
                       </div>
 
-                      {/* Remove button for admins / creator */}
                       {canManageChannel && !isCreator && !isSelf && (
                         <button
                           type="button"
                           onClick={() => setMemberToRemove(m)}
-                          className="opacity-0 group-hover:opacity-100 rounded-lg p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 transition"
+                          className="rounded p-1 text-neutral-500 opacity-0 transition-all hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100"
                           title={`Remove ${m.profile?.display_name || 'member'}`}
+                          aria-label={`Remove ${m.profile?.display_name || 'member'}`}
                         >
-                          <UserMinus className="h-3.5 w-3.5" />
+                          <UserMinus className="size-3.5" />
                         </button>
                       )}
                     </div>
@@ -516,18 +553,20 @@ export default function ConversationDetailsDrawer({
 
         {activeTab === 'pinned' && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between pb-1 border-b border-slate-100">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Pinned Messages ({pinnedMessages.length})
-              </span>
+            <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
+              <span className="eyebrow">Pinned Messages ({pinnedMessages.length})</span>
             </div>
 
             {pinnedMessages.length === 0 ? (
-              <div className="text-center py-8">
-                <Pin className="mx-auto h-8 w-8 text-slate-300 stroke-[1.5]" />
-                <p className="mt-2 text-xs font-semibold text-slate-600">No pinned messages</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Pin key messages from their hover menu to keep them visible to everyone.
+              <div className="py-8 text-center">
+                <div className="mx-auto flex size-10 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-neutral-500">
+                  <Pin className="size-4" />
+                </div>
+                <p className="mt-2.5 text-xs font-medium text-neutral-300">
+                  No pinned messages
+                </p>
+                <p className="mt-1 text-[11px] text-neutral-500">
+                  Pin important decisions or links from any message menu.
                 </p>
               </div>
             ) : (
@@ -535,31 +574,32 @@ export default function ConversationDetailsDrawer({
                 {pinnedMessages.map((pin) => (
                   <div
                     key={pin.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs transition hover:border-slate-300"
+                    className="rounded-lg border border-white/[0.08] bg-[#0c0c10] p-3 text-xs transition-colors hover:border-white/15"
                   >
-                    <div className="flex items-center justify-between gap-1 mb-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <div className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-bold text-indigo-700 shrink-0">
+                    <div className="mb-1.5 flex items-center justify-between gap-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <div className="flex size-5 shrink-0 items-center justify-center rounded border border-white/10 bg-[#16161c] text-[10px] font-semibold text-white">
                           {pin.message_sender_name?.charAt(0).toUpperCase() || 'U'}
                         </div>
-                        <span className="font-semibold text-slate-900 truncate text-[11px]">
+                        <span className="truncate text-[11px] font-medium text-white">
                           {pin.message_sender_name || 'Member'}
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => void unpinMessage(pin.message_id)}
-                        className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                        className="rounded p-1 text-neutral-500 hover:bg-white/[0.08] hover:text-white"
                         title="Unpin message"
+                        aria-label="Unpin message"
                       >
-                        <Pin className="h-3.5 w-3.5" />
+                        <Pin className="size-3.5 text-amber-400" />
                       </button>
                     </div>
-                    <p className="text-slate-700 text-[11px] bg-white p-2 rounded-lg border border-slate-100 line-clamp-4 break-words">
+                    <p className="line-clamp-4 break-words rounded border border-white/[0.06] bg-[#070709] p-2 text-[11px] leading-relaxed text-neutral-300">
                       {pin.message_content || '(No text content)'}
                     </p>
-                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
-                      <span>Pinned by {pin.pinned_by_name || 'Member'}</span>
+                    <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-neutral-500">
+                      <span>by {pin.pinned_by_name || 'Member'}</span>
                       <span>
                         {new Date(pin.pinned_at).toLocaleDateString(undefined, {
                           month: 'short',
@@ -577,12 +617,12 @@ export default function ConversationDetailsDrawer({
         {activeTab === 'files' && (
           <div>
             {fileError && (
-              <p className="mb-2 rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] text-red-600">
+              <p className="mb-2 rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-300">
                 {fileError}
               </p>
             )}
             {allAttachments.length === 0 ? (
-              <p className="text-center text-xs text-slate-400 py-8">
+              <p className="py-8 text-center text-xs text-neutral-500">
                 No files or images shared yet
               </p>
             ) : (
@@ -598,29 +638,29 @@ export default function ConversationDetailsDrawer({
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => void handleOpenFile(e, att)}
-                      className="flex items-center gap-2.5 rounded-xl border border-slate-200 p-2 text-xs shadow-xs transition hover:border-indigo-200 hover:bg-indigo-50/50"
+                      className="flex items-center gap-2.5 rounded-lg border border-white/[0.08] bg-[#0c0c10] p-2 text-xs transition-colors hover:border-white/20 hover:bg-[#121217]"
                     >
                       {isImg ? (
                         <img
                           src={safeUrl}
                           alt={att.file_name}
                           onError={() => void handleThumbError(att)}
-                          className="h-9 w-9 rounded-lg object-cover"
+                          className="size-9 rounded border border-white/10 object-cover"
                         />
                       ) : (
-                        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-100 text-indigo-600 shrink-0">
-                          <FileIcon className="h-4 w-4" />
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded border border-white/10 bg-white/[0.04] text-neutral-300">
+                          <FileIcon className="size-4" />
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <p className="truncate font-semibold text-slate-800">
+                        <p className="truncate font-medium text-white">
                           {att.file_name}
                         </p>
-                        <p className="text-[10px] text-slate-400">
+                        <p className="font-mono text-[10px] text-neutral-500">
                           {(att.file_size / 1024).toFixed(0)} KB
                         </p>
                       </div>
-                      <Download className="h-4 w-4 text-slate-400 shrink-0" />
+                      <Download className="size-4 shrink-0 text-neutral-400" />
                     </a>
                   );
                 })}
