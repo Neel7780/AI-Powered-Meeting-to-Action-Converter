@@ -41,7 +41,7 @@ CREATE TABLE workspaces (
 CREATE TABLE workspace_members (
   workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-  role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'organiser', 'member')),
+  role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'organiser', 'member')),
   created_at {TS}, updated_at {TS},
   PRIMARY KEY (workspace_id, user_id)
 );
@@ -60,10 +60,13 @@ CREATE TABLE workspace_invites (
 CREATE UNIQUE INDEX workspace_invites_one_pending ON workspace_invites(workspace_id, email) WHERE accepted_at IS NULL;
 
 CREATE TABLE meetings (
+  speaker_mapping_required BOOLEAN,
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
   title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 300),
   starts_at TEXT NOT NULL,
+  duration_minutes INTEGER DEFAULT 30,
+  description TEXT,
   timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata' CHECK (trim(timezone) <> ''),
   organiser_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE RESTRICT,
   ai_processing INTEGER NOT NULL DEFAULT 1,
@@ -273,8 +276,14 @@ class _Query:
     def eq(self, col, val):
         return self._filter(f"{col} = ?", val)
 
+    def neq(self, col, val):
+        return self._filter(f"{col} <> ?", val)
+
     def gte(self, col, val):
         return self._filter(f"{col} >= ?", val)
+
+    def lte(self, col, val):
+        return self._filter(f"{col} <= ?", val)
 
     def in_(self, col, vals):
         vals = list(vals)

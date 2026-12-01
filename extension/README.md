@@ -1,65 +1,23 @@
-# ActionPulse - Browser Extension (Meeting Captions to Action AI)
+# ActionPulse browser extension
 
-A Manifest V3 Chrome Extension built specifically for **ActionPulse** to automate meeting transcripts directly from closed captions and parse them into actionable tasks for manager review.
+ActionPulse captures live captions from Google Meet, Zoom Web and Microsoft Teams Web. Workspace owners, admins and organisers can create a meeting from the call and review the suggested tasks afterward.
 
----
+## Install or update
 
-## ⚡ Supported Platforms
-- **Google Meet** (`meet.google.com`)
-- **Zoom Web Client** (`*.zoom.us`)
-- **Microsoft Teams Web** (`teams.microsoft.com`, `teams.live.com`)
+1. Open `chrome://extensions`, `brave://extensions` or `edge://extensions` in a Chromium browser version 120 or later. Enable **Developer mode**.
+2. Select **Load unpacked** and choose this `extension/` folder. For an existing installation, select **Reload** on the extension card and refresh the ActionPulse and meeting tabs.
+3. Pin ActionPulse from the Extensions menu to see capture progress and recover uploads.
 
----
+## Capture a meeting
 
-## 🚀 Key Features
+1. Sign in to ActionPulse in the same browser profile. Leaving the ActionPulse tab open allows the app to refresh your session during a long call.
+2. Join the call in the browser. The **Turn this meeting into tasks?** prompt appears after you join. If you dismissed it, choose **Show meeting prompt** from the extension popup while in the call.
+3. Select a workspace if you have more than one eligible workspace. Inform the participants that AI will process the call captions, check the confirmation, and choose **Start capture**. The meeting appears in ActionPulse immediately. A matching pending meeting in the chosen workspace is reused when the call link identifies it.
+4. Turn on the call’s live captions. Confirm that ActionPulse’s caption count increases while people speak.
+5. Leave the call. ActionPulse saves the captions and extracts suggested tasks. Select **Review tasks** from the in-call panel, browser notification or extension popup to review and assign them. If captions were unavailable, use **Add transcript** on the saved meeting. If upload fails, use **Retry upload** or **Download VTT** in the extension.
 
-1. **Automatic Live Closed Caption Capture:**
-   - Detects when the manager turns on Closed Captions (CC) in Meet, Zoom, or Teams.
-   - Dynamically captures speaker names, spoken sentences, and timestamps using a non-intrusive `MutationObserver`.
-   - Streaming text deduplication prevents duplicate transcript fragments.
+Captions must be available in the browser call. Native desktop and mobile clients and provider cloud recordings require a separate transcript import. Browser notifications depend on browser and operating system settings. The popup also lists captures that need attention.
 
-2. **Manager-Only Ingestion & Sync:**
-   - Designed exclusively for managers/organisers.
-   - Syncs directly with target workspace (default: `00000000-0000-0000-0000-000000000002`).
-   - Authenticated with workspace role validation.
+## Test against a local backend
 
-3. **1-Click Upload & AI Task Generation:**
-   - At the end of the meeting, 1 click on **"Upload & Generate AI Tasks"** uploads the transcript to the FastAPI backend (`/api/meetings/automation/extension-upload`).
-   - The backend creates the meeting, stores full transcripts & millisecond segments in Supabase, and triggers AI extraction into `extracted_items` (`needs_review`).
-   - Generates a 1-click link to open the **Manager Review Gate** (`/meetings/{meeting_id}/review`) on the ActionPulse website.
-
-4. **Guaranteed Local Backup (`.VTT` / `.TXT`):**
-   - In case of network downtime, server unavailability, or offline meetings, click **"Save Backup (.VTT)"** or **"Save (.TXT)"** to download the transcript file directly to your computer.
-
-5. **ActionPulse Native Dark Theme:**
-   - Deep obsidian background (`#060608`), surface elevations (`#0e0e14`), and vibrant indigo accents (`#6366f1`) matching the ActionPulse web application.
-
----
-
-## 📦 How to Install in Chrome / Edge / Brave
-
-1. Open your browser and go to `chrome://extensions/` (or `edge://extensions/`).
-2. Turn **ON** the **"Developer mode"** toggle in the top-right corner.
-3. Click the **"Load unpacked"** button in the top-left corner.
-4. Select the `extension/` directory inside this repository:
-   ```
-   AI-Powered-Meeting-to-Action-Converter/extension/
-   ```
-5. The **ActionPulse** extension icon will now appear in your browser toolbar! Pin it for quick access.
-
----
-
-## 🎯 How to Use During a Meeting
-
-1. Join any **Google Meet**, **Zoom**, or **Microsoft Teams** meeting in your browser.
-2. Turn on **Closed Captions (CC)**:
-   - **Google Meet:** Click the `CC` icon in the bottom bar (or press `c`).
-   - **Zoom Web:** Click `Show Captions` in the controls bar.
-   - **Teams Web:** Click `... More` -> `Language and speech` -> `Turn on live captions`.
-3. Notice the subtle green badge: `ActionPulse: Recording Captions`.
-4. Click the ActionPulse extension icon in your toolbar to see the live transcript feed, cue count, and meeting timer.
-5. At the end of the meeting:
-   - Click **"Upload & Generate AI Tasks"**.
-   - Click the green **"Open Manager Review Gate ↗"** button to review, edit, approve, or reject extracted tasks and assign them to team members!
-   - (Optional) Click **"Save Backup (.VTT)"** to keep a local copy on your disk.
-
+The extension defaults to the deployed ActionPulse dashboard and Render backend. Live capture requires the updated backend endpoints. To test them before deploying, run the current backend locally and set **Connection settings** in the extension to a local ActionPulse website such as `http://localhost:3000` and API URL `http://localhost:8000`. Set the frontend’s `VITE_API_BASE_URL` to the same backend and sign in with a workspace owner, admin or organiser account. Select **Use deployed defaults** to restore the deployed website and API URLs.

@@ -1,24 +1,17 @@
 import { useEffect } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
 
 import ActionPulseLanding from "./components/landing/ActionPulseLanding";
 import ProtectedRoute from "./components/auth/ProtectedRoute";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
+import ConfirmSignup from "./pages/ConfirmSignup";
+import { signupConfirmationPath } from "./lib/authRedirects";
 import Dashboard from "./pages/Dashboard";
-import MeetingReview from "./pages/MeetingReview";
 import AcceptInvite from "./pages/AcceptInvite";
 import CalendarCallback from "./pages/CalendarCallback";
 import GitHubCallback from "./pages/GitHubCallback";
-import SpeakerMapping from "./pages/SpeakerMapping";
-import { useAuth } from "./context/AuthContext";
-
-/** Redirects authenticated users straight to /dashboard; shows landing otherwise. */
-function RootRoute() {
-  const { user } = useAuth();
-  if (user) return <Navigate to="/dashboard" replace />;
-  return <ActionPulseLanding />;
-}
+import WorkspaceChatPage from "./pages/WorkspaceChatPage";
 
 /**
  * Listens for auth recovery parameters (#access_token=...&type=recovery or ?flow=reset)
@@ -40,25 +33,33 @@ function AuthRecoveryListener() {
   return null;
 }
 
+function MeetingTabRedirect({ tab }: { tab: "review" | "speakers" }) {
+  const { id } = useParams();
+  return <Navigate to={`/meetings/${id}?tab=${tab}`} replace />;
+}
+
 function App() {
   return (
     <BrowserRouter>
       <AuthRecoveryListener />
       <Routes>
-        <Route path="/" element={<RootRoute />} />
+        <Route path="/" element={<ActionPulseLanding />} />
 
         <Route path="/login" element={<Login />} />
         <Route path="/reset-password" element={<Login />} />
         <Route path="/signup" element={<Signup />} />
-        <Route path="/create-meeting" element={<Navigate to="/meetings" replace />} />
-        <Route path="/meeting-review" element={<MeetingReview />} />
+        <Route path={signupConfirmationPath} element={<ConfirmSignup />} />
+        <Route path="/create-meeting" element={<Navigate to="/meetings?create=1" replace />} />
+        <Route path="/meeting-review" element={<Navigate to="/meetings" replace />} />
         <Route path="/invite/:token" element={<ProtectedRoute><AcceptInvite /></ProtectedRoute>} />
         <Route path="/calendar/callback" element={<ProtectedRoute><CalendarCallback /></ProtectedRoute>} />
         <Route path="/github/callback" element={<ProtectedRoute><GitHubCallback /></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+        <Route path="/settings/account" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/settings/github" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-        <Route path="/meetings/:id/review" element={<MeetingReview />} />
-        <Route path="/meetings/:id/speakers" element={<ProtectedRoute><SpeakerMapping /></ProtectedRoute>} />
-        <Route path="/meetings/:id" element={<MeetingReview />} />
+        <Route path="/meetings/:id/review" element={<MeetingTabRedirect tab="review" />} />
+        <Route path="/meetings/:id/speakers" element={<MeetingTabRedirect tab="speakers" />} />
+        <Route path="/meetings/:id" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/meeting-details" element={<Navigate to="/meetings" replace />} />
 
         <Route
@@ -70,6 +71,17 @@ function App() {
           }
         />
 
+        {/* /activity — Slack-like Activity Feed & Updates */}
+        <Route
+          path="/activity"
+          element={
+            <ProtectedRoute>
+              <Dashboard />
+            </ProtectedRoute>
+          }
+        />
+        <Route path="/activity-inbox" element={<Navigate to="/activity" replace />} />
+
         {/* /meetings — Create Meeting form embedded in Dashboard layout */}
         <Route
           path="/meetings"
@@ -80,15 +92,7 @@ function App() {
           }
         />
 
-        {/* /meetings-list — Meetings list page rendered inside Dashboard layout */}
-        <Route
-          path="/meetings-list"
-          element={
-            <ProtectedRoute>
-              <Dashboard />
-            </ProtectedRoute>
-          }
-        />
+        <Route path="/meetings-list" element={<Navigate to="/meetings" replace />} />
 
         <Route
           path="/calendar"
@@ -145,11 +149,31 @@ function App() {
           }
         />
 
+        {/* /chat — AI Meeting Copilot embedded in Dashboard layout */}
         <Route
           path="/chat"
           element={
             <ProtectedRoute>
               <Dashboard />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* /workspace-chat — Slack-like Workspace Team Chat */}
+        <Route
+          path="/workspace-chat"
+          element={
+            <ProtectedRoute>
+              <WorkspaceChatPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/workspace-chat/:conversationId"
+          element={
+            <ProtectedRoute>
+              <WorkspaceChatPage />
             </ProtectedRoute>
           }
         />

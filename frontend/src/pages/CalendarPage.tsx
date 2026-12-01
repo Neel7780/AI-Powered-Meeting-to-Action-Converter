@@ -18,14 +18,17 @@ import {
   X,
   CalendarCheck2,
   CheckSquare2,
-  Eye,
   Loader2,
+  Mail,
+  Upload,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { useWorkspace, type Workspace } from '../context/WorkspaceContext';
+import { useWorkspace } from '../context/WorkspaceContext';
 import { Button } from '../components/ui/button';
 import { CreateMeetingModal } from '../components/meetings/CreateMeetingModal';
+import { ScheduleMeetingModal } from '../components/meetings/ScheduleMeetingModal';
 import { FollowUpModal } from '../components/meetings/FollowUpModal';
+import { postApi } from '../services/reviewApi';
 import {
   getCalendarStatus,
   getCalendarConnectUrl,
@@ -39,8 +42,8 @@ export interface CalendarMeeting {
   title: string;
   starts_at: string;
   ends_at?: string | null;
+  duration_minutes?: number | null;
   timezone: string;
-  status: 'scheduled' | 'ready' | 'completed' | 'processing' | string;
   organiser_id?: string;
   conference_url?: string | null;
   workspace_id: string;
@@ -150,93 +153,13 @@ const STATUS_BADGES: Record<string, string> = {
   done: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
 };
 
-// Generate optional demo meetings when testing empty environments
-function generateDemoMeetings(workspaces: Workspace[]): CalendarMeeting[] {
-  const now = new Date();
-  const ws1 = workspaces[0]?.id || 'ws-team-10';
-  const ws1Name = workspaces[0]?.name || 'ActionPulse Engineering';
-  const ws2 = workspaces[1]?.id || 'ws-design-01';
-  const ws2Name = workspaces[1]?.name || 'Frontend & Product Design';
-
-  const makeDate = (offsetDays: number, hours: number, minutes: number = 0) => {
-    const d = new Date(now);
-    d.setDate(d.getDate() + offsetDays);
-    d.setHours(hours, minutes, 0, 0);
-    return d.toISOString();
-  };
-
-  return [
-    {
-      id: '00000000-0000-0000-0000-000000000102',
-      title: 'Sprint 2 Architecture & AI Staging Review',
-      starts_at: makeDate(-2, 10, 0),
-      ends_at: makeDate(-2, 11, 0),
-      timezone: 'Asia/Kolkata',
-      status: 'completed',
-      conference_url: 'https://meet.google.com/abc-defg-hij',
-      workspace_id: ws1,
-      workspace_name: ws1Name,
-      workspace_color_idx: 0,
-      tasks_count: 4,
-      description: 'Review Sprint 2 vertical slice, Supabase RLS security policies, and Gemini Flash-Lite token limits.',
-      source_excerpt: 'Bharat will verify transcript parser handles .vtt and .srt subtitle files properly by Friday.',
-      is_demo: true,
-    },
-    {
-      id: '00000000-0000-0000-0000-000000000103',
-      title: 'Design Sprint Review & Next Steps',
-      starts_at: makeDate(-1, 14, 30),
-      ends_at: makeDate(-1, 15, 30),
-      timezone: 'Asia/Kolkata',
-      status: 'completed',
-      conference_url: 'https://meet.google.com/xyz-uvwx-rst',
-      workspace_id: ws2,
-      workspace_name: ws2Name,
-      workspace_color_idx: 1,
-      tasks_count: 3,
-      description: 'Design system alignment, high-contrast dark theme verification, and mobile drawer accessibility review.',
-      source_excerpt: 'Vikram will finalize the PR for action item auto-tagger and chapter parser before Monday.',
-      is_demo: true,
-    },
-    {
-      id: '00000000-0000-0000-0000-000000000104',
-      title: 'Sprint 3 Kickoff & Personal Calendar Sync',
-      starts_at: makeDate(0, 16, 0),
-      ends_at: makeDate(0, 17, 0),
-      timezone: 'Asia/Kolkata',
-      status: 'scheduled',
-      conference_url: 'https://meet.google.com/act-puls-s3k',
-      workspace_id: ws1,
-      workspace_name: ws1Name,
-      workspace_color_idx: 0,
-      tasks_count: 2,
-      description: 'Planning Sprint 3 epics: Multi-workspace personal calendar view, offline PWA caching, and WhatsApp link generator.',
-      is_demo: true,
-    },
-    {
-      id: '00000000-0000-0000-0000-000000000105',
-      title: 'Zero-Budget Security & Audit Policy Review',
-      starts_at: makeDate(2, 11, 0),
-      ends_at: makeDate(2, 12, 0),
-      timezone: 'Asia/Kolkata',
-      status: 'scheduled',
-      conference_url: 'https://meet.google.com/sec-audit-team',
-      workspace_id: ws1,
-      workspace_name: ws1Name,
-      workspace_color_idx: 0,
-      tasks_count: 3,
-      description: 'Audit audit_logs triggers, verify backend-only task mutation rules, and validate prompt injection XML fences.',
-      is_demo: true,
-    },
-  ];
-}
-
 /** Downloads an RFC 5545 .ics iCalendar file for Google Calendar, Apple Calendar, or Outlook */
 function exportMeetingToIcs(meeting: CalendarMeeting) {
   const start = new Date(meeting.starts_at);
+  const durationMin = meeting.duration_minutes || 30;
   const end = meeting.ends_at
     ? new Date(meeting.ends_at)
-    : new Date(start.getTime() + 45 * 60 * 1000);
+    : new Date(start.getTime() + durationMin * 60 * 1000);
 
   const formatDate = (date: Date) => {
     return date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
@@ -286,7 +209,7 @@ function exportMeetingToIcs(meeting: CalendarMeeting) {
 
 export default function CalendarPage() {
   const navigate = useNavigate();
-  const { workspaces, currentWorkspace, loading: workspaceLoading } = useWorkspace();
+  const { workspaces, currentWorkspace, switchWorkspace, loading: workspaceLoading } = useWorkspace();
 
   // State
   const [meetings, setMeetings] = useState<CalendarMeeting[]>([]);
@@ -299,7 +222,6 @@ export default function CalendarPage() {
   const [currentDate, setCurrentDate] = useState<Date>(new Date());
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [showDemoData, setShowDemoData] = useState(false);
 
   // Selected item modals
   const [activeMeeting, setActiveMeeting] = useState<CalendarMeeting | null>(null);
@@ -307,10 +229,23 @@ export default function CalendarPage() {
   const [activeGCalEvent, setActiveGCalEvent] = useState<CalendarEventItem | null>(null);
 
   // Scheduling modals
+  const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [scheduleInitialDate, setScheduleInitialDate] = useState<string | undefined>(undefined);
+  const [scheduleInitialTitle, setScheduleInitialTitle] = useState<string | undefined>(undefined);
+  const [scheduleInitialUrl, setScheduleInitialUrl] = useState<string | undefined>(undefined);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createInitialDate, setCreateInitialDate] = useState<string | undefined>(undefined);
   const [showFollowUpModal, setShowFollowUpModal] = useState(false);
   const [followUpMeeting, setFollowUpMeeting] = useState<{ id: string; title: string } | null>(null);
+  const [sendingInvitesMeetingId, setSendingInvitesMeetingId] = useState<string | null>(null);
+  const [inviteFeedback, setInviteFeedback] = useState<string | null>(null);
+
+  const handleOpenSchedule = (dateStr?: string, title?: string, confUrl?: string) => {
+    setScheduleInitialDate(dateStr);
+    setScheduleInitialTitle(title);
+    setScheduleInitialUrl(confUrl);
+    setShowScheduleModal(true);
+  };
 
   // Google Calendar Integration state
   const [calendarStatus, setCalendarStatus] = useState<CalendarStatus | null>(null);
@@ -348,7 +283,7 @@ export default function CalendarPage() {
         // 1. Fetch real meetings from Supabase for all user's workspaces
         const { data: dbMeetings, error: mtgErr } = await supabase
           .from('meetings')
-          .select('id, title, starts_at, timezone, status, organiser_id, conference_url, workspace_id, calendar_event_id, calendar_provider, created_at')
+          .select('id, title, starts_at, timezone, organiser_id, conference_url, workspace_id, calendar_event_id, calendar_provider, created_at, duration_minutes, description')
           .in('workspace_id', workspaceIds)
           .order('starts_at', { ascending: false });
 
@@ -369,15 +304,17 @@ export default function CalendarPage() {
           loadedMeetings = dbMeetings.map((m) => {
             const wsIdx = workspaceColorMap.get(m.workspace_id) ?? 0;
             const wsName = workspaceNameMap.get(m.workspace_id) || 'Workspace';
+            const durationMin = m.duration_minutes ?? 30;
             const startD = new Date(m.starts_at);
-            const endD = new Date(startD.getTime() + 45 * 60 * 1000);
+            const endD = new Date(startD.getTime() + durationMin * 60 * 1000);
             return {
               id: m.id,
               title: m.title,
               starts_at: m.starts_at,
               ends_at: endD.toISOString(),
+              duration_minutes: durationMin,
+              description: m.description,
               timezone: m.timezone || 'Asia/Kolkata',
-              status: m.status || 'scheduled',
               organiser_id: m.organiser_id,
               conference_url: m.conference_url,
               workspace_id: m.workspace_id,
@@ -423,12 +360,6 @@ export default function CalendarPage() {
           });
         }
       }
-
-      // If user enabled Demo Mode (or has absolutely zero items and clicks preview)
-      if (showDemoData && loadedMeetings.length === 0) {
-        loadedMeetings = generateDemoMeetings(workspaces);
-      }
-
       setMeetings(loadedMeetings);
       setTasks(loadedTasks);
     } catch (err) {
@@ -436,7 +367,7 @@ export default function CalendarPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [workspaces, workspaceLoading, workspaceColorMap, workspaceNameMap, showDemoData]);
+  }, [workspaces, workspaceLoading, workspaceColorMap, workspaceNameMap]);
 
   useEffect(() => {
     fetchAllWorkspaceData();
@@ -596,8 +527,7 @@ export default function CalendarPage() {
   const handleDateCellClick = (date: Date) => {
     const pad = (n: number) => n.toString().padStart(2, '0');
     const isoString = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T10:00`;
-    setCreateInitialDate(isoString);
-    setShowCreateModal(true);
+    handleOpenSchedule(isoString);
   };
 
   // Month header text
@@ -756,7 +686,7 @@ export default function CalendarPage() {
   const totalItemCount = filteredMeetings.length + filteredTasks.length;
 
   return (
-    <div className="min-h-screen bg-neutral-950 p-4 sm:p-6 lg:p-8 text-white space-y-6">
+    <div className="dashboard-page min-h-screen bg-neutral-950 p-4 sm:p-6 lg:p-8 text-white space-y-6">
       {/* 1. Header & Title Banner */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between border-b border-white/10 pb-6">
         <div>
@@ -766,32 +696,20 @@ export default function CalendarPage() {
             </span>
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-                Personal Calendar
+                Calendar
                 {isLoading && <Loader2 className="size-4 animate-spin text-cyan-400" />}
                 <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 font-normal">
                   All Workspaces
                 </span>
               </h1>
               <p className="text-sm text-neutral-400 mt-0.5">
-                Unified scheduled sessions, video conference calls, and action items with deadlines across your teams
+                Meetings and deadlines across your workspaces.
               </p>
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Demo toggle if user wants to see sample presentation data */}
-          {meetings.length === 0 && (
-            <button
-              type="button"
-              onClick={() => setShowDemoData((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition"
-            >
-              <Eye className="size-3.5" />
-              {showDemoData ? 'Hide Sample Demo' : 'Preview Demo Data'}
-            </button>
-          )}
-
           {/* Google Calendar Sync button */}
           <button
             type="button"
@@ -806,14 +724,25 @@ export default function CalendarPage() {
 
           {/* Schedule Meeting button */}
           <Button
-            onClick={() => {
-              setCreateInitialDate(undefined);
-              setShowCreateModal(true);
-            }}
+            onClick={() => handleOpenSchedule()}
             className="inline-flex items-center gap-2 bg-cyan-600 hover:bg-cyan-500 text-white font-medium text-xs px-4 py-2 rounded-lg shadow-sm"
           >
             <Plus className="size-4" />
             Schedule Meeting
+          </Button>
+
+          {/* Import / Transcribe Past Meeting */}
+          <Button
+            variant="outline"
+            onClick={() => {
+              setCreateInitialDate(undefined);
+              setShowCreateModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 border-white/15 bg-white/5 text-neutral-300 hover:bg-white/10 hover:text-white text-xs px-3 py-2 rounded-lg"
+            title="Upload notes or recording from a past meeting"
+          >
+            <Upload className="size-3.5 text-neutral-400" />
+            <span className="hidden sm:inline">Import Past Meeting</span>
           </Button>
         </div>
       </div>
@@ -1328,14 +1257,11 @@ export default function CalendarPage() {
               <CalendarIcon className="size-10 text-neutral-400 mx-auto mb-3" />
               <h3 className="text-base font-semibold text-white">No scheduled meetings or tasks found</h3>
               <p className="text-xs text-neutral-400 mt-1 max-w-md mx-auto">
-                Schedule a meeting, sync your Google Calendar, or approve action items in the review gate to view them here.
+                Create a meeting or connect Google Calendar to get started.
               </p>
               <div className="mt-4 flex items-center justify-center gap-3">
                 <Button
-                  onClick={() => {
-                    setCreateInitialDate(undefined);
-                    setShowCreateModal(true);
-                  }}
+                  onClick={() => handleOpenSchedule()}
                   className="text-xs bg-cyan-600 hover:bg-cyan-500 text-white"
                 >
                   <Plus className="size-3.5 mr-1" /> Schedule Meeting
@@ -1455,11 +1381,11 @@ export default function CalendarPage() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            navigate(`/meetings/${meeting.id}/review`);
+                            navigate(`/meetings/${meeting.id}?tab=overview`);
                           }}
                           className="inline-flex items-center gap-1 text-xs text-neutral-400 hover:text-cyan-300 transition"
                         >
-                          <span>Review Gate</span>
+                          <span>Open meeting</span>
                           <ArrowRight className="size-3" />
                         </button>
                       )}
@@ -1592,7 +1518,7 @@ export default function CalendarPage() {
                   })}
                 </span>
                 <div className="text-neutral-300 mt-0.5">
-                  {formatTime(activeMeeting.starts_at)} ({activeMeeting.timezone})
+                  {formatTime(activeMeeting.starts_at)} ({activeMeeting.timezone}){activeMeeting.duration_minutes ? ` • ${activeMeeting.duration_minutes}m` : ''}
                 </div>
               </div>
 
@@ -1658,7 +1584,38 @@ export default function CalendarPage() {
             </div>
 
             {/* Modal Footer Controls */}
+            {inviteFeedback && (
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-200 flex items-center justify-between">
+                <span>{inviteFeedback}</span>
+                <button type="button" onClick={() => setInviteFeedback(null)} className="text-cyan-400 hover:text-white">
+                  <X className="size-3.5" />
+                </button>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+              <Button
+                variant="outline"
+                disabled={sendingInvitesMeetingId === activeMeeting.id}
+                onClick={async () => {
+                  setSendingInvitesMeetingId(activeMeeting.id);
+                  setInviteFeedback(null);
+                  try {
+                    const res = await postApi(`/api/meetings/${activeMeeting.id}/send-invites`, {});
+                    setInviteFeedback(res.message || 'Invitations dispatched via email!');
+                  } catch (err: any) {
+                    setInviteFeedback(`Failed: ${err.message || 'Server error'}`);
+                  } finally {
+                    setSendingInvitesMeetingId(null);
+                  }
+                }}
+                className="text-xs border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/10"
+                title="Dispatch email invitations with calendar .ics to all meeting participants"
+              >
+                <Mail className="size-3.5 text-cyan-400 mr-1.5" />
+                {sendingInvitesMeetingId === activeMeeting.id ? 'Sending invites...' : 'Send Email Invites'}
+              </Button>
+
               <Button
                 variant="outline"
                 onClick={() => {
@@ -1669,17 +1626,18 @@ export default function CalendarPage() {
                 className="text-xs border-white/20 hover:bg-white/10"
               >
                 <Sparkles className="size-3.5 text-cyan-400 mr-1.5" />
-                Draft 1-Click Follow-Up
+                Draft follow-up
               </Button>
 
               {!activeMeeting.is_demo && (
                 <Button
                   onClick={() => {
-                    navigate(`/meetings/${activeMeeting.id}/review`);
+                    switchWorkspace(activeMeeting.workspace_id);
+                    navigate(`/meetings/${activeMeeting.id}?tab=overview`);
                   }}
                   className="text-xs bg-cyan-600 hover:bg-cyan-500 text-white"
                 >
-                  Open Review Gate <ArrowRight className="size-3.5 ml-1.5" />
+                  Open meeting <ArrowRight className="size-3.5 ml-1.5" />
                 </Button>
               )}
             </div>
@@ -1836,7 +1794,10 @@ export default function CalendarPage() {
                 onClick={() => {
                   const ev = activeGCalEvent;
                   setActiveGCalEvent(null);
-                  handleDateCellClick(new Date(ev.starts_at));
+                  const pad = (n: number) => n.toString().padStart(2, '0');
+                  const d = new Date(ev.starts_at);
+                  const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                  handleOpenSchedule(iso, ev.title, ev.conference_url || undefined);
                 }}
                 className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white gap-1.5"
               >
@@ -1847,7 +1808,22 @@ export default function CalendarPage() {
         </div>
       )}
 
-      {/* 8. CREATE MEETING MODAL */}
+      {/* 8. SCHEDULE MEETING MODAL */}
+      {showScheduleModal && currentWorkspace && (
+        <ScheduleMeetingModal
+          isOpen={showScheduleModal}
+          onClose={() => setShowScheduleModal(false)}
+          workspaceId={currentWorkspace.id}
+          initialDate={scheduleInitialDate}
+          initialTitle={scheduleInitialTitle}
+          initialConferenceUrl={scheduleInitialUrl}
+          onMeetingScheduled={() => {
+            fetchAllWorkspaceData();
+          }}
+        />
+      )}
+
+      {/* 9. CREATE MEETING MODAL */}
       {showCreateModal && currentWorkspace && (
         <CreateMeetingModal
           isOpen={showCreateModal}

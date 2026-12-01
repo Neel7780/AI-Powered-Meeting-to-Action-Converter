@@ -32,6 +32,7 @@ export interface ActionItemCandidate {
   workspace_id?: string;
   title: string;
   description: string;
+  source_excerpt?: string;
   due_date: string | null; // ISO YYYY-MM-DD
   extracted_due_date?: string | null;
   assignee_id: string | null;
@@ -55,10 +56,11 @@ export interface MeetingDetails {
   timezone: string;
   duration: string;
   organiser_name: string;
-  status: 'draft' | 'extracting' | 'review_ready' | 'completed';
   candidate_count: number;
+  status?: string;
+  ai_processing?: boolean;
+  visibility?: 'workspace' | 'private';
 }
-
 
 export type FollowUpTone = 'executive' | 'action_focused' | 'chat';
 
@@ -89,4 +91,19 @@ export interface SendFollowUpResponse {
   recipients_count: number;
   message: string;
   failed_recipients?: string[];
+}
+
+export interface ManualTask {
+  id: string;
+  meeting_id: string;
+  workspace_id?: string;
+  title: string;
+  description?: string;
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  status: 'todo' | 'in_progress' | 'blocked' | 'done';
+  deadline_utc?: string | null;
+  source_excerpt?: string;
+  assignee_user_id?: string | null;
+  assignee?: WorkspaceMember | null;
+  created_at?: string;
 }
