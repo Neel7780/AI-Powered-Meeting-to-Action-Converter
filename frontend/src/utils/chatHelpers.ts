@@ -270,3 +270,31 @@ export function computeInitialUnreadCounts(params: {
   return counts;
 }
 
+/**
+ * Extracts a human-readable error message from standard Error instances,
+ * plain Supabase PostgREST error objects ({ message, code }), or strings.
+ */
+export function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return err.trim();
+  }
+  if (err && typeof err === 'object') {
+    const record = err as { message?: unknown; detail?: unknown; code?: unknown };
+    const msg =
+      typeof record.message === 'string' && record.message.trim()
+        ? record.message.trim()
+        : typeof record.detail === 'string' && record.detail.trim()
+          ? record.detail.trim()
+          : '';
+    if (msg) {
+      return typeof record.code === 'string' && record.code.trim()
+        ? `${msg} (${record.code.trim()})`
+        : msg;
+    }
+  }
+  return fallback;
+}
+

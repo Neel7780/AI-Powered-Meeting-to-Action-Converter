@@ -28,12 +28,10 @@ export default function MentionPicker({
       .slice(0, 8);
   }, [members, query]);
 
-  // Reset selected index when filtered list changes
   useEffect(() => {
     setSelectedIndex(0);
   }, [filteredMembers]);
 
-  // Listen to keyboard navigation globally while active
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (filteredMembers.length === 0) return;
@@ -67,11 +65,9 @@ export default function MentionPicker({
     <div
       role="listbox"
       aria-label="Mention members"
-      className="absolute bottom-full left-4 mb-2 z-50 w-64 max-h-56 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl transition animate-in fade-in slide-in-from-bottom-2 dark:border-slate-800 dark:bg-slate-900"
+      className="absolute bottom-full left-4 z-50 mb-2 max-h-56 w-64 overflow-y-auto rounded-lg border border-white/12 bg-[#0d0d11] p-1.5 text-white shadow-2xl"
     >
-      <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-        Mention Member
-      </div>
+      <div className="eyebrow px-2 py-1">Mention Member</div>
       {filteredMembers.map((member, index) => {
         const isSelected = index === selectedIndex;
         const displayName = member.display_name || member.email?.split('@')[0] || 'Member';
@@ -85,27 +81,27 @@ export default function MentionPicker({
             aria-selected={isSelected}
             onClick={() => onSelect(member)}
             onMouseEnter={() => setSelectedIndex(index)}
-            className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+            className={`flex w-full items-center gap-2.5 rounded-md border px-2.5 py-2 text-left text-xs transition-colors ${
               isSelected
-                ? 'bg-indigo-50 font-medium text-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200'
-                : 'text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/60'
+                ? 'border-white/15 bg-white/[0.08] font-medium text-white'
+                : 'border-transparent text-neutral-300 hover:bg-white/[0.04]'
             }`}
           >
             {member.avatar_url ? (
               <img
                 src={member.avatar_url}
                 alt={displayName}
-                className="h-6 w-6 rounded-full object-cover"
+                className="size-6 rounded-full border border-white/10 object-cover"
               />
             ) : (
-              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-indigo-500 to-purple-500 text-[10px] font-bold text-white shadow-xs">
+              <div className="flex size-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#15151b] text-[10px] font-semibold text-white">
                 {initial}
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <p className="truncate font-semibold">{displayName}</p>
+              <p className="truncate font-medium text-white">{displayName}</p>
               {member.email && (
-                <p className="truncate text-[10px] text-slate-400">{member.email}</p>
+                <p className="truncate text-[10px] text-neutral-500">{member.email}</p>
               )}
             </div>
           </button>
@@ -114,4 +110,3 @@ export default function MentionPicker({
     </div>
   );
 }
-

@@ -86,17 +86,26 @@ export default function BrowseChannelsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="flex h-[85vh] max-h-[640px] w-full max-w-2xl flex-col rounded-2xl bg-white shadow-2xl overflow-hidden">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Browse channels"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex h-[85vh] max-h-[640px] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/12 bg-[#0b0b0e] text-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-              <Compass className="h-5 w-5" />
+            <div className="flex size-9 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-neutral-300">
+              <Compass className="size-4" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900">Browse Channels</h2>
-              <p className="text-xs text-slate-500">
+              <h2 className="text-sm font-semibold text-white">Browse Channels</h2>
+              <p className="text-xs text-neutral-400">
                 Discover and join public channels in this workspace
               </p>
             </div>
@@ -104,28 +113,29 @@ export default function BrowseChannelsModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="rounded-md p-1.5 text-neutral-400 transition-colors hover:bg-white/[0.07] hover:text-white"
+            aria-label="Close modal"
           >
-            <X className="h-5 w-5" />
+            <X className="size-4" />
           </button>
         </div>
 
         {/* Search & Actions Bar */}
-        <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-6 py-3">
-          <div className="flex flex-1 items-center rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-xs focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-100">
-            <Search className="h-4 w-4 text-slate-400 shrink-0" />
+        <div className="flex flex-col gap-2.5 border-b border-white/[0.06] bg-[#08080a] px-6 py-3 sm:flex-row sm:items-center">
+          <div className="flex flex-1 items-center rounded-md border border-white/10 bg-[#060608] px-3 py-2 transition-colors focus-within:border-white/30 focus-within:ring-1 focus-within:ring-white/15">
+            <Search className="size-4 shrink-0 text-neutral-500" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search by channel name or description..."
-              className="ml-2 w-full text-xs text-slate-800 placeholder-slate-400 outline-none"
+              className="ml-2 w-full bg-transparent text-xs text-white placeholder-neutral-500 outline-none"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                className="text-slate-400 hover:text-slate-600 text-xs"
+                className="text-xs text-neutral-400 hover:text-white"
               >
                 Clear
               </button>
@@ -139,9 +149,9 @@ export default function BrowseChannelsModal({
                 onClose();
                 onCreateChannel();
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition"
+              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-white px-3.5 py-2 text-xs font-semibold text-black transition-colors hover:bg-neutral-200"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="size-3.5" />
               <span>Create Channel</span>
             </button>
           )}
@@ -149,28 +159,30 @@ export default function BrowseChannelsModal({
 
         {/* Error banner */}
         {error && (
-          <div className="mx-6 mt-3 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
-            <AlertCircle className="h-4 w-4 shrink-0" />
+          <div className="mx-6 mt-3 flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+            <AlertCircle className="size-4 shrink-0 text-red-400" />
             <span className="flex-1">{error}</span>
           </div>
         )}
 
         {/* Channel List */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-2">
+        <div className="flex-1 space-y-2 overflow-y-auto p-6">
           {loading && channels.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-slate-400">
-              <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
-              <p className="mt-2 text-xs">Finding public channels...</p>
+            <div className="flex flex-col items-center justify-center py-16 text-neutral-400">
+              <Loader2 className="size-6 animate-spin text-neutral-300" />
+              <p className="mt-2 font-mono text-[11px] uppercase tracking-wider text-neutral-500">
+                Finding public channels
+              </p>
             </div>
           ) : channels.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-center text-slate-400">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400 mb-3">
-                <Hash className="h-6 w-6" />
+            <div className="flex flex-col items-center justify-center py-16 text-center">
+              <div className="mb-3 flex size-11 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-neutral-500">
+                <Hash className="size-5" />
               </div>
-              <p className="text-sm font-semibold text-slate-700">No public channels found</p>
-              <p className="mt-1 text-xs text-slate-400 max-w-sm">
+              <p className="text-sm font-semibold text-white">No public channels found</p>
+              <p className="mt-1 max-w-sm text-xs text-neutral-400">
                 {query
-                  ? `No public channels matched "${query}". Try searching for something else or create a new channel.`
+                  ? `No public channels matched "${query}". Try another query or create a new channel.`
                   : 'There are no public channels in this workspace yet.'}
               </p>
             </div>
@@ -180,24 +192,24 @@ export default function BrowseChannelsModal({
               return (
                 <div
                   key={chan.id}
-                  className="flex items-center justify-between gap-4 rounded-xl border border-slate-200/80 p-3.5 transition hover:border-slate-300 hover:bg-slate-50/50"
+                  className="flex items-center justify-between gap-4 rounded-lg border border-white/[0.08] bg-[#08080a] p-3.5 transition-colors hover:border-white/20 hover:bg-[#101015]"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
-                        <Hash className="h-4 w-4" />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex size-7 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-neutral-300">
+                        <Hash className="size-3.5" />
                       </div>
-                      <span className="truncate text-sm font-bold text-slate-900">
+                      <span className="truncate text-sm font-semibold text-white">
                         {chan.name}
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                        <Users className="h-3 w-3 text-slate-400" />
+                      <span className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-neutral-400">
+                        <Users className="size-3 text-neutral-500" />
                         {chan.member_count} {chan.member_count === 1 ? 'member' : 'members'}
                       </span>
                     </div>
 
                     {(chan.topic || chan.description) && (
-                      <p className="mt-1.5 line-clamp-2 text-xs text-slate-600">
+                      <p className="mt-1.5 line-clamp-2 text-xs text-neutral-400">
                         {chan.topic || chan.description}
                       </p>
                     )}
@@ -208,9 +220,9 @@ export default function BrowseChannelsModal({
                       <button
                         type="button"
                         onClick={() => handleJoin(chan)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50"
+                        className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-neutral-200 transition-colors hover:border-white/30 hover:bg-white/[0.08]"
                       >
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        <Check className="size-3.5 text-emerald-400" />
                         <span>Joined</span>
                       </button>
                     ) : (
@@ -218,11 +230,11 @@ export default function BrowseChannelsModal({
                         type="button"
                         disabled={isJoining}
                         onClick={() => void handleJoin(chan)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50 transition"
+                        className="inline-flex items-center gap-1.5 rounded-md bg-white px-3.5 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-neutral-200 disabled:opacity-50"
                       >
                         {isJoining ? (
                           <>
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <Loader2 className="size-3.5 animate-spin" />
                             <span>Joining...</span>
                           </>
                         ) : (
@@ -238,8 +250,8 @@ export default function BrowseChannelsModal({
         </div>
 
         {/* Footer */}
-        <div className="border-t border-slate-100 bg-slate-50/50 px-6 py-3 text-right">
-          <span className="text-xs text-slate-400">
+        <div className="border-t border-white/[0.06] bg-[#08080a] px-6 py-3 text-right">
+          <span className="font-mono text-[11px] text-neutral-500">
             {channels.length} {channels.length === 1 ? 'channel' : 'channels'} available
           </span>
         </div>
@@ -247,4 +259,3 @@ export default function BrowseChannelsModal({
     </div>
   );
 }
-

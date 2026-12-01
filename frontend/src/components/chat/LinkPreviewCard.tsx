@@ -36,30 +36,30 @@ export default function LinkPreviewCard({ url }: LinkPreviewCardProps) {
       href={safeHref}
       target="_blank"
       rel="noopener noreferrer"
-      className="mt-2 flex max-w-md overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 transition hover:border-indigo-300 hover:bg-indigo-50/40"
+      className="mt-2 flex max-w-md overflow-hidden rounded-lg border border-white/10 bg-[#0b0b0e] transition-colors hover:border-white/25 hover:bg-[#111116]"
     >
       <div className="min-w-0 flex-1 p-3">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
-          <Globe className="h-3 w-3 shrink-0 text-indigo-500" />
+        <div className="flex items-center gap-1.5 font-mono text-[10px] text-neutral-400">
+          <Globe className="size-3 shrink-0 text-neutral-400" />
           <span className="truncate">{preview.site_name || extractSafeHostname(safeHref)}</span>
-          <ExternalLink className="h-3 w-3 shrink-0 opacity-70" />
+          <ExternalLink className="size-3 shrink-0 opacity-60" />
         </div>
 
         {preview.title && (
-          <p className="mt-1 line-clamp-1 text-xs font-semibold text-slate-900">
+          <p className="mt-1 line-clamp-1 text-xs font-semibold text-white">
             {preview.title}
           </p>
         )}
 
         {preview.description && (
-          <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-slate-600">
+          <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-neutral-400">
             {preview.description}
           </p>
         )}
       </div>
 
       {safeImage && (
-        <div className="w-24 shrink-0 border-l border-slate-200 bg-slate-100">
+        <div className="w-24 shrink-0 border-l border-white/10 bg-[#070709]">
           <img
             src={safeImage}
             alt={preview.title || 'Link preview'}
@@ -71,4 +71,3 @@ export default function LinkPreviewCard({ url }: LinkPreviewCardProps) {
     </a>
   );
 }
-
