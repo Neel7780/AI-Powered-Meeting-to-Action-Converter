@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import {
   TrendingUp,
   RefreshCw,
@@ -43,8 +43,17 @@ export default function SprintVelocityPage() {
   const [data, setData] = useState<SprintVelocityData>(EMPTY_VELOCITY_DATA);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [selectedBaseId, setSelectedBaseId] = useState<string | undefined>();
-  const [selectedCurrentId, setSelectedCurrentId] = useState<string | undefined>();
+  const [error, setError] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{
+    workspaceId?: string;
+    baseId?: string;
+    currentId?: string;
+  }>({});
+
+  const selectedBaseId = selection.workspaceId === workspaceId ? selection.baseId : undefined;
+  const selectedCurrentId = selection.workspaceId === workspaceId ? selection.currentId : undefined;
+
+  const requestSeqRef = useRef(0);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useLocation();
@@ -52,24 +61,42 @@ export default function SprintVelocityPage() {
   const tab = tabs.some(([id]) => id === desiredTab) ? desiredTab : 'overview';
   const setTab = (next: Tab) => setSearchParams({ tab: next }, { state });
 
+  // Clear previous results, error state, and invalidate in-flight requests on workspace change
+  useEffect(() => {
+    requestSeqRef.current += 1;
+    setData(workspaceId ? { ...EMPTY_VELOCITY_DATA, workspace_id: workspaceId } : EMPTY_VELOCITY_DATA);
+    setError(null);
+    setRefreshing(false);
+    setLoading(Boolean(workspaceId));
+  }, [workspaceId]);
+
   const loadData = useCallback(
     async (isManual = false) => {
-      if (!workspaceId) {
+      const targetWorkspaceId = workspaceId;
+      if (!targetWorkspaceId) {
         setLoading(false);
         return;
       }
+
+      const requestId = ++requestSeqRef.current;
       if (isManual) setRefreshing(true);
       else setLoading(true);
+      setError(null);
 
       try {
-        const resp = await fetchSprintVelocity(workspaceId, selectedBaseId, selectedCurrentId);
+        const resp = await fetchSprintVelocity(targetWorkspaceId, selectedBaseId, selectedCurrentId);
+        if (requestId !== requestSeqRef.current) return;
         setData(resp);
       } catch (err) {
-        console.error('Error in SprintVelocityPage:', err);
-        setData({ ...EMPTY_VELOCITY_DATA, workspace_id: workspaceId });
+        if (requestId !== requestSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : 'Failed to load sprint velocity metrics.';
+        setError(msg);
+        setData({ ...EMPTY_VELOCITY_DATA, workspace_id: targetWorkspaceId });
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (requestId === requestSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [workspaceId, selectedBaseId, selectedCurrentId]
@@ -77,7 +104,7 @@ export default function SprintVelocityPage() {
 
   useEffect(() => {
     if (workspaceId) {
-      loadData();
+      void loadData();
     } else if (!workspaceLoading) {
       setLoading(false);
     }
@@ -91,12 +118,12 @@ export default function SprintVelocityPage() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'meetings', filter: `workspace_id=eq.${workspaceId}` },
-        () => loadData(true)
+        () => void loadData(true)
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'tasks', filter: `workspace_id=eq.${workspaceId}` },
-        () => loadData(true)
+        () => void loadData(true)
       )
       .subscribe();
 
@@ -106,8 +133,7 @@ export default function SprintVelocityPage() {
   }, [workspaceId, loadData]);
 
   const handleSelectMeetings = (baseId: string, currentId: string) => {
-    setSelectedBaseId(baseId);
-    setSelectedCurrentId(currentId);
+    setSelection({ workspaceId, baseId, currentId });
   };
 
   const totalDiffTasks = data.selected_diff
@@ -171,7 +197,7 @@ export default function SprintVelocityPage() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => loadData(true)}
+              onClick={() => void loadData(true)}
               disabled={refreshing || !workspaceId}
               className="h-8 border border-white/10 bg-white/[0.02] hover:bg-white/[0.06] text-neutral-300 text-xs px-2.5"
             >
@@ -216,8 +242,34 @@ export default function SprintVelocityPage() {
         </div>
       )}
 
+      {/* Retryable Error State */}
+      {!loading && !workspaceLoading && error && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-red-500/25 bg-red-500/5 p-8 text-center max-w-xl mx-auto space-y-4 my-8"
+        >
+          <div className="size-12 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center mx-auto">
+            <AlertTriangle className="size-6" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-lg font-semibold text-white">Could not load sprint velocity</h2>
+            <p className="text-xs text-red-200/80 leading-relaxed">{error}</p>
+          </div>
+          <div className="pt-1 flex justify-center">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void loadData()}
+              className="border-red-500/30 text-red-200 hover:bg-red-500/10"
+            >
+              <RefreshCw className="size-3.5 mr-1.5" /> Retry
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Empty State: No Workspace Selected */}
-      {!workspaceLoading && !workspaceId && (
+      {!workspaceLoading && !workspaceId && !error && (
         <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-12 text-center max-w-xl mx-auto space-y-4 my-8">
           <div className="size-12 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center mx-auto">
             <TrendingUp className="size-6" />
@@ -232,7 +284,7 @@ export default function SprintVelocityPage() {
       )}
 
       {/* Empty State: No Meetings in Current Workspace */}
-      {!loading && !workspaceLoading && workspaceId && data.available_meetings.length === 0 && (
+      {!loading && !workspaceLoading && !error && workspaceId && data.available_meetings.length === 0 && (
         <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-12 text-center max-w-xl mx-auto space-y-4 my-8">
           <div className="size-12 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center mx-auto">
             <Video className="size-6" />
@@ -247,7 +299,7 @@ export default function SprintVelocityPage() {
             <Button onClick={() => navigate('/meetings')} size="sm" className="bg-indigo-600 hover:bg-indigo-500 text-white">
               Go to Meetings
             </Button>
-            <Button variant="outline" size="sm" onClick={() => loadData(true)}>
+            <Button variant="outline" size="sm" onClick={() => void loadData(true)}>
               <RefreshCw className="size-3.5 mr-1.5" /> Refresh
             </Button>
           </div>
@@ -255,7 +307,7 @@ export default function SprintVelocityPage() {
       )}
 
       {/* 3. Tab Contents with Live Data */}
-      {data.available_meetings.length > 0 && (
+      {!error && data.available_meetings.length > 0 && (
         <>
           {/* TAB 1: OVERVIEW */}
           {tab === 'overview' && (
@@ -401,6 +453,16 @@ export default function SprintVelocityPage() {
 
                     <div className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-white/[0.02] border border-white/5">
                       <div className="flex items-center gap-2">
+                        <Calendar className="size-3.5 text-neutral-400" />
+                        <span className="text-neutral-300 font-medium">Avg Turnaround:</span>
+                      </div>
+                      <span className="text-blue-400 font-bold font-mono">
+                        {data.kpis.avg_turnaround_days !== null ? `${data.kpis.avg_turnaround_days} days` : 'Unavailable'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-white/[0.02] border border-white/5">
+                      <div className="flex items-center gap-2">
                         <span className="size-2 rounded-full bg-amber-400" />
                         <span className="text-neutral-300 font-medium">Overall Spillover Rate:</span>
                       </div>
@@ -420,7 +482,7 @@ export default function SprintVelocityPage() {
                 selectedDiff={data.selected_diff}
                 onSelectMeetings={handleSelectMeetings}
               />
-              <MeetingProgressDiffView diff={data.selected_diff} onRefresh={() => loadData(true)} />
+              <MeetingProgressDiffView diff={data.selected_diff} onRefresh={() => void loadData(true)} />
             </div>
           )}
 

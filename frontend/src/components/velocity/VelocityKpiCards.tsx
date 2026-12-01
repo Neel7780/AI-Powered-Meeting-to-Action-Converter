@@ -13,7 +13,7 @@ export const VelocityKpiCards: React.FC<VelocityKpiCardsProps> = ({ diff, overal
   const completedCount = diff ? diff.completed_tasks.length : overallKpis.total_completed_tasks;
   const spilloverCount = diff ? diff.carried_over_tasks.length : 0;
   const newTasksCount = diff ? diff.new_action_items.length : 0;
-  const days = diff ? diff.days_between_meetings : overallKpis.avg_turnaround_days;
+  const avgTurnaround = overallKpis.avg_turnaround_days;
 
   const isHealthyVelocity = velocityScore >= 70;
 
@@ -71,19 +71,32 @@ export const VelocityKpiCards: React.FC<VelocityKpiCardsProps> = ({ diff, overal
           <p className="mt-0.5 text-[11px] text-neutral-400">Net items completed vs added</p>
         </div>
 
-        {/* Metric 4: Cadence Interval */}
+        {/* Metric 4: Cadence Interval / Avg Turnaround */}
         <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 transition-colors hover:border-white/15">
           <div className="flex items-center justify-between text-neutral-400">
-            <span className="text-xs font-medium">Sprint Interval</span>
+            <span className="text-xs font-medium">{diff ? 'Sprint Interval' : 'Avg Turnaround'}</span>
             <div className="flex size-6 items-center justify-center rounded-md bg-blue-500/10 text-blue-400">
               <CalendarDays className="size-3.5" />
             </div>
           </div>
           <div className="mt-2.5 flex items-baseline gap-2">
-            <span className="text-2xl font-bold tracking-tight text-white">{days}</span>
-            <span className="text-xs font-mono text-neutral-400">Days</span>
+            {diff ? (
+              <>
+                <span className="text-2xl font-bold tracking-tight text-white">{diff.days_between_meetings}</span>
+                <span className="text-xs font-mono text-neutral-400">Days</span>
+              </>
+            ) : avgTurnaround !== null ? (
+              <>
+                <span className="text-2xl font-bold tracking-tight text-white">{avgTurnaround}</span>
+                <span className="text-xs font-mono text-neutral-400">Days</span>
+              </>
+            ) : (
+              <span className="text-lg font-semibold tracking-tight text-neutral-400">Unavailable</span>
+            )}
           </div>
-          <p className="mt-0.5 text-[11px] text-neutral-400">Between selected meetings</p>
+          <p className="mt-0.5 text-[11px] text-neutral-400">
+            {diff ? 'Between selected meetings' : avgTurnaround !== null ? 'Average task completion time' : 'No completed tasks yet'}
+          </p>
         </div>
       </div>
 

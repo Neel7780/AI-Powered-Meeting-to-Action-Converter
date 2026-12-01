@@ -66,7 +66,7 @@ class VelocityKpiSummary(BaseModel):
     overall_spillover_rate: float = 0.0
     total_meetings_analyzed: int = 0
     total_completed_tasks: int = 0
-    avg_turnaround_days: float = 2.8
+    avg_turnaround_days: float | None = None
 
 
 class RolloverTaskRequest(BaseModel):

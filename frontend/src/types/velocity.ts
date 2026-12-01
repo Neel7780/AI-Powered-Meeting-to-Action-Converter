@@ -72,7 +72,7 @@ export interface SprintVelocityData {
     overall_spillover_rate: number;
     total_meetings_analyzed: number;
     total_completed_tasks: number;
-    avg_turnaround_days: number;
+    avg_turnaround_days: number | null;
   };
 }
 

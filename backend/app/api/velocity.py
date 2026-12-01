@@ -41,6 +41,76 @@ def _parse_iso(val: str | None) -> datetime | None:
         return None
 
 
+def _filter_visible_meetings(
+    client,
+    meetings_data: list[dict],
+    tasks_data: list[dict],
+    user: CurrentUser,
+) -> list[dict]:
+    """Scope meetings to those visible to the caller (public or private with access)."""
+    uid = str(user.id)
+    private_non_organiser_ids = [
+        str(m["id"])
+        for m in meetings_data
+        if m.get("visibility") == "private" and str(m.get("organiser_id") or "") != uid
+    ]
+    if not private_non_organiser_ids:
+        return meetings_data
+
+    part_resp = (
+        client.table("meeting_participants")
+        .select("meeting_id")
+        .eq("user_id", uid)
+        .in_("meeting_id", private_non_organiser_ids)
+        .execute()
+    )
+    allowed_private_ids = {
+        str(r["meeting_id"]) for r in (part_resp.data or []) if r.get("meeting_id")
+    }
+
+    private_task_to_meeting = {
+        str(t["id"]): str(t["meeting_id"])
+        for t in tasks_data
+        if t.get("meeting_id") and str(t["meeting_id"]) in private_non_organiser_ids
+    }
+    if private_task_to_meeting:
+        assign_resp = (
+            client.table("task_assignees")
+            .select("task_id")
+            .eq("user_id", uid)
+            .in_("task_id", list(private_task_to_meeting.keys()))
+            .execute()
+        )
+        for r in (assign_resp.data or []):
+            tid = str(r.get("task_id") or "")
+            if tid in private_task_to_meeting:
+                allowed_private_ids.add(private_task_to_meeting[tid])
+
+    return [
+        m
+        for m in meetings_data
+        if m.get("visibility") != "private"
+        or str(m.get("organiser_id") or "") == uid
+        or str(m["id"]) in allowed_private_ids
+    ]
+
+
+def _compute_avg_turnaround_days(tasks_data: list[dict]) -> float | None:
+    """Calculate actual average turnaround in days for completed tasks, or None if unavailable."""
+    durations: list[float] = []
+    for t in tasks_data:
+        if t.get("status") != "done":
+            continue
+        completed_dt = _parse_iso(t.get("completed_at"))
+        created_dt = _parse_iso(t.get("created_at"))
+        if completed_dt and created_dt:
+            days = max(0.0, (completed_dt - created_dt).total_seconds() / 86400.0)
+            durations.append(days)
+    if not durations:
+        return None
+    return round(sum(durations) / len(durations), 1)
+
+
 @router.get(
     "/{workspace_id}/velocity",
     response_model=SprintVelocityResponse,
@@ -60,7 +130,7 @@ def get_sprint_velocity(
     # 1. Fetch meetings in workspace chronologically
     meetings_resp = (
         client.table("meetings")
-        .select("id, title, starts_at, created_at")
+        .select("id, title, starts_at, created_at, visibility, organiser_id")
         .eq("workspace_id", str(workspace_id))
         .order("starts_at", desc=False)
         .execute()
@@ -78,7 +148,16 @@ def get_sprint_velocity(
         .eq("workspace_id", str(workspace_id))
         .execute()
     )
-    tasks_data = tasks_resp.data or []
+    raw_tasks_data = tasks_resp.data or []
+
+    # Enforce private-meeting visibility before any KPI, trend, excerpt, or dependency computation
+    meetings_data = _filter_visible_meetings(client, meetings_data, raw_tasks_data, user)
+    visible_meeting_ids = {str(m["id"]) for m in meetings_data}
+    tasks_data = [
+        t
+        for t in raw_tasks_data
+        if t.get("meeting_id") is None or str(t.get("meeting_id")) in visible_meeting_ids
+    ]
     task_map = {t["id"]: t for t in tasks_data}
 
     # Helper mapper
@@ -216,7 +295,7 @@ def get_sprint_velocity(
         overall_spillover_rate=round(100.0 - avg_v, 1),
         total_meetings_analyzed=len(meetings_data),
         total_completed_tasks=total_done,
-        avg_turnaround_days=2.8,
+        avg_turnaround_days=_compute_avg_turnaround_days(tasks_data),
     )
 
     return SprintVelocityResponse(
@@ -245,12 +324,12 @@ def rollover_task(
     client = get_supabase_client()
     target = (
         client.table("meetings")
-        .select("id")
+        .select("id, visibility, organiser_id")
         .eq("id", str(payload.target_meeting_id))
         .eq("workspace_id", str(workspace_id))
         .execute()
     )
-    if not target.data:
+    if not target.data or not _filter_visible_meetings(client, target.data, [], user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Target meeting not found in this workspace")
 
     resp = (

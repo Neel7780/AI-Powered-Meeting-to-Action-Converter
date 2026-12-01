@@ -19,266 +19,7 @@ export const EMPTY_VELOCITY_DATA: SprintVelocityData = {
     overall_spillover_rate: 0,
     total_meetings_analyzed: 0,
     total_completed_tasks: 0,
-    avg_turnaround_days: 0,
-  },
-};
-
-// Sample demonstration dataset for zero-configuration presentation & empty workspace testing
-export const DEMO_VELOCITY_DATA: SprintVelocityData = {
-  workspace_id: 'demo-workspace',
-  available_meetings: [
-    {
-      id: 'demo-mtg-1',
-      title: 'Sprint 24 Planning & Architecture Kickoff',
-      starts_at: new Date(Date.now() - 86400000 * 21).toISOString(),
-      total_tasks: 8,
-      completed_tasks: 7,
-      spillover_tasks: 1,
-      velocity_rate: 87.5,
-    },
-    {
-      id: 'demo-mtg-2',
-      title: 'Sprint 24 Mid-Cycle Review & Blocker Sync',
-      starts_at: new Date(Date.now() - 86400000 * 14).toISOString(),
-      total_tasks: 6,
-      completed_tasks: 5,
-      spillover_tasks: 1,
-      velocity_rate: 83.3,
-    },
-    {
-      id: 'demo-mtg-3',
-      title: 'Sprint 25 Planning & AI Extraction Sync',
-      starts_at: new Date(Date.now() - 86400000 * 7).toISOString(),
-      total_tasks: 7,
-      completed_tasks: 5,
-      spillover_tasks: 2,
-      velocity_rate: 71.4,
-    },
-    {
-      id: 'demo-mtg-4',
-      title: 'Sprint 25 Demo & Retrospective Sync',
-      starts_at: new Date(Date.now() - 86400000 * 1).toISOString(),
-      total_tasks: 9,
-      completed_tasks: 7,
-      spillover_tasks: 2,
-      velocity_rate: 77.8,
-    },
-  ],
-  selected_diff: {
-    base_meeting: {
-      id: 'demo-mtg-3',
-      title: 'Sprint 25 Planning & AI Extraction Sync',
-      starts_at: new Date(Date.now() - 86400000 * 7).toISOString(),
-    },
-    current_meeting: {
-      id: 'demo-mtg-4',
-      title: 'Sprint 25 Demo & Retrospective Sync',
-      starts_at: new Date(Date.now() - 86400000 * 1).toISOString(),
-    },
-    completed_tasks: [
-      {
-        id: 'task-c-1',
-        title: 'Migrate PostgreSQL connection pooler to Supabase port 6543',
-        description: 'Updated DATABASE_URL to avoid connection exhaustion in peak hours.',
-        status: 'done',
-        priority: 'urgent',
-        completed_at: new Date(Date.now() - 86400000 * 3).toISOString(),
-        created_at: new Date(Date.now() - 86400000 * 7).toISOString(),
-        assignee_name: 'Bharat Odedara',
-        execution_type: 'human',
-        meeting_id: 'demo-mtg-3',
-        source_excerpt: 'We need to migrate our database pooler before next Friday.',
-      },
-      {
-        id: 'task-c-2',
-        title: 'Implement 1-Tap WhatsApp share URL generator for task reminders',
-        description: 'Ensured wa.me prefilled parameters operate strictly on free tier.',
-        status: 'done',
-        priority: 'high',
-        completed_at: new Date(Date.now() - 86400000 * 2).toISOString(),
-        created_at: new Date(Date.now() - 86400000 * 7).toISOString(),
-        assignee_name: 'Bharat Odedara',
-        execution_type: 'human',
-        meeting_id: 'demo-mtg-3',
-        source_excerpt: 'WhatsApp sharing links must be zero-cost using wa.me.',
-      },
-      {
-        id: 'task-c-3',
-        title: 'AI Agent: Research competitor schemas and draft benchmark report',
-        description: 'Automated crawler analyzed 5 competitor meeting extraction pipelines.',
-        status: 'done',
-        priority: 'normal',
-        completed_at: new Date(Date.now() - 86400000 * 4).toISOString(),
-        created_at: new Date(Date.now() - 86400000 * 7).toISOString(),
-        assignee_name: 'ActionPulse AI Agent',
-        execution_type: 'agent',
-        meeting_id: 'demo-mtg-3',
-        source_excerpt: 'Let an AI agent research competitor tools and summarize.',
-      },
-      {
-        id: 'task-c-4',
-        title: 'Configure ground-truth LLM prompt defense delimiters for Gemini',
-        description: 'Wrapped transcript payloads inside XML defense boundaries.',
-        status: 'done',
-        priority: 'high',
-        completed_at: new Date(Date.now() - 86400000 * 5).toISOString(),
-        created_at: new Date(Date.now() - 86400000 * 7).toISOString(),
-        assignee_name: 'Neel Khatri',
-        execution_type: 'human',
-        meeting_id: 'demo-mtg-3',
-        source_excerpt: 'Action items extracted by Gemini must be grounded with a source quote.',
-      },
-      {
-        id: 'task-c-5',
-        title: 'Draft DPDP and GDPR compliance retention policy document',
-        description: 'Documented 30/90/180-day automated transcript lifecycle.',
-        status: 'done',
-        priority: 'normal',
-        completed_at: new Date(Date.now() - 86400000 * 2).toISOString(),
-        created_at: new Date(Date.now() - 86400000 * 7).toISOString(),
-        assignee_name: 'Krishna Parmar',
-        execution_type: 'human',
-        meeting_id: 'demo-mtg-3',
-        source_excerpt: 'Personal data should not be retained indefinitely.',
-      },
-    ],
-    carried_over_tasks: [
-      {
-        id: 'task-so-1',
-        title: 'Verify Brevo SMTP rate limit before staging daily digest scheduler',
-        description: 'Check free tier 300 emails/day cap to ensure daily digest cron job does not bounce.',
-        status: 'blocked',
-        priority: 'high',
-        created_at: new Date(Date.now() - 86400000 * 7).toISOString(),
-        blocked_by: 'task-c-1',
-        blocked_by_title: 'Migrate PostgreSQL connection pooler',
-        assignee_name: 'Automated SMTP Checker',
-        execution_type: 'agent',
-        meeting_id: 'demo-mtg-3',
-        spillover_count: 2,
-        source_excerpt: 'Email notification service needs to stay well within Brevo limits.',
-      },
-      {
-        id: 'task-so-2',
-        title: 'Complete Google Calendar OAuth token refresh background cron',
-        description: 'Handle offline access refresh token lifecycle when sessions expire.',
-        status: 'in_progress',
-        priority: 'urgent',
-        created_at: new Date(Date.now() - 86400000 * 7).toISOString(),
-        assignee_name: 'Arnav Pandita',
-        execution_type: 'human',
-        meeting_id: 'demo-mtg-3',
-        spillover_count: 1,
-        source_excerpt: 'Investigate linking calendar events to meeting records.',
-      },
-    ],
-    new_action_items: [
-      {
-        id: 'task-new-1',
-        title: 'Design Sprint Velocity & Recurring Meeting Progress Tracker UI',
-        description: 'Provide meeting-to-meeting progress diffs, burnup trendlines, and carryover management.',
-        status: 'in_progress',
-        priority: 'urgent',
-        created_at: new Date(Date.now() - 86400000 * 1).toISOString(),
-        assignee_name: 'Bharat Odedara',
-        execution_type: 'human',
-        meeting_id: 'demo-mtg-4',
-        source_excerpt: 'Track velocity and carried-over tasks across consecutive sprint meetings.',
-      },
-      {
-        id: 'task-new-2',
-        title: 'Implement Zoom and Google Meet cloud webhook ingestion pipeline',
-        description: 'Listen to recording.completed webhooks and queue transcript extractions.',
-        status: 'todo',
-        priority: 'high',
-        created_at: new Date(Date.now() - 86400000 * 1).toISOString(),
-        assignee_name: 'Madhav Chauhan',
-        execution_type: 'human',
-        meeting_id: 'demo-mtg-4',
-        source_excerpt: 'Explore integration with Google Meet, Zoom, and Microsoft Teams.',
-      },
-      {
-        id: 'task-new-3',
-        title: 'Add visual Interactive Timeline & Critical Path Gantt View',
-        description: 'Allow multi-week timeline bar adjustments with dependency cascading.',
-        status: 'todo',
-        priority: 'normal',
-        created_at: new Date(Date.now() - 86400000 * 1).toISOString(),
-        assignee_name: 'Bharat Odedara',
-        execution_type: 'human',
-        meeting_id: 'demo-mtg-4',
-        source_excerpt: 'Timeline roadmap showing dependency chains across weeks.',
-      },
-    ],
-    velocity_score: 71.4,
-    spillover_rate: 28.6,
-    days_between_meetings: 6,
-  },
-  trend_history: [
-    {
-      meeting_id: 'demo-mtg-1',
-      meeting_title: 'Sprint 24 Planning',
-      date_label: 'Oct 19',
-      planned_tasks: 8,
-      completed_tasks: 7,
-      carried_over: 1,
-      velocity_percentage: 87.5,
-      avg_cycle_days: 2.4,
-    },
-    {
-      meeting_id: 'demo-mtg-2',
-      meeting_title: 'Sprint 24 Review',
-      date_label: 'Oct 26',
-      planned_tasks: 6,
-      completed_tasks: 5,
-      carried_over: 1,
-      velocity_percentage: 83.3,
-      avg_cycle_days: 2.8,
-    },
-    {
-      meeting_id: 'demo-mtg-3',
-      meeting_title: 'Sprint 25 Planning',
-      date_label: 'Nov 02',
-      planned_tasks: 7,
-      completed_tasks: 5,
-      carried_over: 2,
-      velocity_percentage: 71.4,
-      avg_cycle_days: 3.1,
-    },
-    {
-      meeting_id: 'demo-mtg-4',
-      meeting_title: 'Sprint 25 Demo',
-      date_label: 'Nov 08',
-      planned_tasks: 9,
-      completed_tasks: 7,
-      carried_over: 2,
-      velocity_percentage: 77.8,
-      avg_cycle_days: 2.2,
-    },
-  ],
-  chronic_spillovers: [
-    {
-      id: 'task-so-1',
-      title: 'Verify Brevo SMTP rate limit before staging daily digest scheduler',
-      description: 'Check free tier 300 emails/day cap to ensure daily digest cron job does not bounce.',
-      status: 'blocked',
-      priority: 'high',
-      created_at: new Date(Date.now() - 86400000 * 14).toISOString(),
-      blocked_by: 'task-c-1',
-      blocked_by_title: 'Migrate PostgreSQL connection pooler',
-      assignee_name: 'Automated SMTP Checker',
-      execution_type: 'agent',
-      meeting_id: 'demo-mtg-3',
-      spillover_count: 2,
-      source_excerpt: 'Email notification service needs to stay well within Brevo limits.',
-    },
-  ],
-  kpis: {
-    average_velocity: 80.0,
-    overall_spillover_rate: 20.0,
-    total_meetings_analyzed: 4,
-    total_completed_tasks: 24,
-    avg_turnaround_days: 2.6,
+    avg_turnaround_days: null,
   },
 };
 
@@ -318,7 +59,11 @@ export async function fetchSprintVelocity(
       .eq('workspace_id', workspaceId)
       .order('starts_at', { ascending: true });
 
-    if (meetingsError || !meetingsData || meetingsData.length === 0) {
+    if (meetingsError) {
+      throw new Error(meetingsError.message || 'Failed to load workspace meetings');
+    }
+
+    if (!meetingsData || meetingsData.length === 0) {
       return {
         ...EMPTY_VELOCITY_DATA,
         workspace_id: workspaceId,
@@ -354,8 +99,7 @@ export async function fetchSprintVelocity(
       .eq('workspace_id', workspaceId);
 
     if (tasksError || !tasksData) {
-      console.warn('Failed to load tasks for velocity calculation:', tasksError?.message);
-      return DEMO_VELOCITY_DATA;
+      throw new Error(tasksError?.message || 'Failed to load workspace tasks');
     }
 
     const taskMap = new Map<string, any>();
@@ -500,6 +244,21 @@ export async function fetchSprintVelocity(
     const totalTasks = tasksData.length || 1;
     const overallVelocity = Math.round((totalDone / totalTasks) * 1000) / 10;
 
+    const turnaroundDurations = tasksData
+      .filter((t) => t.status === 'done' && t.completed_at && t.created_at)
+      .map((t) => {
+        const completedMs = new Date(t.completed_at).getTime();
+        const createdMs = new Date(t.created_at).getTime();
+        if (Number.isNaN(completedMs) || Number.isNaN(createdMs)) return null;
+        return Math.max(0, (completedMs - createdMs) / 86400000);
+      })
+      .filter((d): d is number => d !== null);
+
+    const avgTurnaroundDays =
+      turnaroundDurations.length > 0
+        ? Math.round((turnaroundDurations.reduce((sum, d) => sum + d, 0) / turnaroundDurations.length) * 10) / 10
+        : null;
+
     return {
       workspace_id: workspaceId,
       available_meetings: meetingBriefs,
@@ -511,15 +270,12 @@ export async function fetchSprintVelocity(
         overall_spillover_rate: Math.round((100 - overallVelocity) * 10) / 10,
         total_meetings_analyzed: meetingsData.length,
         total_completed_tasks: totalDone,
-        avg_turnaround_days: 2.8,
+        avg_turnaround_days: avgTurnaroundDays,
       },
     };
   } catch (err) {
     console.error('Error fetching velocity data:', err);
-    return {
-      ...EMPTY_VELOCITY_DATA,
-      workspace_id: workspaceId,
-    };
+    throw err instanceof Error ? err : new Error('Failed to load sprint velocity metrics.');
   }
 }
 
