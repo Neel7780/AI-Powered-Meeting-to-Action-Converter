@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, CalendarPlus, Plus, Search } from 'lucide-react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { canOrganise } from '../lib/workspaceRoles';
+import { requestApi } from '../lib/api';
+import { canAdministerWorkspace, canOrganise } from '../lib/workspaceRoles';
 import { loadMeetingList, meetingSources, needsAttention, type MeetingListEntry } from '../services/meetingNavigation';
 import { supabase } from '../lib/supabase';
 import { CreateMeetingModal } from '../components/meetings/CreateMeetingModal';
@@ -34,9 +35,11 @@ export default function MeetingsPage() {
   const navigate = useNavigate();
   const workspaceId = currentWorkspace?.id;
   const canManage = canOrganise(currentRole);
+  const canDelete = canAdministerWorkspace(currentRole);
   const [meetings, setMeetings] = useState<MeetingListEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
   const view = params.get('view') || 'attention';
   const source = meetingSources.find((option) => option === params.get('source'));
@@ -48,6 +51,26 @@ export default function MeetingsPage() {
     else next.delete(key);
     return next;
   }, { replace: true });
+
+  const handleDeleteMeeting = useCallback(async (meeting: MeetingListEntry) => {
+    if (!workspaceId || !canDelete) return;
+    if (!window.confirm(`Delete "${meeting.title}"? This meeting will be removed from the workspace.`)) {
+      return;
+    }
+
+    setDeletingId(meeting.id);
+    setError('');
+    try {
+      await requestApi(`/api/workspaces/${workspaceId}/meetings/${meeting.id}`, {
+        method: 'DELETE',
+      });
+      setMeetings((prev) => prev.filter((item) => item.id !== meeting.id));
+    } catch (err) {
+      setError((err as Error).message || 'Could not delete meeting.');
+    } finally {
+      setDeletingId((current) => (current === meeting.id ? null : current));
+    }
+  }, [canDelete, workspaceId]);
 
   const reload = useCallback(async () => {
     if (!workspaceId) return;
@@ -169,7 +192,17 @@ export default function MeetingsPage() {
         : !workspaceId ? <p className="text-sm text-neutral-400">Select a workspace to see meetings.</p>
         : !error && (filtered.length ? (
           <ul className="divide-y divide-white/10 rounded-xl border border-white/10 bg-white/[0.02]">
-            {filtered.map((meeting) => <MeetingRow key={meeting.id} meeting={meeting} canManage={canManage} returnTo={returnTo} />)}
+            {filtered.map((meeting) => (
+              <MeetingRow
+                key={meeting.id}
+                meeting={meeting}
+                canManage={canManage}
+                canDelete={canDelete}
+                deleting={deletingId === meeting.id}
+                onDelete={handleDeleteMeeting}
+                returnTo={returnTo}
+              />
+            ))}
           </ul>
         ) : (
           <div className="rounded-xl border border-dashed border-white/15 p-10 text-center">

@@ -234,7 +234,7 @@ def get_workspace_analytics(
     # 5. Compute Meeting Yield
     meetings_resp = (
         client.table("meetings")
-        .select("id, title, starts_at")
+        .select("id, title, starts_at, lifecycle")
         .eq("workspace_id", str(workspace_id))
         .order("starts_at", desc=True)
         .limit(10)
@@ -242,6 +242,8 @@ def get_workspace_analytics(
     )
     meeting_yield: list[MeetingYieldItem] = []
     for m in (meetings_resp.data or []):
+        if m.get("lifecycle", "active") != "active":
+            continue
         mid = m["id"]
         m_tasks = [t for t in tasks_data if t.get("meeting_id") == mid]
         m_total = len(m_tasks)

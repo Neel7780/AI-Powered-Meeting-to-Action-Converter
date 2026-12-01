@@ -319,3 +319,80 @@ def test_full_flow_live_bedrock(world):
     print(f"--- approved {len(actions)} actions -> emails to: {world.emailed()}")
     assert {"aman@example.com", "rahul@example.com"} <= set(world.emailed())
     assert "priya@example.com" not in world.emailed()
+
+
+def test_soft_delete_meeting_lifecycle_and_visibility(world):
+    # Promote Priya to workspace owner, keep Aman as member, and add an organiser + another workspace admin
+    world.db.table("workspace_members").update({"role": "owner"}).eq(
+        "workspace_id", world.workspace
+    ).eq("user_id", world.priya).execute()
+
+    organiser_uid = str(uuid.uuid4())
+    admin_uid = str(uuid.uuid4())
+    other_ws = str(uuid.uuid4())
+    other_admin = str(uuid.uuid4())
+    for uid, name, email in [
+        (organiser_uid, "Riya", "riya@example.com"),
+        (admin_uid, "Kabir", "kabir@example.com"),
+        (other_admin, "Dev", "dev@example.com"),
+    ]:
+        world.db.table("profiles").insert({"id": uid, "display_name": name, "email": email}).execute()
+
+    world.db.table("workspace_members").insert([
+        {"workspace_id": world.workspace, "user_id": organiser_uid, "role": "organiser"},
+        {"workspace_id": world.workspace, "user_id": admin_uid, "role": "admin"},
+    ]).execute()
+    world.db.table("workspaces").insert({"id": other_ws, "name": "Other WS", "created_by": other_admin}).execute()
+    world.db.table("workspace_members").insert(
+        {"workspace_id": other_ws, "user_id": other_admin, "role": "admin"}
+    ).execute()
+
+    m1 = world.create_meeting()
+    world.paste(m1)
+
+    # Organiser, member, and other-workspace admin cannot delete
+    assert world.client.delete(
+        f"/api/workspaces/{world.workspace}/meetings/{m1}",
+        headers={"Authorization": f"Bearer {organiser_uid}"},
+    ).status_code == 403
+    assert world.client.delete(
+        f"/api/workspaces/{world.workspace}/meetings/{m1}",
+        headers={"Authorization": f"Bearer {world.aman}"},
+    ).status_code == 403
+    assert world.client.delete(
+        f"/api/workspaces/{world.workspace}/meetings/{m1}",
+        headers={"Authorization": f"Bearer {other_admin}"},
+    ).status_code == 404
+
+    # Admin can delete workspace meeting -> lifecycle becomes 'deleted'
+    del_resp = world.client.delete(
+        f"/api/workspaces/{world.workspace}/meetings/{m1}",
+        headers={"Authorization": f"Bearer {admin_uid}"},
+    )
+    assert del_resp.status_code == 204
+    assert world.db.rows("meetings", id=m1)[0]["lifecycle"] == "deleted"
+
+    # All read entry points agree the meeting is deleted
+    headers = {"Authorization": f"Bearer {world.priya}"}
+    assert world.client.get(f"/api/workspaces/{world.workspace}/meetings/{m1}", headers=headers).status_code == 404
+    assert world.client.get(f"/api/meetings/{m1}", headers=headers).status_code == 404
+    assert world.client.get(f"/api/meetings/{m1}/tasks", headers=headers).status_code == 404
+    assert world.client.get(f"/api/meetings/{m1}/summary", headers=headers).status_code == 404
+    assert world.client.get(f"/api/meetings/{m1}/chapters", headers=headers).status_code == 404
+    assert world.client.get(f"/api/workspaces/{world.workspace}/stats", headers=headers).json()["meeting_count"] == 0
+    assert world.client.get(f"/api/chat/workspaces/{world.workspace}/meetings", headers=headers).json() == []
+    assert world.client.post(
+        "/api/chat/message",
+        headers=headers,
+        json={"workspace_id": world.workspace, "meeting_id": m1, "query": "What happened?"},
+    ).status_code == 404
+
+    # Owner can delete another meeting too
+    m2 = world.create_meeting()
+    owner_del = world.client.delete(
+        f"/api/workspaces/{world.workspace}/meetings/{m2}",
+        headers={"Authorization": f"Bearer {world.priya}"},
+    )
+    assert owner_del.status_code == 204
+    assert world.db.rows("meetings", id=m2)[0]["lifecycle"] == "deleted"
+

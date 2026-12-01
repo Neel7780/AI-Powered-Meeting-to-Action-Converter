@@ -107,6 +107,7 @@ export default function Dashboard() {
       .from("meetings")
       .select("id, title")
       .eq("workspace_id", workspaceId)
+      .eq("lifecycle", "active")
       .order("starts_at", { ascending: false })
       .limit(1)
       .then(({ data }) => {

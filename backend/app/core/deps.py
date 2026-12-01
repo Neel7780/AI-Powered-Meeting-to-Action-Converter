@@ -140,7 +140,7 @@ def require_meeting_role(
         .execute()
     )
     meetings = resp.data or []
-    if not meetings:
+    if not meetings or meetings[0].get("lifecycle", "active") != "active":
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Meeting not found"

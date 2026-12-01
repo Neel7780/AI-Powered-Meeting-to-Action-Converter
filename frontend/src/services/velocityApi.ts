@@ -297,6 +297,7 @@ export async function fetchSprintVelocity(
       .from('meetings')
       .select('id, title, starts_at, created_at')
       .eq('workspace_id', workspaceId)
+      .eq('lifecycle', 'active')
       .order('starts_at', { ascending: true });
 
     if (meetingsError || !meetingsData || meetingsData.length === 0) {

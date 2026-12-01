@@ -285,6 +285,7 @@ export default function CalendarPage() {
           .from('meetings')
           .select('id, title, starts_at, timezone, organiser_id, conference_url, workspace_id, calendar_event_id, calendar_provider, created_at, duration_minutes, description')
           .in('workspace_id', workspaceIds)
+          .eq('lifecycle', 'active')
           .order('starts_at', { ascending: false });
 
         if (!mtgErr && dbMeetings) {

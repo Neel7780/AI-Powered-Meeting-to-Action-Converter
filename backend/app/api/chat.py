@@ -150,12 +150,16 @@ def chat_message(
             db = get_supabase_client()
             resp = (
                 db.table("meetings")
-                .select("id, workspace_id, visibility, organiser_id")
+                .select("id, workspace_id, visibility, organiser_id, lifecycle")
                 .eq("id", str(payload.meeting_id))
                 .execute()
             )
             data = resp.data or []
-            if not data or str(data[0]["workspace_id"]) != str(payload.workspace_id):
+            if (
+                not data
+                or str(data[0]["workspace_id"]) != str(payload.workspace_id)
+                or data[0].get("lifecycle", "active") != "active"
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Meeting not found or does not belong to specified workspace",
@@ -286,14 +290,14 @@ def list_chat_meetings(
         db = get_supabase_client()
         resp = (
             db.table("meetings")
-            .select("id, title, starts_at, status")
+            .select("id, title, starts_at, status, lifecycle")
             .eq("workspace_id", str(workspace_id))
             .neq("lifecycle", "deleted")
             .order("starts_at", desc=True)
             .limit(50)
             .execute()
         )
-        raw = resp.data or []
+        raw = [m for m in (resp.data or []) if m.get("lifecycle", "active") == "active"]
         return [
             MeetingSummaryItem(
                 id=UUID(m["id"]),

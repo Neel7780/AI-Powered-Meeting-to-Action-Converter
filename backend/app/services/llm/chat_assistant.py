@@ -254,6 +254,8 @@ def _load_workspace_meeting_data(
             participants_by_meeting = {}
 
         for m in raw_meetings:
+            if m.get("lifecycle", "active") != "active":
+                continue
             if m.get("visibility") == "private":
                 is_organiser = str(m.get("organiser_id")) == str_user_id
                 is_participant = any(
@@ -587,12 +589,16 @@ def answer_workspace_chat(
         try:
             m_chk = (
                 db.table("meetings")
-                .select("id, workspace_id, ai_processing, visibility, organiser_id")
+                .select("id, workspace_id, ai_processing, visibility, organiser_id, lifecycle")
                 .eq("id", str(meeting_id))
                 .execute()
             )
             m_data = m_chk.data or []
-            if not m_data or str(m_data[0].get("workspace_id")) != str(workspace_id):
+            if (
+                not m_data
+                or str(m_data[0].get("workspace_id")) != str(workspace_id)
+                or m_data[0].get("lifecycle", "active") != "active"
+            ):
                 return ChatResponse(
                     answer="No accessible meetings or transcripts found in this workspace.",
                     citations=[],

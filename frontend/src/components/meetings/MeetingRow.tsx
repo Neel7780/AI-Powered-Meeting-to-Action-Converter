@@ -1,4 +1,4 @@
-import { ArrowRight, Lock, LoaderCircle } from 'lucide-react';
+import { ArrowRight, Lock, LoaderCircle, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { meetingDate, type MeetingListEntry } from '../../services/meetingNavigation';
 import { Button } from '../ui/button';
@@ -19,7 +19,21 @@ function meetingAction(meeting: MeetingListEntry, canManage: boolean) {
   return { label: 'Open meeting', tab: 'overview' };
 }
 
-export function MeetingRow({ meeting, canManage, returnTo }: { meeting: MeetingListEntry; canManage: boolean; returnTo: string }) {
+export function MeetingRow({
+  meeting,
+  canManage,
+  canDelete = false,
+  deleting = false,
+  onDelete,
+  returnTo,
+}: {
+  meeting: MeetingListEntry;
+  canManage: boolean;
+  canDelete?: boolean;
+  deleting?: boolean;
+  onDelete?: (meeting: MeetingListEntry) => void;
+  returnTo: string;
+}) {
   const path = `/meetings/${meeting.id}`;
   const action = meetingAction(meeting, canManage);
   const state = { meetingsReturnTo: returnTo };
@@ -39,12 +53,26 @@ export function MeetingRow({ meeting, canManage, returnTo }: { meeting: MeetingL
         <span className={meeting.counts.overdue ? 'text-rose-300' : undefined}>{meeting.counts.overdue} overdue</span>
         <span className={meeting.counts.blocked ? 'text-amber-300' : undefined}>{meeting.counts.blocked} blocked</span>
       </div>
-      <div className="sm:w-36 sm:text-right">
+      <div className="flex items-center justify-end gap-2 sm:min-w-44">
         {action.tab ? (
           <Button asChild size="sm" variant={action.tab === 'overview' ? 'outline' : 'default'}>
             <Link to={`${path}?tab=${action.tab}`} state={state}>{action.label}<ArrowRight /></Link>
           </Button>
         ) : <span className="inline-flex items-center gap-2 text-xs text-neutral-400" role="status"><LoaderCircle className="size-3.5 animate-spin" />{action.label}</span>}
+        {canDelete && onDelete && (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            disabled={deleting}
+            onClick={() => onDelete(meeting)}
+            title="Delete meeting"
+            aria-label={`Delete ${meeting.title}`}
+            className="size-8 text-neutral-400 hover:bg-rose-500/10 hover:text-rose-400"
+          >
+            {deleting ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+          </Button>
+        )}
       </div>
     </li>
   );
