@@ -396,3 +396,143 @@ def test_pin_inaccessible_conversation_returns_404(test_env):
          patch("app.api.chat.get_supabase_client", return_value=test_env["db"]):
         resp = client.post(f"/api/chat/messages/{secret_msg['id']}/pin")
         assert resp.status_code == 404
+
+
+def test_unpin_inaccessible_conversation_returns_404(test_env):
+    """Unpinning a message in a secret channel caller is not a member of returns 404."""
+    app.dependency_overrides[get_current_user] = lambda: test_env["user"]
+    secret_msg = test_env["tables"]["messages"][2]
+
+    with patch("app.core.deps.get_supabase_client", return_value=test_env["db"]), \
+         patch("app.api.chat.get_supabase_client", return_value=test_env["db"]):
+        resp = client.delete(f"/api/chat/messages/{secret_msg['id']}/pin")
+        assert resp.status_code == 404
+
+
+def test_pin_listing_does_not_return_cross_conversation_content(test_env):
+    """Pin listing strictly scopes lookups to the authorized conversation and never leaks content from another."""
+    app.dependency_overrides[get_current_user] = lambda: test_env["user"]
+    pub_conv_id = test_env["pub_channel_id"]
+    secret_msg = test_env["tables"]["messages"][2]  # from secret_channel_id
+
+    # Simulate a forged/corrupted pin record referencing pub_conv_id with secret_msg id
+    test_env["tables"]["conversation_pins"].append({
+        "id": str(uuid4()),
+        "workspace_id": str(test_env["ws_id"]),
+        "conversation_id": str(pub_conv_id),
+        "message_id": secret_msg["id"],
+        "pinned_by": str(test_env["user"].id),
+        "created_at": "2026-11-22T00:00:00Z",
+    })
+
+    with patch("app.core.deps.get_supabase_client", return_value=test_env["db"]), \
+         patch("app.api.chat.get_supabase_client", return_value=test_env["db"]):
+        resp = client.get(f"/api/chat/conversations/{pub_conv_id}/pins")
+        assert resp.status_code == 200
+        items = resp.json()
+        # The secret message from another conversation MUST NOT be hydrated or returned!
+        assert len(items) == 0
+
+
+def test_non_member_cannot_list_pins_from_private_channel(test_env):
+    """Non-member cannot access or list pins in a private channel (returns 404 anti-enumeration)."""
+    app.dependency_overrides[get_current_user] = lambda: test_env["user"]
+    secret_conv_id = test_env["secret_channel_id"]
+    secret_msg = test_env["tables"]["messages"][2]
+
+    # Seed a pin directly in the secret channel
+    test_env["tables"]["conversation_pins"].append({
+        "id": str(uuid4()),
+        "workspace_id": str(test_env["ws_id"]),
+        "conversation_id": str(secret_conv_id),
+        "message_id": secret_msg["id"],
+        "pinned_by": str(test_env["other_user_1"]),
+        "created_at": "2026-11-22T00:00:00Z",
+    })
+
+    with patch("app.core.deps.get_supabase_client", return_value=test_env["db"]), \
+         patch("app.api.chat.get_supabase_client", return_value=test_env["db"]):
+        resp = client.get(f"/api/chat/conversations/{secret_conv_id}/pins")
+        assert resp.status_code == 404
+
+
+def test_cross_workspace_message_cannot_be_retrieved_via_pins(test_env):
+    """A message belonging to another workspace cannot be hydrated or retrieved via pins."""
+    app.dependency_overrides[get_current_user] = lambda: test_env["user"]
+    other_ws_id = uuid4()
+    other_ws_conv_id = uuid4()
+    other_ws_msg_id = uuid4()
+    pub_conv_id = test_env["pub_channel_id"]
+
+    test_env["tables"]["conversations"].append({
+        "id": str(other_ws_conv_id),
+        "workspace_id": str(other_ws_id),
+        "type": "channel",
+        "name": "foreign-general",
+        "is_private": False,
+        "created_by": str(test_env["non_member_user"]),
+        "created_at": "2026-11-20T00:00:00Z",
+    })
+    test_env["tables"]["messages"].append({
+        "id": str(other_ws_msg_id),
+        "conversation_id": str(pub_conv_id),  # Even if conversation_id collided/forged, workspace_id differs!
+        "workspace_id": str(other_ws_id),
+        "sender_id": str(test_env["other_user_1"]),
+        "content": "Cross-workspace confidential payload",
+        "is_sticker": False,
+        "deleted_at": None,
+        "created_at": "2026-11-21T13:00:00Z",
+    })
+    test_env["tables"]["conversation_pins"].append({
+        "id": str(uuid4()),
+        "workspace_id": str(test_env["ws_id"]),
+        "conversation_id": str(pub_conv_id),
+        "message_id": str(other_ws_msg_id),
+        "pinned_by": str(test_env["user"].id),
+        "created_at": "2026-11-22T00:00:00Z",
+    })
+
+    with patch("app.core.deps.get_supabase_client", return_value=test_env["db"]), \
+         patch("app.api.chat.get_supabase_client", return_value=test_env["db"]):
+        # 1. Forged pin referencing a cross-workspace message must return 0 items
+        resp = client.get(f"/api/chat/conversations/{pub_conv_id}/pins")
+        assert resp.status_code == 200
+        assert resp.json() == []
+
+        # 2. Direct pin listing on foreign workspace conversation returns 404
+        resp_foreign = client.get(f"/api/chat/conversations/{other_ws_conv_id}/pins")
+        assert resp_foreign.status_code == 404
+
+
+def test_migration_sql_helper_signature_and_grants():
+    """Verify Migration 20261122000000 helper signature, constraints, and revoked authenticated write privileges."""
+    from pathlib import Path
+    mig_path = Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "20261122000000_chat_advanced_features.sql"
+    assert mig_path.exists(), f"Migration file missing at {mig_path}"
+
+    sql = mig_path.read_text(encoding="utf-8")
+    sql_lower = sql.lower()
+
+    # 1. Helper signature: must use 1-argument helper: private.user_can_access_conversation(conversation_id)
+    assert "private.user_can_access_conversation(conversation_id)" in sql_lower
+    # Must NOT call 2-argument variant which causes SQLSTATE 42883
+    assert "private.user_can_access_conversation(conversation_id," not in sql_lower
+
+    # 2. Authenticated role write privileges must be revoked (behind authenticated FastAPI API)
+    assert "revoke all on table public.conversation_pins from public, anon, authenticated;" in sql_lower
+    assert "grant select on table public.conversation_pins to authenticated;" in sql_lower
+    assert "grant all on table public.conversation_pins to service_role;" in sql_lower
+    assert "create policy conversation_pins_insert" not in sql_lower
+    assert "create policy conversation_pins_delete" not in sql_lower
+
+    # 3. Composite foreign key constraints enforcing message, conversation, and workspace consistency
+    assert "foreign key (conversation_id, workspace_id)" in sql_lower
+    assert "references public.conversations(id, workspace_id)" in sql_lower
+    assert "foreign key (message_id, conversation_id, workspace_id)" in sql_lower
+    assert "references public.messages(id, conversation_id, workspace_id)" in sql_lower
+
+    # 4. Runner manages transaction: standalone begin/commit must not exist
+    assert "begin;" not in sql_lower and "commit;" not in sql_lower
+
+    # 5. Realtime publication
+    assert "alter publication supabase_realtime add table public.conversation_pins;" in sql_lower

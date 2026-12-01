@@ -42,20 +42,51 @@ def test_migration_versions_unique_and_no_collision():
     assert "20261121000000" in seen_versions, "20261121000000_slack_chat_system.sql must exist"
     assert seen_versions["20261121000000"] == "20261121000000_slack_chat_system.sql"
 
+    # Check advanced chat features migration specifically
+    assert "20261122000000" in seen_versions, "20261122000000_chat_advanced_features.sql must exist"
+    assert seen_versions["20261122000000"] == "20261122000000_chat_advanced_features.sql"
+
     # Verify 20261118000000 is uniquely assigned to meeting_speaker_mapping
     assert seen_versions["20261118000000"] == "20261118000000_meeting_speaker_mapping.sql"
 
 
 def test_chat_migration_runner_manages_transaction():
-    chat_mig = MIGRATIONS_DIR / "20261121000000_slack_chat_system.sql"
-    assert chat_mig.exists(), f"Chat migration missing at {chat_mig}"
+    for mig_filename in ("20261121000000_slack_chat_system.sql", "20261122000000_chat_advanced_features.sql"):
+        chat_mig = MIGRATIONS_DIR / mig_filename
+        assert chat_mig.exists(), f"Chat migration missing at {chat_mig}"
 
-    content = chat_mig.read_text(encoding="utf-8")
-    content_lower = content.lower()
+        content = chat_mig.read_text(encoding="utf-8")
+        content_lower = content.lower()
 
-    # The runner must manage the transaction; standalone begin/commit must NOT be in the script
-    assert "begin;" not in content_lower, "Explicit 'begin;' found. Runner must manage transaction."
-    assert "commit;" not in content_lower, "Explicit 'commit;' found. Runner must manage transaction."
+        # The runner must manage the transaction; standalone begin/commit must NOT be in the script
+        assert "begin;" not in content_lower, f"Explicit 'begin;' found in {mig_filename}. Runner must manage transaction."
+        assert "commit;" not in content_lower, f"Explicit 'commit;' found in {mig_filename}. Runner must manage transaction."
+
+
+def test_chat_advanced_features_migration_helper_signature_and_security():
+    """Verify 20261122000000_chat_advanced_features.sql uses the 1-argument helper and enforces constraints."""
+    mig = MIGRATIONS_DIR / "20261122000000_chat_advanced_features.sql"
+    assert mig.exists(), f"Missing {mig}"
+
+    sql = mig.read_text(encoding="utf-8")
+    sql_lower = sql.lower()
+
+    # Blocker 1: Must use 1-argument helper matching Phase 0 definition (prevents SQLSTATE 42883)
+    assert "private.user_can_access_conversation(conversation_id)" in sql_lower
+    assert "private.user_can_access_conversation(conversation_id," not in sql_lower
+
+    # Blocker 2: Direct writes revoked from authenticated role
+    assert "revoke all on table public.conversation_pins from public, anon, authenticated;" in sql_lower
+    assert "grant select on table public.conversation_pins to authenticated;" in sql_lower
+    assert "grant all on table public.conversation_pins to service_role;" in sql_lower
+    assert "create policy conversation_pins_insert" not in sql_lower
+    assert "create policy conversation_pins_delete" not in sql_lower
+
+    # Foreign key constraints linking message, conversation, and workspace
+    assert "foreign key (conversation_id, workspace_id)" in sql_lower
+    assert "references public.conversations(id, workspace_id)" in sql_lower
+    assert "foreign key (message_id, conversation_id, workspace_id)" in sql_lower
+    assert "references public.messages(id, conversation_id, workspace_id)" in sql_lower
 
 
 def test_simulate_production_migration_runner_upgrade():
@@ -96,5 +127,6 @@ def test_simulate_production_migration_runner_upgrade():
         assert ver not in schema_migrations_table, f"Version {ver} collision during upgrade!"
         schema_migrations_table.add(ver)
 
-    # Verify chat migration version was recorded successfully
+    # Verify chat migration versions were recorded successfully
     assert "20261121000000" in schema_migrations_table
+    assert "20261122000000" in schema_migrations_table

@@ -997,12 +997,16 @@ def update_channel_details(
                 detail="The default #general channel cannot be made private",
             )
 
-        # When converting public -> private, ensure caller is a member
+        # When converting public -> private, ensure caller is a member (conflict-safe: ON CONFLICT DO NOTHING)
         if payload.is_private:
-            db.table("conversation_members").insert({
-                "conversation_id": str(channel_id),
-                "user_id": str(user.id),
-            }).execute()
+            db.table("conversation_members").upsert(
+                {
+                    "conversation_id": str(channel_id),
+                    "user_id": str(user.id),
+                },
+                on_conflict="conversation_id,user_id",
+                ignore_duplicates=True,
+            ).execute()
 
         updates["is_private"] = payload.is_private
 
@@ -1524,12 +1528,15 @@ def pin_chat_message(
     ws_id = UUID(str(msg["workspace_id"]))
 
     # Verify caller access to conversation
-    _get_conversation_or_404(db, conv_id, user.id)
+    _, auth_ws_id, _, _ = _get_conversation_or_404(db, conv_id, user.id)
+    if auth_ws_id != ws_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found or access denied")
 
     # Check if already pinned
     pin_resp = (
         db.table("conversation_pins")
         .select("id, conversation_id, message_id, pinned_by, created_at")
+        .eq("workspace_id", str(auth_ws_id))
         .eq("conversation_id", str(conv_id))
         .eq("message_id", msg_id_str)
         .execute()
@@ -1548,7 +1555,7 @@ def pin_chat_message(
     ins_resp = (
         db.table("conversation_pins")
         .insert({
-            "workspace_id": str(ws_id),
+            "workspace_id": str(auth_ws_id),
             "conversation_id": str(conv_id),
             "message_id": msg_id_str,
             "pinned_by": str(user.id),
@@ -1580,7 +1587,7 @@ def unpin_chat_message(
     db = get_supabase_client()
     msg_id_str = str(message_id)
 
-    # Look up message to get conversation
+    # Look up message to get conversation and workspace
     m_resp = (
         db.table("messages")
         .select("id, conversation_id, workspace_id")
@@ -1591,12 +1598,22 @@ def unpin_chat_message(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
     msg = m_resp.data[0]
     conv_id = UUID(str(msg["conversation_id"]))
+    ws_id = UUID(str(msg["workspace_id"]))
 
     # Verify caller access to conversation
-    _get_conversation_or_404(db, conv_id, user.id)
+    _, auth_ws_id, _, _ = _get_conversation_or_404(db, conv_id, user.id)
+    if auth_ws_id != ws_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found or access denied")
 
-    # Delete pin
-    db.table("conversation_pins").delete().eq("conversation_id", str(conv_id)).eq("message_id", msg_id_str).execute()
+    # Delete pin scoped to authorized workspace and conversation
+    (
+        db.table("conversation_pins")
+        .delete()
+        .eq("workspace_id", str(auth_ws_id))
+        .eq("conversation_id", str(conv_id))
+        .eq("message_id", msg_id_str)
+        .execute()
+    )
     return {"unpinned": True, "message_id": message_id}
 
 
@@ -1612,31 +1629,43 @@ def list_conversation_pins(
 ) -> list[PinnedMessageItem]:
     """List all pinned messages in a conversation with sender details and message excerpts."""
     db = get_supabase_client()
-    _get_conversation_or_404(db, conversation_id, user.id)
+    _, auth_ws_id, _, _ = _get_conversation_or_404(db, conversation_id, user.id)
 
-    # Query pins
+    # Query pins scoped to both authorized conversation and workspace
     pin_resp = (
         db.table("conversation_pins")
-        .select("id, conversation_id, message_id, pinned_by, created_at")
+        .select("id, workspace_id, conversation_id, message_id, pinned_by, created_at")
         .eq("conversation_id", str(conversation_id))
+        .eq("workspace_id", str(auth_ws_id))
         .order("created_at", desc=True)
         .execute()
     )
-    pins = pin_resp.data or []
+    pins = [
+        p for p in (pin_resp.data or [])
+        if str(p.get("conversation_id")) == str(conversation_id)
+        and str(p.get("workspace_id")) == str(auth_ws_id)
+    ]
     if not pins:
         return []
 
     msg_ids = [p["message_id"] for p in pins]
     pinned_by_ids = list({p["pinned_by"] for p in pins})
 
-    # Fetch messages
+    # Fetch messages - strictly scoped to BOTH authorized conversation_id AND workspace_id
     msg_resp = (
         db.table("messages")
-        .select("id, sender_id, content, created_at, is_sticker, deleted_at")
+        .select("id, workspace_id, conversation_id, sender_id, content, created_at, is_sticker, deleted_at")
+        .eq("conversation_id", str(conversation_id))
+        .eq("workspace_id", str(auth_ws_id))
         .in_("id", msg_ids)
         .execute()
     )
-    msg_map = {m["id"]: m for m in (msg_resp.data or [])}
+    raw_msgs = [
+        m for m in (msg_resp.data or [])
+        if str(m.get("conversation_id")) == str(conversation_id)
+        and str(m.get("workspace_id")) == str(auth_ws_id)
+    ]
+    msg_map = {m["id"]: m for m in raw_msgs}
 
     # Fetch senders and pinners profiles
     all_user_ids = list(set(pinned_by_ids) | {m["sender_id"] for m in msg_map.values()})

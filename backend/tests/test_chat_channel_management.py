@@ -46,6 +46,15 @@ class _InMemoryTable:
     def insert(self, payload: dict | list[dict]):
         new_items = payload if isinstance(payload, list) else [payload]
         for item in new_items:
+            if self.name == "conversation_members":
+                for existing in self.rows:
+                    if (
+                        str(existing.get("conversation_id")) == str(item.get("conversation_id"))
+                        and str(existing.get("user_id")) == str(item.get("user_id"))
+                    ):
+                        raise RuntimeError(
+                            "duplicate key value violates unique constraint \"conversation_members_pkey\""
+                        )
             item_copy = dict(item)
             if "id" not in item_copy:
                 item_copy["id"] = str(uuid4())
@@ -56,6 +65,40 @@ class _InMemoryTable:
             self.rows.append(item_copy)
         mock_res = MagicMock()
         mock_res.data = new_items
+        mock_exec = MagicMock(return_value=mock_res)
+        mock_builder = MagicMock()
+        mock_builder.execute = mock_exec
+        return mock_builder
+
+    def upsert(
+        self,
+        payload: dict | list[dict],
+        on_conflict: str = None,
+        ignore_duplicates: bool = False,
+    ):
+        items = payload if isinstance(payload, list) else [payload]
+        conflict_keys = [k.strip() for k in on_conflict.split(",")] if on_conflict else []
+        for item in items:
+            existing = None
+            if conflict_keys:
+                for r in self.rows:
+                    if all(str(r.get(k)) == str(item.get(k)) for k in conflict_keys):
+                        existing = r
+                        break
+            if existing:
+                if not ignore_duplicates:
+                    existing.update(item)
+            else:
+                item_copy = dict(item)
+                if "id" not in item_copy and "conversation_id" not in item_copy:
+                    item_copy["id"] = str(uuid4())
+                if "joined_at" not in item_copy and self.name == "conversation_members":
+                    item_copy["joined_at"] = "2026-11-20T00:00:00Z"
+                if "last_read_at" not in item_copy and self.name == "conversation_members":
+                    item_copy["last_read_at"] = "2026-11-20T00:00:00Z"
+                self.rows.append(item_copy)
+        mock_res = MagicMock()
+        mock_res.data = items
         mock_exec = MagicMock(return_value=mock_res)
         mock_builder = MagicMock()
         mock_builder.execute = mock_exec
@@ -402,10 +445,103 @@ def test_make_general_channel_private_blocked_400(chat_fixture):
         app.dependency_overrides.clear()
 
 
-def test_change_channel_privacy_success(chat_fixture):
+def test_channel_creator_changes_public_to_private_membership_preserved(chat_fixture):
+    """Channel creator can change their public channel to private; existing membership preserved without duplicate."""
     fx = chat_fixture
     caller = CurrentUser(id=UUID(fx["creator_id"]), email="creator@example.com")
     app.dependency_overrides[get_current_user] = lambda: caller
+    try:
+        with patch("app.core.deps.get_supabase_client", return_value=fx["db"]), \
+             patch("app.api.chat.get_supabase_client", return_value=fx["db"]):
+            # Count initial memberships
+            initial_count = len([
+                r for r in fx["db"].tables["conversation_members"]
+                if r["conversation_id"] == fx["public_id"]
+            ])
+            # Initial creator membership must exist
+            assert any(
+                r["conversation_id"] == fx["public_id"] and r["user_id"] == fx["creator_id"]
+                for r in fx["db"].tables["conversation_members"]
+            )
+
+            # Change to private
+            res = client.patch(
+                f"/api/chat/channels/{fx['public_id']}",
+                json={"is_private": True},
+            )
+            assert res.status_code == 200
+            assert res.json()["is_private"] is True
+
+            # Verify no duplicate memberships created and total membership count preserved
+            creator_memberships = [
+                r for r in fx["db"].tables["conversation_members"]
+                if r["conversation_id"] == fx["public_id"] and r["user_id"] == fx["creator_id"]
+            ]
+            assert len(creator_memberships) == 1
+            after_count = len([
+                r for r in fx["db"].tables["conversation_members"]
+                if r["conversation_id"] == fx["public_id"]
+            ])
+            assert after_count == initial_count
+
+            # Creator retains access to the now-private channel
+            members_res = client.get(f"/api/chat/channels/{fx['public_id']}/members")
+            assert members_res.status_code == 200
+
+            # Repeated privacy updates remain completely safe and idempotent
+            res_repeat = client.patch(
+                f"/api/chat/channels/{fx['public_id']}",
+                json={"is_private": True},
+            )
+            assert res_repeat.status_code == 200
+            assert res_repeat.json()["is_private"] is True
+            assert len([
+                r for r in fx["db"].tables["conversation_members"]
+                if r["conversation_id"] == fx["public_id"] and r["user_id"] == fx["creator_id"]
+            ]) == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_authorized_admin_changes_channel_privacy_and_is_added(chat_fixture):
+    """Workspace admin can change channel privacy and is added conflict-safely."""
+    fx = chat_fixture
+    caller = CurrentUser(id=UUID(fx["admin_id"]), email="admin@example.com")
+    app.dependency_overrides[get_current_user] = lambda: caller
+    try:
+        with patch("app.core.deps.get_supabase_client", return_value=fx["db"]), \
+             patch("app.api.chat.get_supabase_client", return_value=fx["db"]):
+            # Admin wasn't initially a member of public_id
+            assert not any(
+                r["conversation_id"] == fx["public_id"] and r["user_id"] == fx["admin_id"]
+                for r in fx["db"].tables["conversation_members"]
+            )
+
+            # Admin makes channel private
+            res = client.patch(
+                f"/api/chat/channels/{fx['public_id']}",
+                json={"is_private": True},
+            )
+            assert res.status_code == 200
+            assert res.json()["is_private"] is True
+
+            # Admin is now safely a member so they maintain access
+            admin_memberships = [
+                r for r in fx["db"].tables["conversation_members"]
+                if r["conversation_id"] == fx["public_id"] and r["user_id"] == fx["admin_id"]
+            ]
+            assert len(admin_memberships) == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_unauthorized_member_cannot_change_channel_privacy(chat_fixture):
+    """Non-creator regular member and workspace outsider cannot change channel privacy; privacy stays unchanged."""
+    fx = chat_fixture
+
+    # 1. Regular member inside workspace cannot change privacy
+    member_caller = CurrentUser(id=UUID(fx["member_id"]), email="member@example.com")
+    app.dependency_overrides[get_current_user] = lambda: member_caller
     try:
         with patch("app.core.deps.get_supabase_client", return_value=fx["db"]), \
              patch("app.api.chat.get_supabase_client", return_value=fx["db"]):
@@ -413,10 +549,28 @@ def test_change_channel_privacy_success(chat_fixture):
                 f"/api/chat/channels/{fx['public_id']}",
                 json={"is_private": True},
             )
-            assert res.status_code == 200
-            assert res.json()["is_private"] is True
+            assert res.status_code == 403
+            assert "Unauthorized" in res.json()["detail"]
     finally:
         app.dependency_overrides.clear()
+
+    # 2. Non-member outsider is denied (404 anti-enumeration)
+    outsider_caller = CurrentUser(id=UUID(fx["outsider_id"]), email="outsider@example.com")
+    app.dependency_overrides[get_current_user] = lambda: outsider_caller
+    try:
+        with patch("app.core.deps.get_supabase_client", return_value=fx["db"]), \
+             patch("app.api.chat.get_supabase_client", return_value=fx["db"]):
+            res = client.patch(
+                f"/api/chat/channels/{fx['public_id']}",
+                json={"is_private": True},
+            )
+            assert res.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+    # Confirm channel privacy remained unchanged (False)
+    pub_row = next(r for r in fx["db"].tables["conversations"] if r["id"] == fx["public_id"])
+    assert pub_row["is_private"] is False
 
 
 # ==============================================================================
