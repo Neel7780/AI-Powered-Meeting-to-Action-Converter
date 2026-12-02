@@ -23,7 +23,11 @@ import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { getSignedAttachmentUrl, sanitizeAttachmentUrl } from '../../services/chatService';
-import { extractFirstUrl, isUserMentionedInContent } from '../../utils/chatHelpers';
+import {
+  extractFirstUrl,
+  isUserMentionedInContent,
+  tokenizeInlineMessage,
+} from '../../utils/chatHelpers';
 import { STICKER_LIST } from './stickers';
 import EmojiPickerPopover from './EmojiPickerPopover';
 import LinkPreviewCard from './LinkPreviewCard';
@@ -48,6 +52,7 @@ export default function MessageItem({
   const { currentRole } = useWorkspace();
   const {
     activeConversation,
+    workspaceMembers,
     editMessage,
     deleteMessage,
     toggleReaction,
@@ -193,26 +198,25 @@ export default function MessageItem({
   };
 
   const renderInlineTokens = (content: string) => {
-    const tokenRegex = /(https?:\/\/[^\s]+|@[a-zA-Z0-9_\-\s]{1,30}\b)/g;
-    const parts = content.split(tokenRegex);
+    const segments = tokenizeInlineMessage(content, workspaceMembers);
 
-    return parts.map((part, i) => {
-      if (/^https?:\/\//.test(part)) {
+    return segments.map((seg, i) => {
+      if (seg.type === 'link') {
         return (
           <a
             key={i}
-            href={part}
+            href={seg.value}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-medium text-neutral-100 underline decoration-white/30 underline-offset-2 transition-colors hover:text-white hover:decoration-white"
           >
-            {part}
+            {seg.value}
             <ExternalLink className="inline size-3 text-neutral-400" />
           </a>
         );
       }
-      if (part.startsWith('@')) {
-        const isMe = isUserMentionedInContent(part, user, {
+      if (seg.type === 'mention') {
+        const isMe = isUserMentionedInContent(seg.value, user, {
           allowMassMention: isChannelOrGroupDm,
         });
         return (
@@ -222,11 +226,11 @@ export default function MessageItem({
               isMe ? 'chat-mention-me' : 'chat-mention-peer'
             }`}
           >
-            {part}
+            {seg.value}
           </span>
         );
       }
-      return part;
+      return seg.value;
     });
   };
 

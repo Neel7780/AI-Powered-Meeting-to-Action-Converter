@@ -1,59 +1,36 @@
 import { useEffect, useState, useMemo } from 'react';
 import { Users } from 'lucide-react';
 import type { UserProfile } from '../../types/workspaceChat';
+import { buildMentionPickerOptions } from '../../utils/chatHelpers';
 
 interface MentionPickerProps {
   query: string;
   members: UserProfile[];
   onSelect: (member: UserProfile) => void;
   allowEveryone?: boolean;
-  onSelectEveryone?: () => void;
+  onSelectMassMention?: (token: 'everyone' | 'all') => void;
   onClose: () => void;
 }
-
-type MentionOption =
-  | { kind: 'everyone'; id: '__everyone__' }
-  | { kind: 'member'; id: string; member: UserProfile };
 
 export default function MentionPicker({
   query,
   members,
   onSelect,
   allowEveryone = false,
-  onSelectEveryone,
+  onSelectMassMention,
   onClose,
 }: MentionPickerProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
 
-  const showEveryoneOption = useMemo(() => {
-    if (!allowEveryone || !onSelectEveryone) return false;
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return 'everyone'.includes(q) || 'all'.includes(q);
-  }, [allowEveryone, onSelectEveryone, query]);
-
-  const filteredMembers = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return members.slice(0, 8);
-    return members
-      .filter((m) => {
-        const name = (m.display_name || '').toLowerCase();
-        const email = (m.email || '').toLowerCase();
-        return name.includes(q) || email.includes(q);
-      })
-      .slice(0, 8);
-  }, [members, query]);
-
-  const options = useMemo<MentionOption[]>(() => {
-    const list: MentionOption[] = [];
-    if (showEveryoneOption) {
-      list.push({ kind: 'everyone', id: '__everyone__' });
-    }
-    for (const member of filteredMembers) {
-      list.push({ kind: 'member', id: member.id, member });
-    }
-    return list;
-  }, [showEveryoneOption, filteredMembers]);
+  const options = useMemo(
+    () =>
+      buildMentionPickerOptions(
+        query,
+        members,
+        Boolean(allowEveryone && onSelectMassMention)
+      ),
+    [query, members, allowEveryone, onSelectMassMention]
+  );
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -73,8 +50,8 @@ export default function MentionPicker({
         const choice = options[selectedIndex];
         if (choice) {
           e.preventDefault();
-          if (choice.kind === 'everyone') {
-            onSelectEveryone?.();
+          if (choice.kind === 'mass') {
+            onSelectMassMention?.(choice.handle === '@all' ? 'all' : 'everyone');
           } else {
             onSelect(choice.member);
           }
@@ -87,7 +64,7 @@ export default function MentionPicker({
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [options, selectedIndex, onSelect, onSelectEveryone, onClose]);
+  }, [options, selectedIndex, onSelect, onSelectMassMention, onClose]);
 
   if (options.length === 0) {
     return null;
@@ -103,14 +80,14 @@ export default function MentionPicker({
       {options.map((opt, index) => {
         const isSelected = index === selectedIndex;
 
-        if (opt.kind === 'everyone') {
+        if (opt.kind === 'mass') {
           return (
             <button
               key={opt.id}
               type="button"
               role="option"
               aria-selected={isSelected}
-              onClick={() => onSelectEveryone?.()}
+              onClick={() => onSelectMassMention?.(opt.handle === '@all' ? 'all' : 'everyone')}
               onMouseEnter={() => setSelectedIndex(index)}
               className={`mb-0.5 flex w-full items-center gap-2.5 rounded-md border px-2.5 py-2 text-left text-xs transition-colors ${
                 isSelected ? 'chat-row-active font-medium' : 'chat-row-idle text-neutral-300'
@@ -121,13 +98,13 @@ export default function MentionPicker({
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <p className="truncate font-semibold text-white">@everyone</p>
+                  <p className="truncate font-semibold text-white">{opt.handle}</p>
                   <span className="chat-pill rounded border px-1 py-0.2 font-mono text-[9px]">
-                    @all
+                    {opt.handle === '@everyone' ? '@all' : '@everyone'}
                   </span>
                 </div>
                 <p className="truncate text-[10px] text-neutral-500">
-                  Notify everyone in this conversation
+                  {opt.label}
                 </p>
               </div>
             </button>

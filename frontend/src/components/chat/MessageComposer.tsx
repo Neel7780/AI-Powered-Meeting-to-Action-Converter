@@ -2,6 +2,7 @@ import {
   useState,
   useRef,
   useEffect,
+  useMemo,
   type ChangeEvent,
   type ClipboardEvent,
   type KeyboardEvent,
@@ -21,7 +22,10 @@ import {
 import { useChat } from '../../context/ChatContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { uploadChatAttachment } from '../../services/chatService';
-import { sanitizeConversationLabel } from '../../utils/chatHelpers';
+import {
+  buildMentionPickerOptions,
+  sanitizeConversationLabel,
+} from '../../utils/chatHelpers';
 import EmojiPickerPopover from './EmojiPickerPopover';
 import StickerPickerPopover from './StickerPickerPopover';
 import MentionPicker from './MentionPicker';
@@ -93,6 +97,17 @@ export default function MessageComposer({
     }
   }, [text]);
 
+  const isChannelOrGroupDm = Boolean(
+    activeConversation &&
+      (activeConversation.type === 'channel' ||
+        (activeConversation.other_users && activeConversation.other_users.length > 1))
+  );
+
+  const mentionOptions = useMemo(() => {
+    if (mentionQuery === null) return [];
+    return buildMentionPickerOptions(mentionQuery, workspaceMembers, isChannelOrGroupDm);
+  }, [mentionQuery, workspaceMembers, isChannelOrGroupDm]);
+
   const handleTextChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
     const cursor = e.target.selectionStart;
@@ -100,10 +115,16 @@ export default function MessageComposer({
     setErrorMessage('');
 
     const beforeCursor = val.slice(0, cursor);
-    const mentionMatch = beforeCursor.match(/@([a-zA-Z0-9_\-\s]{0,20})$/);
+    const mentionMatch = beforeCursor.match(/(?:^|[\s(\[{])@([a-zA-Z0-9._\-\s]{0,25})$/);
     if (mentionMatch) {
-      setMentionQuery(mentionMatch[1]);
-      setMentionStartIndex(cursor - mentionMatch[0].length);
+      const nextQuery = mentionMatch[1];
+      const opts = buildMentionPickerOptions(nextQuery, workspaceMembers, isChannelOrGroupDm);
+      if (opts.length > 0) {
+        setMentionQuery(nextQuery);
+        setMentionStartIndex(cursor - nextQuery.length - 1);
+      } else {
+        setMentionQuery(null);
+      }
     } else {
       setMentionQuery(null);
     }
@@ -116,7 +137,7 @@ export default function MessageComposer({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentionQuery !== null) {
+    if (mentionQuery !== null && mentionOptions.length > 0) {
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter' || e.key === 'Tab') {
         return;
       }
@@ -403,12 +424,7 @@ export default function MessageComposer({
         )}
 
         {/* Mention Picker Popover */}
-        {mentionQuery !== null && (() => {
-          const isChannelOrGroupDm = Boolean(
-            activeConversation &&
-              (activeConversation.type === 'channel' ||
-                (activeConversation.other_users && activeConversation.other_users.length > 1))
-          );
+        {mentionQuery !== null && mentionOptions.length > 0 && (() => {
           const insertMentionToken = (tokenText: string) => {
             const before = text.slice(0, mentionStartIndex);
             const after = text.slice(textareaRef.current?.selectionStart || text.length);
@@ -430,7 +446,7 @@ export default function MessageComposer({
               query={mentionQuery}
               members={workspaceMembers}
               allowEveryone={isChannelOrGroupDm}
-              onSelectEveryone={() => insertMentionToken('everyone')}
+              onSelectMassMention={(token) => insertMentionToken(token)}
               onSelect={(member) => {
                 const displayName = member.display_name || member.email?.split('@')[0] || 'Member';
                 insertMentionToken(displayName);

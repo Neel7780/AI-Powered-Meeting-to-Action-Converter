@@ -806,6 +806,123 @@ export function isUserMentionedInContent(
   return false;
 }
 
+export type MentionPickerOption =
+  | { kind: 'mass'; id: '__everyone__' | '__all__'; handle: '@everyone' | '@all'; label: string }
+  | { kind: 'member'; id: string; member: UserProfile };
+
+/**
+ * Computes mention autocomplete choices for the composer `@` picker so both
+ * `MentionPicker` and `MessageComposer` share identical visibility & Enter-key rules.
+ */
+export function buildMentionPickerOptions(
+  query: string,
+  members: UserProfile[],
+  allowEveryone: boolean
+): MentionPickerOption[] {
+  const options: MentionPickerOption[] = [];
+  const trimmed = query.trim().toLowerCase();
+  const hasWhitespace = /\s/.test(query);
+
+  if (allowEveryone && !hasWhitespace) {
+    const showEveryone = !trimmed || 'everyone'.includes(trimmed);
+    const showAllAlias = trimmed.length > 0 && 'all'.includes(trimmed);
+    if (showEveryone) {
+      options.push({
+        kind: 'mass',
+        id: '__everyone__',
+        handle: '@everyone',
+        label: 'Notify everyone in this conversation',
+      });
+    }
+    if (showAllAlias) {
+      options.push({
+        kind: 'mass',
+        id: '__all__',
+        handle: '@all',
+        label: 'Alias for @everyone (notify everyone)',
+      });
+    }
+  }
+
+  const filteredMembers = (!trimmed
+    ? members
+    : members.filter((m) => {
+        const name = (m.display_name || '').toLowerCase();
+        const email = (m.email || '').toLowerCase();
+        return name.includes(trimmed) || email.includes(trimmed);
+      })
+  ).slice(0, 8);
+
+  for (const member of filteredMembers) {
+    options.push({ kind: 'member', id: member.id, member });
+  }
+
+  return options;
+}
+
+export type InlineMessageSegment =
+  | { type: 'text'; value: string }
+  | { type: 'link'; value: string }
+  | { type: 'mention'; value: string };
+
+/**
+ * Splits a message into text, URL, and boundary-safe `@mention` segments without
+ * swallowing prose words after `@everyone`/`@all` or splitting email addresses.
+ */
+export function tokenizeInlineMessage(
+  content: string,
+  members: UserProfile[] = []
+): InlineMessageSegment[] {
+  if (!content) return [];
+
+  const displayNames = Array.from(
+    new Set(
+      members
+        .map((m) => m.display_name?.trim() || '')
+        .filter((name) => name.length >= 2)
+    )
+  ).sort((a, b) => b.length - a.length);
+
+  const memberPatterns = displayNames.map((n) => `@${escapeRegexLiteral(n)}(?=$|[^a-zA-Z0-9_.-])`);
+  const tokenParts = [
+    'https?:\\/\\/[^\\s]+',
+    '<@[0-9a-fA-F-]{8,}>',
+    '@\\[[^\\]]{1,40}\\]',
+    '@(?:everyone|all)(?=$|[^a-zA-Z0-9_.-])',
+    ...memberPatterns,
+    '@[a-zA-Z0-9._-]+',
+  ];
+  const tokenRe = new RegExp(tokenParts.join('|'), 'gi');
+
+  const segments: InlineMessageSegment[] = [];
+  let cursor = 0;
+
+  for (let match = tokenRe.exec(content); match !== null; match = tokenRe.exec(content)) {
+    const token = match[0];
+    const start = match.index;
+
+    if (token.startsWith('@') && start > 0 && /[a-zA-Z0-9._+-]/.test(content[start - 1])) {
+      continue;
+    }
+
+    if (start > cursor) {
+      segments.push({ type: 'text', value: content.slice(cursor, start) });
+    }
+
+    segments.push({
+      type: /^https?:\/\//i.test(token) ? 'link' : 'mention',
+      value: token,
+    });
+    cursor = start + token.length;
+  }
+
+  if (cursor < content.length) {
+    segments.push({ type: 'text', value: content.slice(cursor) });
+  }
+
+  return segments;
+}
+
 /**
  * Builds the human-readable mention notification headline (e.g. "Krishna mentioned you in #general").
  */

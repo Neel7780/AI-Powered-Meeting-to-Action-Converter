@@ -7,6 +7,7 @@ import {
   SIGNED_URL_TTL_SECONDS,
   buildCompositeBeforeCursorFilter,
   buildMentionNotificationTitle,
+  buildMentionPickerOptions,
   buildParentPreview,
   computeInitialUnreadCounts,
   createLinkPreviewLoader,
@@ -31,6 +32,7 @@ import {
   sanitizeAttachmentUrl,
   sanitizeConversationLabel,
   shouldNegativelyCacheLinkPreviewStatus,
+  tokenizeInlineMessage,
 } from '../src/utils/chatHelpers.ts';
 import { STICKER_LIST, getStickerLabel } from '../src/components/chat/stickers.ts';
 
@@ -1163,14 +1165,50 @@ test('Part 4 @mention notifications: boundary detection, title formatting, dedup
     'utf8'
   );
   assert.equal(pickerSrc.includes('@everyone'), true);
-  assert.equal(pickerSrc.includes('onSelectEveryone'), true);
+  assert.equal(pickerSrc.includes('onSelectMassMention'), true);
 
   const composerSrc = readFileSync(
     resolve(FRONTEND_ROOT, 'src/components/chat/MessageComposer.tsx'),
     'utf8'
   );
   assert.equal(composerSrc.includes('allowEveryone={isChannelOrGroupDm}'), true);
-  assert.equal(composerSrc.includes("insertMentionToken('everyone')"), true);
+  assert.equal(composerSrc.includes('onSelectMassMention={(token) => insertMentionToken(token)}'), true);
+
+  const sampleMembers = [
+    { id: 'u1', display_name: 'Manali Malani', email: 'manali@team.io', avatar_url: null },
+    { id: 'u2', display_name: 'Ananya Rao', email: 'ananya@team.io', avatar_url: null },
+  ];
+  assert.equal(
+    buildMentionPickerOptions('', sampleMembers, true).map((o) =>
+      o.kind === 'mass' ? o.handle : o.member.display_name
+    )[0],
+    '@everyone'
+  );
+  assert.equal(
+    buildMentionPickerOptions('al', sampleMembers, true).some(
+      (o) => o.kind === 'mass' && o.handle === '@all'
+    ),
+    true
+  );
+  // Trailing space closes mass mention & empty member list so Enter sends message cleanly
+  assert.equal(buildMentionPickerOptions('everyone ', sampleMembers, true).length, 0);
+  // 1:1 DMs do not offer @everyone or @all
+  assert.equal(
+    buildMentionPickerOptions('all', sampleMembers, false).some((o) => o.kind === 'mass'),
+    false
+  );
+
+  // Tokenizer separates @everyone from prose words & preserves email addresses
+  assert.deepEqual(
+    tokenizeInlineMessage('Hey @everyone check @Manali Malani or ops@all.com', sampleMembers),
+    [
+      { type: 'text', value: 'Hey ' },
+      { type: 'mention', value: '@everyone' },
+      { type: 'text', value: ' check ' },
+      { type: 'mention', value: '@Manali Malani' },
+      { type: 'text', value: ' or ops@all.com' },
+    ]
+  );
 
   const navbarSrc = readFileSync(
     resolve(FRONTEND_ROOT, 'src/components/layout/Navbar.tsx'),
