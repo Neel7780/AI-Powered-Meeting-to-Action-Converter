@@ -24,6 +24,7 @@ import {
   getSignedAttachmentUrl,
   sanitizeAttachmentUrl,
 } from '../../services/chatService';
+import { sanitizeConversationLabel } from '../../utils/chatHelpers';
 import type { DetailsDrawerTab } from '../../pages/WorkspaceChatPage';
 import EditChannelModal from './EditChannelModal';
 import InviteMemberModal from './InviteMemberModal';
@@ -268,7 +269,13 @@ export default function ConversationDetailsDrawer({
                 ) : isGroupDm ? (
                   <Users className="size-3.5 text-neutral-400" />
                 ) : null}
-                <span className="truncate">{activeConversation.name}</span>
+                <span className="truncate">
+                  {sanitizeConversationLabel(
+                    activeConversation.name,
+                    activeConversation.type,
+                    isChannel ? 'channel' : isGroupDm ? 'Group Conversation' : 'Direct Message'
+                  )}
+                </span>
                 {isChannel && (
                   <span className="ml-auto rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-neutral-400">
                     {activeConversation.is_private ? 'Private' : 'Public'}

@@ -320,6 +320,8 @@ export interface WorkspaceLoadAdapters {
 export interface WorkspaceStateSink {
   resetWorkspaceState: () => void;
   setWorkspaceMembers: (members: UserProfile[]) => void;
+  setLoadingMembers?: (loading: boolean) => void;
+  setMembersError?: (error: string | null) => void;
   setConversations: (conversations: Conversation[]) => void;
   selectActiveConversation: (id: string | null) => void;
   updateUnreadCounts: (
@@ -373,11 +375,14 @@ export function createWorkspaceLoadController(
 
     if (!wsId || !userId) {
       sink.setLoadingConversations(false);
+      sink.setLoadingMembers?.(false);
       return;
     }
 
     sink.setLoadingConversations(true);
     sink.setConversationsError(null);
+    sink.setLoadingMembers?.(true);
+    sink.setMembersError?.(null);
 
     // Fetch workspace members independently so a member-fetch failure or slow response
     // never blocks conversations and never retains members from a previous workspace.
@@ -385,10 +390,16 @@ export function createWorkspaceLoadController(
       (members) => {
         if (isStale()) return;
         sink.setWorkspaceMembers(members);
+        sink.setMembersError?.(null);
+        sink.setLoadingMembers?.(false);
       },
       (memberErr) => {
         if (isStale()) return;
         sink.setWorkspaceMembers([]);
+        sink.setMembersError?.(
+          extractErrorMessage(memberErr, 'Failed to load workspace members.')
+        );
+        sink.setLoadingMembers?.(false);
         sink.onMembersError?.(memberErr);
       }
     );
@@ -445,3 +456,247 @@ export function createWorkspaceLoadController(
   };
 }
 
+/**
+ * Filters active-workspace members for DM/Group DM creation by excluding the current user
+ * and matching case-insensitively on display_name and email.
+ */
+export function filterWorkspaceMembersForDm(
+  members: UserProfile[],
+  currentUserId?: string | null,
+  query = ''
+): UserProfile[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  return members.filter((member) => {
+    if (currentUserId && member.id === currentUserId) return false;
+    if (!normalizedQuery) return true;
+    const nameMatch = (member.display_name || '').toLowerCase().includes(normalizedQuery);
+    const emailMatch = (member.email || '').toLowerCase().includes(normalizedQuery);
+    return nameMatch || emailMatch;
+  });
+}
+
+/**
+ * Finds an existing 1:1 DM conversation in the current workspace for a single target user.
+ */
+export function findExistingDmForUser(
+  conversations: Conversation[],
+  targetUserId: string
+): Conversation | null {
+  if (!targetUserId) return null;
+  return (
+    conversations.find((conv) => {
+      if (conv.type !== 'dm') return false;
+      const otherUsers = conv.other_users || [];
+      if (otherUsers.length > 1) return false;
+      return conv.other_user?.id === targetUserId || otherUsers[0]?.id === targetUserId;
+    }) ?? null
+  );
+}
+
+/**
+ * Finds an existing multi-user group DM whose non-self participant set matches selectedUserIds.
+ */
+export function findExistingGroupDm(
+  conversations: Conversation[],
+  selectedUserIds: string[]
+): Conversation | null {
+  const uniqueSelected = Array.from(new Set(selectedUserIds.filter(Boolean))).sort();
+  if (uniqueSelected.length < 2) return null;
+
+  return (
+    conversations.find((conv) => {
+      if (conv.type !== 'dm') return false;
+      const otherUsers = conv.other_users || [];
+      if (otherUsers.length < 2) return false;
+      const participantIds = Array.from(new Set(otherUsers.map((u) => u.id).filter(Boolean))).sort();
+      if (participantIds.length !== uniqueSelected.length) return false;
+      return participantIds.every((id, idx) => id === uniqueSelected[idx]);
+    }) ?? null
+  );
+}
+
+const GENERIC_USER_NAMES = new Set(['unknown user', 'user', 'member', 'direct message', '']);
+
+/**
+ * Returns true if a string looks like an internal conversation identifier
+ * (e.g. `dm:<uuid>:<uuid>`, `gdm:<hex>`, or a bare UUID) that should never be shown to users.
+ */
+export function isInternalConversationIdentifier(value?: string | null): boolean {
+  if (!value) return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return (
+    /^dm:/i.test(trimmed) ||
+    /^gdm:/i.test(trimmed) ||
+    UUID_PATTERN.test(trimmed)
+  );
+}
+
+/**
+ * Ensures user-facing conversation labels never expose internal `dm:`/`gdm:`/UUID identifiers.
+ */
+export function sanitizeConversationLabel(
+  rawName?: string | null,
+  type: 'channel' | 'dm' = 'channel',
+  fallback?: string
+): string {
+  const trimmed = rawName?.trim() || '';
+  if (trimmed && !isInternalConversationIdentifier(trimmed)) {
+    return trimmed;
+  }
+  return fallback || (type === 'dm' ? 'Direct Message' : 'channel');
+}
+
+/**
+ * Extracts the non-current participant UUID from an internal 1:1 DM name (`dm:<uuid1>:<uuid2>`).
+ */
+export function extractDmOtherUserIdFromName(
+  convName?: string | null,
+  currentUserId?: string | null
+): string | null {
+  if (!convName) return null;
+  const trimmed = convName.trim();
+  if (!/^dm:/i.test(trimmed)) return null;
+  const uuidParts = trimmed
+    .slice(3)
+    .split(':')
+    .map((p) => p.trim())
+    .filter((p) => UUID_PATTERN.test(p));
+  if (uuidParts.length === 0) return null;
+  return uuidParts.find((id) => !currentUserId || id !== currentUserId) ?? uuidParts[0] ?? null;
+}
+
+function resolveUserDisplayName(profile?: Partial<UserProfile> | null): string | null {
+  if (!profile) return null;
+  const displayName = profile.display_name?.trim() || '';
+  if (
+    displayName &&
+    !GENERIC_USER_NAMES.has(displayName.toLowerCase()) &&
+    !isInternalConversationIdentifier(displayName)
+  ) {
+    return displayName;
+  }
+  const email = profile.email?.trim() || '';
+  if (email.includes('@')) {
+    const localPart = email.split('@')[0]?.trim();
+    if (localPart && !isInternalConversationIdentifier(localPart)) {
+      return localPart;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves participant profile metadata and human-readable display names for 1:1 and group DMs,
+ * excluding the current logged-in user and preventing raw internal `dm:` / `gdm:` / UUID strings.
+ */
+export function resolveDmConversationDisplay(
+  conv: Conversation,
+  currentUserId?: string | null,
+  workspaceMembersById?: ReadonlyMap<string, UserProfile>
+): Conversation {
+  if (conv.type !== 'dm') {
+    const safeName = sanitizeConversationLabel(conv.name, 'channel', 'channel');
+    return safeName === conv.name ? conv : { ...conv, name: safeName };
+  }
+
+  const rawCandidates = (conv.other_users && conv.other_users.length > 0
+    ? conv.other_users
+    : conv.other_user
+      ? [conv.other_user]
+      : []
+  ).filter((u) => Boolean(u?.id) && (!currentUserId || u.id !== currentUserId));
+
+  // Deduplicate by user ID while preserving order
+  const candidateMap = new Map<string, UserProfile>();
+  for (const u of rawCandidates) {
+    if (!candidateMap.has(u.id)) {
+      candidateMap.set(u.id, u);
+    }
+  }
+
+  if (candidateMap.size === 0) {
+    const parsedId = extractDmOtherUserIdFromName(conv.name, currentUserId);
+    if (parsedId) {
+      const fromWorkspace = workspaceMembersById?.get(parsedId);
+      candidateMap.set(
+        parsedId,
+        fromWorkspace ?? {
+          id: parsedId,
+          display_name: 'Direct Message',
+          email: '',
+          avatar_url: null,
+        }
+      );
+    }
+  }
+
+  const enrichedOtherUsers: UserProfile[] = Array.from(candidateMap.values()).map((u) => {
+    const wsProfile = workspaceMembersById?.get(u.id);
+    const resolvedName =
+      resolveUserDisplayName(wsProfile) ||
+      resolveUserDisplayName(u) ||
+      'Direct Message';
+    return {
+      id: u.id,
+      display_name: resolvedName,
+      email: u.email || wsProfile?.email || '',
+      avatar_url: u.avatar_url || wsProfile?.avatar_url || null,
+    };
+  });
+
+  const otherUser = enrichedOtherUsers[0];
+  const isGroup =
+    enrichedOtherUsers.length > 1 || Boolean(conv.name && /^gdm:/i.test(conv.name.trim()));
+
+  let displayName: string;
+  if (isGroup) {
+    const customTopic =
+      conv.topic?.trim() && !isInternalConversationIdentifier(conv.topic)
+        ? conv.topic.trim()
+        : '';
+    const customName =
+      conv.name?.trim() && !isInternalConversationIdentifier(conv.name)
+        ? conv.name.trim()
+        : '';
+    const participantNames = enrichedOtherUsers
+      .map((u) => resolveUserDisplayName(u))
+      .filter((name): name is string => Boolean(name));
+
+    displayName =
+      customTopic ||
+      customName ||
+      (participantNames.length > 0 ? participantNames.join(', ') : 'Group Conversation');
+  } else {
+    const otherName = resolveUserDisplayName(otherUser);
+    const customTopic =
+      conv.topic?.trim() && !isInternalConversationIdentifier(conv.topic)
+        ? conv.topic.trim()
+        : '';
+    displayName = otherName || customTopic || 'Direct Message';
+  }
+
+  return {
+    ...conv,
+    other_user: otherUser,
+    other_users: enrichedOtherUsers,
+    name: displayName,
+  };
+}
+
+/**
+ * Enriches workspace conversations with active workspace member profiles and safe DM display names.
+ */
+export function enrichWorkspaceConversations(
+  conversations: Conversation[],
+  currentUserId?: string | null,
+  workspaceMembers: UserProfile[] = []
+): Conversation[] {
+  const membersById = new Map<string, UserProfile>();
+  for (const m of workspaceMembers) {
+    if (m?.id) membersById.set(m.id, m);
+  }
+  return conversations.map((conv) =>
+    resolveDmConversationDisplay(conv, currentUserId, membersById)
+  );
+}

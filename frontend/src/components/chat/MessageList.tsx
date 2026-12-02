@@ -11,6 +11,7 @@ import {
 
 import type { WorkspaceMessage } from '../../types/workspaceChat';
 import { useChat } from '../../context/ChatContext';
+import { sanitizeConversationLabel } from '../../utils/chatHelpers';
 import MessageItem from './MessageItem';
 
 interface MessageListProps {
@@ -204,8 +205,8 @@ export default function MessageList({ onReply }: MessageListProps) {
             {searchQuery.trim()
               ? `No messages match "${searchQuery.trim()}"`
               : activeConversation?.type === 'channel'
-                ? `Welcome to #${activeConversation.name}`
-                : `Start of conversation with ${activeConversation?.name || 'team member'}`}
+                ? `Welcome to #${sanitizeConversationLabel(activeConversation.name, 'channel', 'channel')}`
+                : `Start of conversation with ${sanitizeConversationLabel(activeConversation?.name, 'dm', 'team member')}`}
           </h3>
 
           <p className="mt-1.5 max-w-md text-xs leading-relaxed text-neutral-400">

@@ -10,15 +10,23 @@ import {
   computeInitialUnreadCounts,
   createLinkPreviewLoader,
   createWorkspaceLoadController,
+  enrichWorkspaceConversations,
+  extractDmOtherUserIdFromName,
   extractErrorMessage,
   extractFirstUrl,
   extractSafeHostname,
+  filterWorkspaceMembersForDm,
+  findExistingDmForUser,
+  findExistingGroupDm,
   getOldestMessageCursor,
   hydrateMessageParents,
+  isInternalConversationIdentifier,
   normalizeDescMessagePage,
   reconcileUnreadCounts,
   resolveActiveConversationId,
+  resolveDmConversationDisplay,
   sanitizeAttachmentUrl,
+  sanitizeConversationLabel,
   shouldNegativelyCacheLinkPreviewStatus,
 } from '../src/utils/chatHelpers.ts';
 import { STICKER_LIST, getStickerLabel } from '../src/components/chat/stickers.ts';
@@ -802,4 +810,238 @@ test('workspace chat remounts when the signed-in user or active workspace change
   const page = readFileSync(resolve(FRONTEND_ROOT, 'src/pages/WorkspaceChatPage.tsx'), 'utf8');
   assert.match(page, /const chatScope = .*user\?\.id.*currentWorkspace\?\.id/);
   assert.match(page, /<ChatProvider key=\{chatScope\}>/);
+});
+
+test('DM discovery: filterWorkspaceMembersForDm searches name and email, excludes self, and matches workspace scope', () => {
+  const wsAMembers = [
+    { id: 'u-me', display_name: 'Krish', email: 'krish@actionpulse.dev', avatar_url: null },
+    { id: 'u-1', display_name: 'Ananya Rao', email: 'ananya@team.io', avatar_url: null },
+    { id: 'u-2', display_name: 'Neel Shah', email: 'neel.product@gmail.com', avatar_url: null },
+  ];
+
+  // Excludes self
+  const allEligible = filterWorkspaceMembersForDm(wsAMembers, 'u-me', '');
+  assert.deepEqual(allEligible.map((m) => m.id), ['u-1', 'u-2']);
+
+  // Matches display_name case-insensitively
+  const byName = filterWorkspaceMembersForDm(wsAMembers, 'u-me', 'ananya');
+  assert.deepEqual(byName.map((m) => m.id), ['u-1']);
+
+  // Matches email case-insensitively
+  const byEmail = filterWorkspaceMembersForDm(wsAMembers, 'u-me', 'PRODUCT@GMAIL');
+  assert.deepEqual(byEmail.map((m) => m.id), ['u-2']);
+
+  // Empty search result handling
+  assert.deepEqual(filterWorkspaceMembersForDm(wsAMembers, 'u-me', 'nonexistent-person'), []);
+});
+
+test('DM discovery: findExistingDmForUser and findExistingGroupDm locate 1:1 DMs and deduplicate group DMs', () => {
+  const u1 = { id: 'u-1', display_name: 'Alice', email: 'alice@a.com', avatar_url: null };
+  const u2 = { id: 'u-2', display_name: 'Bob', email: 'bob@a.com', avatar_url: null };
+
+  const conversations = [
+    {
+      id: 'ch-gen',
+      workspace_id: 'ws-a',
+      type: 'channel' as const,
+      name: 'general',
+      is_private: false,
+      created_by: 'u-me',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'dm-1on1-u1',
+      workspace_id: 'ws-a',
+      type: 'dm' as const,
+      name: 'Alice',
+      is_private: true,
+      created_by: 'u-me',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      other_user: u1,
+      other_users: [u1],
+    },
+    {
+      id: 'dm-group-u1-u2',
+      workspace_id: 'ws-a',
+      type: 'dm' as const,
+      name: 'Sprint Trio',
+      is_private: true,
+      created_by: 'u-me',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      other_user: u1,
+      other_users: [u1, u2],
+    },
+  ];
+
+  // Single 1:1 DM lookup finds u-1 only (not u-2 via group DM)
+  assert.equal(findExistingDmForUser(conversations, 'u-1')?.id, 'dm-1on1-u1');
+  assert.equal(findExistingDmForUser(conversations, 'u-2'), null);
+
+  // Exact participant set matches group DM regardless of selection order
+  assert.equal(findExistingGroupDm(conversations, ['u-2', 'u-1'])?.id, 'dm-group-u1-u2');
+  assert.equal(findExistingGroupDm(conversations, ['u-1', 'u-2', 'u-3']), null);
+  assert.equal(findExistingGroupDm(conversations, ['u-1']), null);
+});
+
+test('DM UI & Modal wiring: NewDmModal uses ChatModalShell and WorkspaceChatPage hoists modal across layouts', () => {
+  const newDmSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/NewDmModal.tsx'),
+    'utf8'
+  );
+  assert.equal(newDmSrc.includes('<ChatModalShell'), true);
+  assert.equal(newDmSrc.includes('filterWorkspaceMembersForDm'), true);
+  assert.equal(newDmSrc.includes('findExistingGroupDm'), true);
+  assert.equal(newDmSrc.includes('loadingMembers'), true);
+  assert.equal(newDmSrc.includes('membersError'), true);
+
+  const sidebarSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/ChatSidebar.tsx'),
+    'utf8'
+  );
+  assert.equal(sidebarSrc.includes('New Message'), true);
+  assert.equal(sidebarSrc.includes('Start a direct message'), true);
+  assert.equal(sidebarSrc.includes('onOpenNewDm'), true);
+
+  const pageSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/pages/WorkspaceChatPage.tsx'),
+    'utf8'
+  );
+  assert.equal(pageSrc.includes('onOpenNewDm'), true);
+  assert.equal(pageSrc.includes('<NewDmModal'), true);
+});
+
+test('DM names & avatars: resolves 1:1 DM participant name from profile/UUID and never exposes raw dm:/gdm:/UUID strings', () => {
+  const meId = '2ccfa7ca-888b-4255-a3d6-03314d027f5f';
+  const manaliId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const ananyaId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+  const rawDmKey = `dm:${meId}:${manaliId}`;
+
+  assert.equal(isInternalConversationIdentifier(rawDmKey), true);
+  assert.equal(isInternalConversationIdentifier('gdm:1234567890abcdef'), true);
+  assert.equal(isInternalConversationIdentifier(manaliId), true);
+  assert.equal(isInternalConversationIdentifier('Manali'), false);
+  assert.equal(sanitizeConversationLabel(rawDmKey, 'dm'), 'Direct Message');
+  assert.equal(extractDmOtherUserIdFromName(rawDmKey, meId), manaliId);
+
+  const members = [
+    { id: meId, display_name: 'Neel', email: 'neel@team.io', avatar_url: null },
+    {
+      id: manaliId,
+      display_name: 'Manali',
+      email: 'manali@team.io',
+      avatar_url: 'https://cdn.example.com/manali.png',
+    },
+    { id: ananyaId, display_name: 'Ananya', email: 'ananya@team.io', avatar_url: null },
+  ];
+
+  // 1. Even if DB row has raw `dm:<uuid1>:<uuid2>` name and empty other_users,
+  // excluding current user resolves Manali + her avatar cleanly
+  const raw1on1Conv = {
+    id: 'conv-dm-1',
+    workspace_id: 'ws-1',
+    type: 'dm' as const,
+    name: rawDmKey,
+    is_private: true,
+    created_by: meId,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    other_users: [{ id: meId, display_name: 'Neel', email: 'neel@team.io', avatar_url: null }],
+  };
+
+  const [resolved1on1] = enrichWorkspaceConversations([raw1on1Conv], meId, members);
+  assert.equal(resolved1on1.name, 'Manali');
+  assert.equal(resolved1on1.other_user?.id, manaliId);
+  assert.equal(resolved1on1.other_user?.avatar_url, 'https://cdn.example.com/manali.png');
+
+  // 2. Missing profile falls back cleanly to Direct Message (never dm:... or UUID)
+  const [missingProfileConv] = enrichWorkspaceConversations([raw1on1Conv], meId, []);
+  assert.equal(missingProfileConv.name, 'Direct Message');
+  assert.equal(missingProfileConv.name.includes('dm:'), false);
+  assert.equal(missingProfileConv.name.includes(manaliId), false);
+
+  // 3. Group DM with topic uses custom topic; without topic uses participant display names
+  const groupWithTopic = resolveDmConversationDisplay(
+    {
+      id: 'conv-gdm-1',
+      workspace_id: 'ws-1',
+      type: 'dm',
+      name: 'gdm:abcdef1234567890',
+      topic: 'Sprint 2 Sync',
+      is_private: true,
+      created_by: meId,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      other_users: [members[1], members[2]],
+    },
+    meId
+  );
+  assert.equal(groupWithTopic.name, 'Sprint 2 Sync');
+
+  const groupWithoutTopic = resolveDmConversationDisplay(
+    {
+      id: 'conv-gdm-2',
+      workspace_id: 'ws-1',
+      type: 'dm',
+      name: 'gdm:fedcba0987654321',
+      topic: null,
+      is_private: true,
+      created_by: meId,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      other_users: [members[1], members[2]],
+    },
+    meId
+  );
+  assert.equal(groupWithoutTopic.name, 'Manali, Ananya');
+
+  // 4. UI & Context wiring verify sanitization & peer avatar support
+  const contextSrc = readFileSync(resolve(FRONTEND_ROOT, 'src/context/ChatContext.tsx'), 'utf8');
+  assert.equal(contextSrc.includes('enrichWorkspaceConversations('), true);
+
+  const sidebarSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/ChatSidebar.tsx'),
+    'utf8'
+  );
+  assert.equal(sidebarSrc.includes('sanitizeConversationLabel'), true);
+  assert.equal(sidebarSrc.includes('dm.other_user?.avatar_url'), true);
+
+  const headerSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/ConversationHeader.tsx'),
+    'utf8'
+  );
+  assert.equal(headerSrc.includes('sanitizeConversationLabel'), true);
+  assert.equal(headerSrc.includes('activeConversation.other_user?.avatar_url'), true);
+
+  const drawerSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/ConversationDetailsDrawer.tsx'),
+    'utf8'
+  );
+  assert.equal(drawerSrc.includes('sanitizeConversationLabel'), true);
+
+  const composerSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/MessageComposer.tsx'),
+    'utf8'
+  );
+  assert.equal(composerSrc.includes('sanitizeConversationLabel'), true);
+
+  const listSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/MessageList.tsx'),
+    'utf8'
+  );
+  assert.equal(listSrc.includes('sanitizeConversationLabel'), true);
+
+  const forwardSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/ForwardMessageModal.tsx'),
+    'utf8'
+  );
+  assert.equal(forwardSrc.includes('sanitizeConversationLabel'), true);
+
+  const searchSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/ChatSearchModal.tsx'),
+    'utf8'
+  );
+  assert.equal(searchSrc.includes('sanitizeConversationLabel'), true);
 });

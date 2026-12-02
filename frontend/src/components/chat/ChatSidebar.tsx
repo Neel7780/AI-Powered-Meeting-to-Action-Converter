@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import { sanitizeConversationLabel } from '../../utils/chatHelpers';
 import CreateChannelModal from './CreateChannelModal';
 import NewDmModal from './NewDmModal';
 import BrowseChannelsModal from './BrowseChannelsModal';
@@ -26,9 +27,16 @@ interface ChatSidebarProps {
   onOpenSearch?: () => void;
   onOpenBrowseChannels?: () => void;
   onOpenCreateChannel?: () => void;
+  onOpenNewDm?: () => void;
 }
 
-export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpenBrowseChannels, onOpenCreateChannel }: ChatSidebarProps) {
+export default function ChatSidebar({
+  onSelectConversation,
+  onOpenSearch,
+  onOpenBrowseChannels,
+  onOpenCreateChannel,
+  onOpenNewDm,
+}: ChatSidebarProps) {
   const { user } = useAuth();
   const { currentWorkspace, currentRole } = useWorkspace();
   const {
@@ -46,9 +54,34 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
   const [filterText, setFilterText] = useState('');
   const [showChannels, setShowChannels] = useState(true);
   const [showDms, setShowDms] = useState(true);
+  const [failedDmAvatars, setFailedDmAvatars] = useState<Record<string, boolean>>({});
   const [showCreateChannelModal, setShowCreateChannelModal] = useState(false);
   const [showBrowseChannelsModal, setShowBrowseChannelsModal] = useState(false);
   const [showNewDmModal, setShowNewDmModal] = useState(false);
+
+  const openBrowseChannels = () => {
+    if (onOpenBrowseChannels) {
+      onOpenBrowseChannels();
+    } else {
+      setShowBrowseChannelsModal(true);
+    }
+  };
+
+  const openCreateChannel = () => {
+    if (onOpenCreateChannel) {
+      onOpenCreateChannel();
+    } else {
+      setShowCreateChannelModal(true);
+    }
+  };
+
+  const openNewMessage = () => {
+    if (onOpenNewDm) {
+      onOpenNewDm();
+    } else {
+      setShowNewDmModal(true);
+    }
+  };
 
   const channels = conversations.filter((c) => c.type === 'channel');
   const dms = conversations.filter((c) => c.type === 'dm');
@@ -75,7 +108,7 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
   return (
     <aside className="flex h-full w-full flex-col border-r border-white/[0.07] bg-[#070709] text-neutral-300 lg:w-64">
       {/* Workspace Chat Header */}
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.06] bg-[#09090c] px-4">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] bg-[#09090c] px-3.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="truncate text-[13px] font-semibold tracking-tight text-white">
@@ -89,25 +122,26 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
 
         <button
           type="button"
-          onClick={() => setShowNewDmModal(true)}
-          className="inline-flex size-8 items-center justify-center rounded-md border border-white/10 bg-white/[0.03] text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
-          title="New Direct Message"
-          aria-label="New Direct Message"
+          onClick={openNewMessage}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-white px-2.5 py-1.5 text-[11px] font-semibold text-black transition-colors hover:bg-neutral-200"
+          title="New Direct Message or Group Chat"
+          aria-label="New Message"
         >
           <SquarePen className="size-3.5" />
+          <span>New Message</span>
         </button>
       </div>
 
-      {/* Quick Search & Filter */}
+      {/* Quick Search, Actions & Filter */}
       <div className="space-y-2 border-b border-white/[0.05] p-3">
         {onOpenSearch && (
           <button
             type="button"
             onClick={onOpenSearch}
-            className="flex w-full items-center justify-between rounded-md border border-white/10 bg-[#0b0b0e] px-2.5 py-1.5 text-xs text-neutral-400 transition-colors hover:border-white/20 hover:bg-white/[0.04] hover:text-neutral-200"
+            className="flex w-full items-center justify-between rounded-md border border-white/10 bg-[#0b0b0e] px-2.5 py-1.5 text-xs text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.05] hover:text-white"
           >
             <span className="flex items-center gap-2">
-              <Search className="size-3.5 shrink-0 text-neutral-500" />
+              <Search className="size-3.5 shrink-0 text-neutral-400" />
               <span>Search messages</span>
             </span>
             <kbd className="hidden rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-neutral-500 sm:inline-block">
@@ -115,6 +149,25 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
             </kbd>
           </button>
         )}
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={openBrowseChannels}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-white/10 bg-[#0b0b0e] px-2 py-1.5 text-[11px] font-medium text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.05] hover:text-white"
+          >
+            <Compass className="size-3.5 shrink-0 text-neutral-400" />
+            <span className="truncate">Browse</span>
+          </button>
+          <button
+            type="button"
+            onClick={openCreateChannel}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-white/10 bg-[#0b0b0e] px-2 py-1.5 text-[11px] font-medium text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.05] hover:text-white"
+          >
+            <Plus className="size-3.5 shrink-0 text-neutral-400" />
+            <span className="truncate">New Channel</span>
+          </button>
+        </div>
 
         <div className="flex items-center rounded-md border border-white/[0.08] bg-[#0a0a0c] px-2.5 py-1.5 transition-colors focus-within:border-white/25 focus-within:ring-1 focus-within:ring-white/15">
           <Search className="size-3.5 shrink-0 text-neutral-500" />
@@ -180,7 +233,7 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
                 <div className="flex items-center gap-0.5">
                   <button
                     type="button"
-                    onClick={onOpenBrowseChannels ?? (() => setShowBrowseChannelsModal(true))}
+                    onClick={openBrowseChannels}
                     className="rounded p-1 text-neutral-500 transition-colors hover:bg-white/[0.06] hover:text-white"
                     title="Browse Public Channels"
                     aria-label="Browse Public Channels"
@@ -189,7 +242,7 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
                   </button>
                   <button
                     type="button"
-                    onClick={onOpenCreateChannel ?? (() => setShowCreateChannelModal(true))}
+                    onClick={openCreateChannel}
                     className="rounded p-1 text-neutral-500 transition-colors hover:bg-white/[0.06] hover:text-white"
                     title="Create Channel"
                     aria-label="Create Channel"
@@ -216,30 +269,27 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
                           key={channel.id}
                           type="button"
                           onClick={() => handleSelect(channel.id)}
-                          className={`group flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-[13px] transition-colors ${
-                            isActive
+                          className={`group flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-[13px] transition-colors ${isActive
                               ? 'border-white/[0.12] bg-white/[0.09] font-medium text-white'
                               : unread > 0
                                 ? 'border-transparent font-medium text-white hover:bg-white/[0.04]'
                                 : 'border-transparent text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-100'
-                          }`}
+                            }`}
                         >
                           <span className="flex min-w-0 items-center gap-2">
                             {channel.is_private ? (
                               <Lock
-                                className={`size-3.5 shrink-0 ${
-                                  isActive
+                                className={`size-3.5 shrink-0 ${isActive
                                     ? 'text-white'
                                     : 'text-neutral-500 group-hover:text-neutral-300'
-                                }`}
+                                  }`}
                               />
                             ) : (
                               <Hash
-                                className={`size-3.5 shrink-0 ${
-                                  isActive
+                                className={`size-3.5 shrink-0 ${isActive
                                     ? 'text-white'
                                     : 'text-neutral-500 group-hover:text-neutral-300'
-                                }`}
+                                  }`}
                               />
                             )}
                             <span className="truncate">{channel.name}</span>
@@ -262,11 +312,11 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
 
                   <button
                     type="button"
-                    onClick={onOpenBrowseChannels ?? (() => setShowBrowseChannelsModal(true))}
+                    onClick={openBrowseChannels}
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-neutral-500 transition-colors hover:bg-white/[0.04] hover:text-neutral-200"
                   >
                     <Compass className="size-3.5 text-neutral-500" />
-                    <span>Browse channels</span>
+                    <span>Browse Channels</span>
                   </button>
                 </div>
               )}
@@ -290,7 +340,7 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
 
                 <button
                   type="button"
-                  onClick={() => setShowNewDmModal(true)}
+                  onClick={openNewMessage}
                   className="rounded p-1 text-neutral-500 transition-colors hover:bg-white/[0.06] hover:text-white"
                   title="New Direct Message"
                   aria-label="Start Direct Message"
@@ -316,35 +366,51 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
                           : false;
                       const unread = unreadCounts[dm.id] || 0;
                       const isMuted = isConversationMuted(dm.id);
+                      const dmDisplayName = sanitizeConversationLabel(
+                        dm.name,
+                        'dm',
+                        isGroupDm ? 'Group Conversation' : 'Direct Message'
+                      );
+                      const peerAvatar = !isGroupDm ? dm.other_user?.avatar_url : null;
+                      const showPeerAvatar = Boolean(peerAvatar && !failedDmAvatars[dm.id]);
 
                       return (
                         <button
                           key={dm.id}
                           type="button"
                           onClick={() => handleSelect(dm.id)}
-                          className={`group flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-[13px] transition-colors ${
-                            isActive
+                          className={`group flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-[13px] transition-colors ${isActive
                               ? 'border-white/[0.12] bg-white/[0.09] font-medium text-white'
                               : unread > 0
                                 ? 'border-transparent font-medium text-white hover:bg-white/[0.04]'
                                 : 'border-transparent text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-100'
-                          }`}
+                            }`}
                         >
                           <span className="flex min-w-0 items-center gap-2">
                             <span className="relative shrink-0">
-                              <span
-                                className={`flex size-5 items-center justify-center rounded border text-[10px] font-semibold ${
-                                  isActive
-                                    ? 'border-white/25 bg-white text-black'
-                                    : 'border-white/10 bg-[#141418] text-neutral-200'
-                                }`}
-                              >
-                                {isGroupDm ? (
-                                  <Users className="size-3" />
-                                ) : (
-                                  dm.name?.charAt(0).toUpperCase() || 'U'
-                                )}
-                              </span>
+                              {showPeerAvatar ? (
+                                <img
+                                  src={peerAvatar || ''}
+                                  alt={dmDisplayName}
+                                  className="size-5 rounded border border-white/15 object-cover"
+                                  onError={() =>
+                                    setFailedDmAvatars((prev) => ({ ...prev, [dm.id]: true }))
+                                  }
+                                />
+                              ) : (
+                                <span
+                                  className={`flex size-5 items-center justify-center rounded border text-[10px] font-semibold ${isActive
+                                      ? 'border-white/25 bg-white text-black'
+                                      : 'border-white/10 bg-[#141418] text-neutral-200'
+                                    }`}
+                                >
+                                  {isGroupDm ? (
+                                    <Users className="size-3" />
+                                  ) : (
+                                    dmDisplayName.charAt(0).toUpperCase() || 'U'
+                                  )}
+                                </span>
+                              )}
                               {isOnline && (
                                 <span
                                   className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full border border-[#070709] bg-emerald-400"
@@ -352,7 +418,7 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
                                 />
                               )}
                             </span>
-                            <span className="truncate">{dm.name}</span>
+                            <span className="truncate">{dmDisplayName}</span>
                           </span>
 
                           <span className="flex shrink-0 items-center gap-1.5">
@@ -374,6 +440,15 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
                       );
                     })
                   )}
+
+                  <button
+                    type="button"
+                    onClick={openNewMessage}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-neutral-400 transition-colors hover:bg-white/[0.04] hover:text-white"
+                  >
+                    <Plus className="size-3.5 text-neutral-400" />
+                    <span>Start a direct message</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -395,25 +470,31 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpen
         </div>
       </div>
 
-      {/* Modals */}
-      <CreateChannelModal
-        isOpen={showCreateChannelModal}
-        onClose={() => setShowCreateChannelModal(false)}
-      />
+      {/* Standalone fallback modals when ChatSidebar is rendered without external handlers */}
+      {!onOpenCreateChannel && (
+        <CreateChannelModal
+          isOpen={showCreateChannelModal}
+          onClose={() => setShowCreateChannelModal(false)}
+        />
+      )}
 
-      <BrowseChannelsModal
-        isOpen={showBrowseChannelsModal}
-        onClose={() => setShowBrowseChannelsModal(false)}
-        onCreateChannel={() => {
-          setShowBrowseChannelsModal(false);
-          setShowCreateChannelModal(true);
-        }}
-      />
+      {!onOpenBrowseChannels && (
+        <BrowseChannelsModal
+          isOpen={showBrowseChannelsModal}
+          onClose={() => setShowBrowseChannelsModal(false)}
+          onCreateChannel={() => {
+            setShowBrowseChannelsModal(false);
+            openCreateChannel();
+          }}
+        />
+      )}
 
-      <NewDmModal
-        isOpen={showNewDmModal}
-        onClose={() => setShowNewDmModal(false)}
-      />
+      {!onOpenNewDm && (
+        <NewDmModal
+          isOpen={showNewDmModal}
+          onClose={() => setShowNewDmModal(false)}
+        />
+      )}
     </aside>
   );
 }
