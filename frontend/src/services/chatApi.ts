@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase';
 import { getApiUrl, requestApi } from '../lib/api';
+import { consumeSseChunk } from '../utils/sseParser';
 import type {
   ChatApiResponse,
   ChatRequestPayload,
@@ -38,6 +39,85 @@ export async function sendChatMessage(payload: ChatRequestPayload): Promise<Chat
   }
 
   return data as ChatApiResponse;
+}
+
+export interface ChatStreamHandlers {
+  onToken: (delta: string) => void;
+  onDone?: (response: ChatApiResponse) => void;
+}
+
+/**
+ * Stream a user query progressively from the Meeting Chatbot SSE endpoint.
+ */
+export async function sendChatMessageStream(
+  payload: ChatRequestPayload,
+  handlers: ChatStreamHandlers
+): Promise<ChatApiResponse> {
+  const token = await getSessionToken();
+
+  const res = await fetch(getApiUrl('/api/chat/message/stream'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${res.status}: Failed to stream answer`);
+  }
+
+  let sseBuffer = '';
+  let finalResponse: ChatApiResponse | null = null;
+
+  const handleEvent = (event: Record<string, unknown>) => {
+    if (event.type === 'token' && typeof event.delta === 'string') {
+      handlers.onToken(event.delta);
+    } else if (event.type === 'done' && typeof event.answer === 'string') {
+      finalResponse = {
+        answer: event.answer,
+        citations: Array.isArray(event.citations) ? (event.citations as ChatApiResponse['citations']) : [],
+        suggested_followups: Array.isArray(event.suggested_followups)
+          ? (event.suggested_followups as string[])
+          : [],
+        meeting_context_count:
+          typeof event.meeting_context_count === 'number' ? event.meeting_context_count : 0,
+        session_id: typeof event.session_id === 'string' ? event.session_id : payload.session_id,
+      };
+      handlers.onDone?.(finalResponse);
+    } else if (event.type === 'error') {
+      throw new Error(typeof event.detail === 'string' ? event.detail : 'Streaming failed');
+    }
+  };
+
+  if (!res.body) {
+    throw new Error('The response stream could not be opened. Please try again.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunkText = decoder.decode(value, { stream: true });
+      sseBuffer = consumeSseChunk(sseBuffer, chunkText, handleEvent);
+    }
+
+    consumeSseChunk(sseBuffer, decoder.decode(), handleEvent);
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (finalResponse) return finalResponse;
+  throw new Error('The response was interrupted. Please try again.');
 }
 
 /**

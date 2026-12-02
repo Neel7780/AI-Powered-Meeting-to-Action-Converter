@@ -96,3 +96,58 @@
 .chat-reply-table td {
   @apply border-t border-white/10;
 }
+
+[data-dashboard-theme="light"] .chat-reply {
+  color: var(--dashboard-ink, #1d1820);
+}
+
+[data-dashboard-theme="light"] .chat-reply :where(h1, h2, h3, h4, h5, h6, strong) {
+  color: var(--dashboard-ink, #1d1820);
+}
+
+[data-dashboard-theme="light"] .chat-reply li::marker {
+  color: var(--dashboard-accent, #784262);
+}
+
+[data-dashboard-theme="light"] .chat-reply :where(a) {
+  color: var(--dashboard-accent, #784262);
+}
+
+[data-dashboard-theme="light"] .chat-reply :where(a):hover {
+  color: var(--dashboard-action-hover, #62354d);
+}
+
+[data-dashboard-theme="light"] .chat-reply :where(blockquote) {
+  border-color: var(--dashboard-accent, #784262);
+  background-color: var(--dashboard-accent-soft, #f0e3ed);
+  color: var(--dashboard-ink, #1d1820);
+}
+
+[data-dashboard-theme="light"] .chat-reply :where(hr) {
+  border-color: var(--dashboard-line, #e5dce3);
+}
+
+[data-dashboard-theme="light"] .chat-reply :where(:not(pre) > code) {
+  background-color: var(--dashboard-subtle, #f4f0f3);
+  color: var(--dashboard-accent, #784262);
+}
+
+[data-dashboard-theme="light"] .chat-reply :where(pre) {
+  border-color: var(--dashboard-line, #e5dce3);
+  background-color: var(--dashboard-subtle, #f4f0f3);
+  color: var(--dashboard-ink, #1d1820);
+}
+
+[data-dashboard-theme="light"] .chat-reply-table {
+  border-color: var(--dashboard-line, #e5dce3);
+}
+
+[data-dashboard-theme="light"] .chat-reply-table th {
+  background-color: var(--dashboard-subtle, #f4f0f3);
+  color: var(--dashboard-ink, #1d1820);
+}
+
+[data-dashboard-theme="light"] .chat-reply-table td {
+  border-color: var(--dashboard-line, #e5dce3);
+  color: var(--dashboard-ink, #1d1820);
+}

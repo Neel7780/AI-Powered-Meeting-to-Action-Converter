@@ -49,6 +49,11 @@ def create_copilot_model(schema: type[BaseModel], *, include_raw: bool = False):
     return _structured(model, schema, include_raw, "bedrock", settings.BEDROCK_MODEL_ID)
 
 
+def create_copilot_stream_model(temperature: float = 0.1):
+    """Create bounded Bedrock streaming model matching copilot token and retry limits."""
+    return _create_bedrock_model(temperature, max_tokens=900, attempts=1)
+
+
 def _create_gemini_model(temperature: float):
     from langchain_google_genai import ChatGoogleGenerativeAI
 

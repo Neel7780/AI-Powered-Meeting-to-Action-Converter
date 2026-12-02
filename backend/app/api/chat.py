@@ -3,15 +3,17 @@
 from datetime import datetime, timezone
 import html
 import ipaddress
+import json
 import logging
 import re
 import socket
-from typing import Optional
+from typing import Any, Iterator, Optional
 from urllib.parse import urljoin, urlparse
 from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -39,7 +41,7 @@ from app.schemas.chat import (
     UpdateChannelRequest,
 )
 from app.services.github_chat import answer_github_question, chat_access, confirm_draft
-from app.services.llm.chat_assistant import answer_workspace_chat
+from app.services.llm.chat_assistant import answer_workspace_chat, stream_workspace_chat
 from app.services.llm.workspace_chat import answer_work_question
 
 logger = logging.getLogger(__name__)
@@ -145,26 +147,17 @@ def is_safe_url(target_url: str) -> bool:
         return False
 
 
-@router.post(
-    "/message",
-    response_model=ChatResponse,
-    status_code=status.HTTP_200_OK,
-    dependencies=[Depends(private_response)],
-    summary="Send a workspace, meeting, or GitHub chat message",
-)
-async def chat_message(
-    payload: ChatRequest,
-    user: CurrentUser = Depends(get_current_user),
-) -> ChatResponse:
-    """Submit a question to the workspace, meeting, or GitHub copilot.
+_STREAM_END = object()
 
-    Enforces workspace RBAC: users can only query workspaces they belong to.
-    Meeting queries are grounded in meeting transcripts, summaries, decisions, and confirmed tasks.
-    """
-    # 1. Enforce RBAC
+
+def _next_stream_event(iterator: Iterator[dict[str, Any]]):
+    return next(iterator, _STREAM_END)
+
+
+async def _validate_chat_request(payload: ChatRequest, user: CurrentUser) -> tuple[str, dict | None]:
+    """Enforce RBAC, meeting scoping visibility, non-empty query, and session ownership."""
     await run_in_threadpool(require_role, payload.workspace_id, WORKSPACE_ROLES, user)
 
-    # 2. If meeting_id is supplied, verify it belongs to this workspace and check visibility
     if payload.meeting_id:
         def _check_meeting_access():
             db = get_supabase_client()
@@ -209,10 +202,13 @@ async def chat_message(
         except Exception as exc:
             logger.debug("Meeting existence check fallback in dev: %s", exc)
 
-    # 3. Answer question
     query_clean = payload.query.strip()
+    if not query_clean:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Query cannot be empty or whitespace only",
+        )
 
-    # Validate session ownership and workspace scoping if session_id is provided
     session_row = None
     if payload.session_id:
         def _load_session():
@@ -226,7 +222,7 @@ async def chat_message(
             if not s_resp.data:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Chat session not found"
+                    detail="Chat session not found",
                 )
             row = s_resp.data[0]
             if (
@@ -235,11 +231,73 @@ async def chat_message(
             ):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied to this chat session"
+                    detail="Access denied to this chat session",
                 )
             return row
 
         session_row = await run_in_threadpool(_load_session)
+
+    return query_clean, session_row
+
+
+def _persist_chat_turn(
+    session_id: UUID | None,
+    session_row: dict | None,
+    query_clean: str,
+    response: ChatResponse,
+) -> None:
+    """Persist user + assistant turn to Supabase chat_messages and update session metadata."""
+    if not session_id:
+        return
+    response.session_id = session_id
+    try:
+        db = get_supabase_client()
+        db.table("chat_messages").insert({
+            "session_id": str(session_id),
+            "role": "user",
+            "content": query_clean,
+        }).execute()
+
+        citations_payload = [c.model_dump() for c in response.citations]
+        db.table("chat_messages").insert({
+            "session_id": str(session_id),
+            "role": "assistant",
+            "content": response.answer,
+            "citations": citations_payload,
+            "suggested_followups": response.suggested_followups,
+        }).execute()
+
+        if session_row and session_row.get("title") in ("New Conversation", "New Chat", ""):
+            title_candidate = query_clean[:32] + ("..." if len(query_clean) > 32 else "")
+            db.table("chat_sessions").update({
+                "title": title_candidate,
+                "updated_at": "now()",
+            }).eq("id", str(session_id)).execute()
+        else:
+            db.table("chat_sessions").update({
+                "updated_at": "now()",
+            }).eq("id", str(session_id)).execute()
+    except Exception as exc:
+        logger.warning("Optional chat persistence skipped: %s", exc)
+
+
+@router.post(
+    "/message",
+    response_model=ChatResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(private_response)],
+    summary="Send a workspace, meeting, or GitHub chat message",
+)
+async def chat_message(
+    payload: ChatRequest,
+    user: CurrentUser = Depends(get_current_user),
+) -> ChatResponse:
+    """Submit a question to the workspace, meeting, or GitHub copilot.
+
+    Enforces workspace RBAC: users can only query workspaces they belong to.
+    Meeting queries are grounded in meeting transcripts, summaries, decisions, and confirmed tasks.
+    """
+    query_clean, session_row = await _validate_chat_request(payload, user)
 
     try:
         if payload.mode == "workspace":
@@ -260,42 +318,9 @@ async def chat_message(
                 meeting_id=payload.meeting_id,
             )
 
-        # 4. If session_id provided in meetings mode, persist conversation turn in database
+        # If session_id provided in meetings mode, persist conversation turn in database
         if payload.session_id and payload.mode == "meetings":
-            response.session_id = payload.session_id
-
-            def _persist_turn():
-                db = get_supabase_client()
-                db.table("chat_messages").insert({
-                    "session_id": str(payload.session_id),
-                    "role": "user",
-                    "content": query_clean,
-                }).execute()
-
-                citations_payload = [c.model_dump() for c in response.citations]
-                db.table("chat_messages").insert({
-                    "session_id": str(payload.session_id),
-                    "role": "assistant",
-                    "content": response.answer,
-                    "citations": citations_payload,
-                    "suggested_followups": response.suggested_followups,
-                }).execute()
-
-                if session_row and session_row.get("title") in ("New Conversation", "New Chat", ""):
-                    title_candidate = query_clean[:32] + ("..." if len(query_clean) > 32 else "")
-                    db.table("chat_sessions").update({
-                        "title": title_candidate,
-                        "updated_at": "now()"
-                    }).eq("id", str(payload.session_id)).execute()
-                else:
-                    db.table("chat_sessions").update({
-                        "updated_at": "now()"
-                    }).eq("id", str(payload.session_id)).execute()
-
-            try:
-                await run_in_threadpool(_persist_turn)
-            except Exception as exc:
-                logger.warning("Optional chat persistence skipped: %s", exc)
+            await run_in_threadpool(_persist_chat_turn, payload.session_id, session_row, query_clean, response)
 
         return response
     except HTTPException:
@@ -306,6 +331,66 @@ async def chat_message(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Chat processing failed. Please try again.",
         ) from exc
+
+
+@router.post(
+    "/message/stream",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(private_response)],
+    summary="Stream grounded meeting copilot response progressively via Server-Sent Events",
+)
+async def chat_message_stream(
+    payload: ChatRequest,
+    user: CurrentUser = Depends(get_current_user),
+) -> StreamingResponse:
+    """Stream meeting copilot tokens via SSE so users see answers immediately."""
+    query_clean, session_row = await _validate_chat_request(payload, user)
+    if payload.mode != "meetings":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Streaming is only supported in meetings mode.",
+        )
+
+    event_iter = stream_workspace_chat(
+        workspace_id=payload.workspace_id,
+        user_id=user.id,
+        query=query_clean,
+        history=payload.history,
+        meeting_id=payload.meeting_id,
+    )
+    first_event = await run_in_threadpool(_next_stream_event, event_iter)
+
+    async def _event_generator():
+        try:
+            current = first_event
+            while current is not _STREAM_END:
+                if current.get("type") == "done":
+                    final_resp: ChatResponse = current["response"]
+                    await run_in_threadpool(
+                        _persist_chat_turn,
+                        payload.session_id,
+                        session_row,
+                        query_clean,
+                        final_resp,
+                    )
+                    done_payload = {"type": "done", **final_resp.model_dump(mode="json")}
+                    yield f"data: {json.dumps(done_payload)}\n\n"
+                else:
+                    yield f"data: {json.dumps(current)}\n\n"
+                current = await run_in_threadpool(_next_stream_event, event_iter)
+        except Exception as exc:
+            logger.error("Error streaming chat query: %s", type(exc).__name__)
+            yield f"data: {json.dumps({'type': 'error', 'detail': 'Chat processing failed. Please try again.'})}\n\n"
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get(
