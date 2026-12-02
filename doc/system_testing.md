@@ -16,6 +16,8 @@ This document presents the **System Testing Report** for **ActionPulse**, coveri
 While unit testing (`doc/testing_report.md`) and mutation testing (`doc/mutation_testing.md`) validate internal functions and assertion strength, **System Testing** validates the complete integrated application end-to-end from an external user's perspective—verifying inputs, outputs, API contracts, state transitions, role-based access control, database constraints, and user-story acceptance criteria across the React/Vite frontend, FastAPI backend, and PostgreSQL/SQLite schema.
 
 ### Test Execution & Verification Baseline
+
+The PASS labels refer to the cited automated checks, including mocked and SQLite-backed checks. Live services, manual browser acceptance, and actual notification delivery require separate verification.
 - **Backend End-to-End & Integration Test Suite (`backend/tests/`):**
   - Full CI/full-dependency baseline recorded on `main` (commit `db12453`, `doc/non_functional_testing_report.md`): **`491 passed, 4 skipped, 0 failed`** (`pytest tests -q`; the 4 skipped cases require live cloud keys such as `AWS_BEARER_TOKEN_BEDROCK` or `SUPABASE_ANON_KEY`).
   - Standalone offline subset verified locally in Python 3.13 (without optional LLM runtime packages `langchain_core`/`botocore`): **`112 passed, 2 skipped`** across `test_auth.py`, `test_cors.py`, `test_dates.py`, `test_parsers.py`, `test_caption_cleaner.py`, `test_email.py`, `test_no_ai_mode.py`, and `test_rls.py`.
@@ -176,16 +178,16 @@ Acceptance tests verify end-to-end user journeys against the **Given / When / Th
 | **FR-12 / FR-13** | Assignment emails, 24h reminders & idempotency | `BB-20` | `AT-13` | `test_email.py`, `test_e2e_sqlite.py` | **PASS** |
 | **FR-14 / FR-18** | Auth, password reset, workspace invites & member add | `BB-01`–`BB-03` | `AT-01`, `AT-02` | `test_auth.py`, `test_workspaces.py`, `workspaceInviteCode.test.mjs` | **PASS** |
 | **FR-15 / CR-02** | RBAC (`admin`/`organiser`/`member`) & private meeting isolation | `BB-03`, `BB-04`, `BB-15` | `AT-04` | `test_e2e_sqlite.py`, `test_meetings.py`, `test_rls.py` | **PASS** (offline SQLite/mocks) |
-| **FR-16** | Meeting history, summary, chapters & transcript view | `BB-04`, `BB-22` | `AT-12` | `test_summary_service.py`, `meetingLightThemeAndTitles.test.ts` | **PASS** |
-| **FR-17 / CR-03** | Web Push & 1-tap `wa.me` WhatsApp sharing | `BB-24` | `AT-14` | `followUpModal.test.ts` | **PASS** |
+| **FR-16** | Meeting history, summary, chapters & transcript view | `BB-04` | `AT-12` | `test_summary_service.py`, `meetingLightThemeAndTitles.test.ts` | **PASS** (automated checks) |
+| **FR-17 / CR-03** | Web Push & 1-tap `wa.me` WhatsApp sharing | `BB-24` | `AT-14` | `followUpModal.test.ts` | **PASS** (WhatsApp link); Web Push delivery pending |
 | **DR-04** | Confidential No-AI mode (0 LLM calls) | `BB-11` | `AT-03` | `test_no_ai_mode.py`, `test_e2e_sqlite.py` | **PASS** |
 
 ---
 
 ## 6. Known Gaps, Defect Observations & System Exit Criteria
 
-1. **Cloud-Dependent Checks (Skipped Offline):** `test_rls.py::test_rls_cross_workspace_isolation` and `test_e2e_sqlite.py::test_full_flow_live_bedrock` require live Supabase / AWS Bedrock credentials and are executed manually during staging verification prior to deployment.
+1. **Cloud-Dependent Checks (Skipped Offline):** `test_rls.py::test_rls_cross_workspace_isolation` and `test_e2e_sqlite.py::test_full_flow_live_bedrock` require live Supabase / AWS Bedrock credentials and remain pending in this report.
 2. **Frontend Dependency Requirement for `chatReply.test.mjs`:** Executing `frontend/tests/chatReply.test.mjs` requires `frontend/node_modules` (`react-markdown`) to be installed; the other 5 Node test suites (`28` assertions) execute standalone with zero external packages.
-3. **Sprint 1 & Release Exit Criteria Met:**
+3. **Offline Sprint 1 Exit Evidence:**
    - All core Vertical Slice workflows (Create Workspace → Invite → Create Meeting → Ingest Transcript → AI Extract → Review Gate → Kanban Board → Notifications) pass end-to-end on the schema-enforced SQLite twin (`test_e2e_sqlite.py`).
    - Hard security/compliance invariants (No-AI mode `409`, RBAC `403`, private meeting `404`, CORS origin check, `gitleaks` zero-secret CI gate) pass without regressions.
