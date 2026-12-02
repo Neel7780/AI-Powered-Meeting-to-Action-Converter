@@ -90,6 +90,7 @@ def get_workspace_slack_settings(workspace_id: str, db: Any | None = None) -> di
         or []
     )
     row = rows[0] if rows else {}
+    raw_hour = row.get("daily_digest_hour_utc")
     return {
         "workspace_id": workspace_id,
         "default_channel_id": row.get("default_channel_id"),
@@ -100,7 +101,7 @@ def get_workspace_slack_settings(workspace_id: str, db: Any | None = None) -> di
         "use_meeting_threads": bool(row.get("use_meeting_threads", True)),
         "allow_agent_slack_posts": bool(row.get("allow_agent_slack_posts", True)),
         "daily_digest_enabled": bool(row.get("daily_digest_enabled", False)),
-        "daily_digest_hour_utc": int(row.get("daily_digest_hour_utc", 9) or 9),
+        "daily_digest_hour_utc": int(raw_hour) if raw_hour is not None else 9,
     }
 
 
@@ -1140,7 +1141,9 @@ def process_slack_daily_digests() -> int:
     )
     queued = 0
     for row in settings_rows:
-        if now.hour < int(row.get("daily_digest_hour_utc") or 9):
+        raw_hour = row.get("daily_digest_hour_utc")
+        digest_hour = int(raw_hour) if raw_hour is not None else 9
+        if now.hour < digest_hour:
             continue
         ws_id = str(row["workspace_id"])
         if enqueue_outbox_event(

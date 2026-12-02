@@ -693,3 +693,98 @@ def test_app_mention_channel_scoping_and_im_privacy(monkeypatch: pytest.MonkeyPa
     assert len(public_posts) == 1 and public_posts[0]["ch"] == "D_ALICE_IM"
 
 
+def test_member_link_via_app_mention_and_suggested_confirm_dm(monkeypatch: pytest.MonkeyPatch):
+    db = SQLiteSupabase()
+    _patch_db(monkeypatch, db)
+    ws_id, _, _, member_id = _setup_workspace(monkeypatch, db)
+
+    monkeypatch.setattr("app.services.slack.identity.get_user_info", lambda _w, _u: None)
+    monkeypatch.setattr(
+        "app.services.slack.identity.send_dm",
+        lambda _w, suid, *, text, blocks=None: sent_dm_payloads.append({"u": suid, "blocks": blocks})
+        or {"ok": True, "ts": "1"},
+    )
+    sent_dm_payloads: list[dict] = []
+    ephemerals: list[str] = []
+    monkeypatch.setattr(
+        interactions,
+        "post_ephemeral",
+        lambda _w, _c, _u, *, text, thread_ts=None: ephemerals.append(text) or {"ok": True},
+    )
+    monkeypatch.setattr(
+        interactions,
+        "_send_ephemeral_feedback",
+        lambda _w, _c, _u, _r, text: ephemerals.append(text),
+    )
+
+    tc = TestClient(app)
+
+    # 1. Unlinked member verifies via @ActionPulse link CODE mention in channel
+    code = start_manual_link(ws_id, member_id)["code"]
+    evt_link = json.dumps({
+        "type": "event_callback",
+        "team_id": "T_ACME",
+        "event_id": "Ev_LINK_MENTION",
+        "event": {
+            "type": "app_mention",
+            "user": "U_EVE",
+            "channel": "C_ALLOWED",
+            "channel_type": "channel",
+            "ts": "170002.1",
+            "text": f"<@U_BOT> link {code}",
+        },
+    }).encode()
+    assert tc.post("/api/slack/events", content=evt_link, headers=_slack_headers(evt_link)).status_code == 200
+    assert any("verified and linked" in msg for msg in ephemerals)
+    row = (
+        db.table("slack_member_mappings")
+        .select("status, slack_user_id")
+        .eq("workspace_id", ws_id)
+        .eq("user_id", member_id)
+        .execute()
+        .data[0]
+    )
+    assert row["status"] == "verified"
+    assert row["slack_user_id"] == "U_EVE"
+
+    # 2. Reset member to admin-suggested state -> Send Confirm DM -> one-click Confirm Link button
+    db.table("slack_member_mappings").update({
+        "status": "suggested",
+        "match_source": "admin_suggested",
+        "verified_at": None,
+    }).eq("workspace_id", ws_id).eq("user_id", member_id).execute()
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=member_id, email="eve@acme.com")
+    try:
+        dm_res = tc.post(f"/api/workspaces/{ws_id}/slack/link/send-dm")
+        assert dm_res.status_code == 200
+        assert dm_res.json()["sent"] is True
+        btn_code = dm_res.json()["code"]
+        assert len(sent_dm_payloads) == 1 and sent_dm_payloads[0]["u"] == "U_EVE"
+
+        ephemerals.clear()
+        btn_payload = {
+            "type": "block_actions",
+            "team": {"id": "T_ACME"},
+            "user": {"id": "U_EVE"},
+            "channel": {"id": "D_EVE_DM"},
+            "response_url": "https://hooks.slack.com/actions/link",
+            "actions": [{"action_id": "confirm_personal_link", "value": btn_code}],
+        }
+        raw_btn = urlencode({"payload": json.dumps(btn_payload)}).encode()
+        assert tc.post("/api/slack/interactions", content=raw_btn, headers=_slack_headers(raw_btn)).status_code == 200
+        assert any("verified and linked" in msg for msg in ephemerals)
+        verified_row = (
+            db.table("slack_member_mappings")
+            .select("status")
+            .eq("workspace_id", ws_id)
+            .eq("user_id", member_id)
+            .execute()
+            .data[0]
+        )
+        assert verified_row["status"] == "verified"
+    finally:
+        app.dependency_overrides.clear()
+
+
+
