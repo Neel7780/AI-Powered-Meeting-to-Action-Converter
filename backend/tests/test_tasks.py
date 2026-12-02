@@ -159,16 +159,50 @@ class MockQuery:
         return MagicMock(data=self._data)
 
 
+def test_update_task_status_preserves_private_meeting_access_for_admin():
+    workspace_id, task_id, meeting_id, organiser_id = (str(uuid4()) for _ in range(4))
+    db = MagicMock()
+    tables = {
+        name: MagicMock() for name in ("tasks", "meetings", "meeting_participants", "task_assignees")
+    }
+    db.table.side_effect = tables.__getitem__
+    tables["tasks"].select.return_value = MockQuery([{"meeting_id": meeting_id}])
+    tables["meetings"].select.return_value = MockQuery([
+        {"id": meeting_id, "visibility": "private", "organiser_id": organiser_id}
+    ])
+    for table in ("meeting_participants", "task_assignees"):
+        query = tables[table].select.return_value
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value.data = []
+
+    app.dependency_overrides[get_current_user] = mock_user
+    try:
+        with patch("app.api.tasks.require_role", return_value="admin"), \
+             patch("app.api.tasks.get_supabase_client", return_value=db):
+            response = client.patch(
+                f"/api/workspaces/{workspace_id}/tasks/{task_id}/status", json={"status": "done"}
+            )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 404
+    tables["tasks"].update.assert_not_called()
+
+
 def test_update_task_status_prereq_blocking():
     app.dependency_overrides[get_current_user] = mock_user
     ws_id = str(uuid4())
     t1_id = str(uuid4())
     t2_id = str(uuid4())
 
-    target_mock = {"id": t2_id, "workspace_id": ws_id, "status": "blocked", "blocked_by": t1_id}
+    target_mock = {"id": t2_id, "meeting_id": str(uuid4()), "status": "blocked", "blocked_by": t1_id}
     prereq_mock = {"id": t1_id, "workspace_id": ws_id, "status": "in_progress", "blocked_by": None}
 
-    with patch("app.api.tasks.require_role", return_value="member"),          patch("app.api.tasks.get_supabase_client") as mock_db_getter:
+    with (
+        patch("app.api.tasks.require_role", return_value="admin"),
+        patch("app.api.tasks.get_supabase_client") as mock_db_getter,
+    ):
 
         mock_db = MagicMock()
         mock_db_getter.return_value = mock_db
@@ -187,6 +221,8 @@ def test_update_task_status_prereq_blocking():
                     sel_mock.eq.side_effect = mock_eq
                     return sel_mock
                 table_mock.select.side_effect = mock_select
+            elif name == "meetings":
+                table_mock.select.return_value = MockQuery([{"visibility": "workspace"}])
             return table_mock
 
         mock_db.table.side_effect = mock_table
@@ -206,9 +242,12 @@ def test_update_task_status_done_unblocks_downstream():
     ws_id = str(uuid4())
     t1_id = str(uuid4())
 
-    target_mock = {"id": t1_id, "workspace_id": ws_id, "status": "in_progress", "blocked_by": None}
+    target_mock = {"id": t1_id, "meeting_id": str(uuid4()), "status": "in_progress", "blocked_by": None}
 
-    with patch("app.api.tasks.require_role", return_value="member"),          patch("app.api.tasks.get_supabase_client") as mock_db_getter:
+    with (
+        patch("app.api.tasks.require_role", return_value="member"),
+        patch("app.api.tasks.get_supabase_client") as mock_db_getter,
+    ):
 
         mock_db = MagicMock()
         mock_db_getter.return_value = mock_db
@@ -222,6 +261,10 @@ def test_update_task_status_done_unblocks_downstream():
                     return sel_mock
                 table_mock.select.side_effect = mock_select
                 table_mock.update.side_effect = lambda payload: MockQuery([{"id": t1_id}])
+            elif name == "meetings":
+                table_mock.select.return_value = MockQuery([{"visibility": "workspace"}])
+            elif name == "task_assignees":
+                table_mock.select.return_value = MockQuery([{"task_id": t1_id}])
             return table_mock
 
         mock_db.table.side_effect = mock_table
@@ -235,6 +278,7 @@ def test_update_task_status_done_unblocks_downstream():
         assert data["id"] == t1_id
         assert data["status"] == "done"
         assert data["completed_at"] is not None
+        assert data["unblocked_tasks_count"] == 1
 
     app.dependency_overrides.clear()
 

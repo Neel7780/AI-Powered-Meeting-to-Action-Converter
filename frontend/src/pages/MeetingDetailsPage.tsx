@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useMeetingResource } from '../hooks/useMeetingResource';
 import { requestApi } from '../lib/api';
 import { supabase } from '../lib/supabase';
-import { canAdministerWorkspace, canOrganise } from '../lib/workspaceRoles';
+import { canAdministerWorkspace, canMoveTask, canOrganise } from '../lib/workspaceRoles';
 import { loadMeeting, meetingDate } from '../services/meetingNavigation';
 import type { MeetingSummaryData } from '../types/meetingDetails';
 import { MeetingOverview } from '../components/meetings/MeetingOverview';
@@ -23,7 +23,7 @@ const tabs = [
 type Tab = typeof tabs[number][0];
 type MeetingData = Awaited<ReturnType<typeof loadMeeting>>;
 
-function MeetingWorkspace({ data, reload }: { data: MeetingData; reload: () => Promise<void> }) {
+function MeetingWorkspace({ data, reload, userId }: { data: MeetingData; reload: () => Promise<void>; userId: string }) {
   const navigate = useNavigate();
   const { meeting, tasks, role } = data;
   const canManage = canOrganise(role);
@@ -192,7 +192,11 @@ function MeetingWorkspace({ data, reload }: { data: MeetingData; reload: () => P
         excerpt={sourceSuggestion?.source_excerpt ?? tasks.find((task) => task.id === searchParams.get('task'))?.source_excerpt}
         onBackToReview={sourceSuggestion && availableTabs.some(([id]) => id === 'review') ? () => setTab('review') : undefined}
         onRefresh={reload} onTab={setTab} />}
-      {tab === 'tasks' && <MeetingTasks tasks={tasks} onRefresh={reload} onAssignTask={canManage ? () => setTab('review') : undefined} />}
+      {tab === 'tasks' && (
+        <MeetingTasks tasks={tasks} onRefresh={reload}
+          canMoveTask={(task) => canMoveTask(role, userId, task.task_assignees)}
+          onAssignTask={canManage ? () => setTab('review') : undefined} />
+      )}
       {(tab === 'review' || reviewOpened) && canReview && !processing && (
         <div hidden={tab !== 'review'}>
           <MeetingReview meetingId={meeting.id} workspaceId={meeting.workspace_id} onChanged={reload}
@@ -243,5 +247,5 @@ function MeetingDetails({ id, userId }: { id: string; userId: string }) {
       <MeetingPreparation title="Loading meeting" description="Getting your meeting details." />
     </div>
   );
-  return <MeetingWorkspace data={data} reload={reload} />;
+  return <MeetingWorkspace data={data} reload={reload} userId={userId} />;
 }
