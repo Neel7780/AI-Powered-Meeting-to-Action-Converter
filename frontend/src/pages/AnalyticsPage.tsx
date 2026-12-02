@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { BarChart3, RefreshCw, AlertCircle, LoaderCircle } from 'lucide-react';
+import { RefreshCw, AlertCircle, LoaderCircle } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import {
   fetchWorkspaceAnalytics,
@@ -7,15 +7,22 @@ import {
 } from '../services/analyticsApi';
 import { KpiCards } from '../components/analytics/KpiCards';
 import { MemberEvaluationTable } from '../components/analytics/MemberEvaluationTable';
-import { TaskBreakdownSection } from '../components/analytics/TaskBreakdownSection';
+import { MeetingFollowThrough, TaskBreakdownSection } from '../components/analytics/TaskBreakdownSection';
 import { BottleneckSection } from '../components/analytics/BottleneckSection';
-import { Button } from '../components/ui/button';
+import { canOrganise } from '../lib/workspaceRoles';
+import '../components/analytics/analytics.css';
+
+const timeframes = { '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days', all: 'All time' } as const;
+type Timeframe = keyof typeof timeframes;
+const views = { overview: 'Overview', meetings: 'Meetings', team: 'Team workload' } as const;
+type View = keyof typeof views;
 
 export default function AnalyticsPage() {
   const { currentWorkspace, currentRole } = useWorkspace();
   const workspaceId = currentWorkspace?.id;
 
-  const [timeframe, setTimeframe] = useState<string>('30d');
+  const [timeframe, setTimeframe] = useState<Timeframe>('30d');
+  const [view, setView] = useState<View>('overview');
   const [data, setData] = useState<WorkspaceAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -59,82 +66,97 @@ export default function AnalyticsPage() {
     return () => activeRequest.current?.abort();
   }, [loadAnalytics]);
 
+  const canViewTeam = canOrganise(currentRole || visibleData?.user_role || '');
+  const activeView = view === 'team' && !canViewTeam ? 'overview' : view;
+  const allowedViews = (Object.keys(views) as View[]).filter((item) => item !== 'team' || canViewTeam);
+
   return (
-    <div className="space-y-6 max-w-7xl mx-auto px-4 sm:px-6 py-6">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-5">
+    <div className="analytics-page">
+      <header className="analytics-header">
         <div>
-          <div className="flex items-center gap-2.5">
-            <div className="flex size-9 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-              <BarChart3 className="size-5" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-white">
-                Analytics
-              </h1>
-              <p className="text-xs text-neutral-400 mt-0.5">
-                Track completion, overdue work, and team progress.
-              </p>
-            </div>
-          </div>
+          <h1>Analytics</h1>
+          <p className="analytics-muted">Task progress and follow-through for {currentWorkspace?.name || 'your workspace'}.</p>
         </div>
 
-        {/* Controls: Timeframe Filter + Refresh */}
-        <div className="flex items-center gap-2.5 self-start sm:self-auto">
-          {/* Timeframe Pills */}
-          <div className="flex rounded-lg border border-white/10 bg-white/[0.03] p-1 text-xs">
-            {(['7d', '30d', '90d', 'all'] as const).map((tf) => (
-              <button
-                key={tf}
-                onClick={() => setTimeframe(tf)}
-                className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                  timeframe === tf
-                    ? 'bg-white/15 text-white shadow-sm'
-                    : 'text-neutral-400 hover:text-white'
-                }`}
-              >
-                {tf === '7d' ? '7 Days' : tf === '30d' ? '30 Days' : tf === '90d' ? '90 Days' : 'All Time'}
-              </button>
-            ))}
-          </div>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => loadAnalytics(true)}
+        <div className="analytics-controls">
+          <label className="analytics-period">
+            <span>Tasks created</span>
+            <select
+              value={timeframe}
+              disabled={!workspaceId}
+              onChange={(event) => setTimeframe(event.target.value as Timeframe)}
+            >
+              {(Object.keys(timeframes) as Timeframe[]).map((period) => (
+                <option key={period} value={period}>{timeframes[period]}</option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="analytics-refresh"
+            onClick={() => void loadAnalytics(true)}
             disabled={loading || refreshing || !workspaceId}
-            className="border border-white/10 bg-white/[0.03] hover:bg-white/[0.07] text-neutral-300"
+            aria-label={refreshing ? 'Refreshing analytics' : 'Refresh analytics'}
           >
-            <RefreshCw className={`size-3.5 mr-1.5 ${refreshing ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+            <RefreshCw size={16} aria-hidden="true" className={refreshing ? 'motion-safe:animate-spin' : undefined} />
+          </button>
         </div>
+      </header>
+
+      <nav className="analytics-nav" aria-label="Analytics views">
+        {allowedViews.map((item) => (
+          <button key={item} type="button" aria-pressed={activeView === item} onClick={() => setView(item)}>
+            {views[item]}
+          </button>
+        ))}
+      </nav>
+
+      <div className="analytics-content" aria-busy={loading || refreshing}>
+        {loading && (
+          <p className="analytics-panel analytics-state" role="status">
+            <LoaderCircle size={18} className="motion-safe:animate-spin" aria-hidden="true" /> Loading analytics…
+          </p>
+        )}
+        {error && (
+          <div className="analytics-panel analytics-state" role="alert">
+            <AlertCircle size={18} aria-hidden="true" />
+            <span>{error}</span>
+            <button type="button" className="analytics-link" onClick={() => void loadAnalytics(true)}>Try again</button>
+          </div>
+        )}
+        {!workspaceId && !loading && <p className="analytics-panel analytics-state">Select a workspace to view analytics.</p>}
+        {!loading && visibleData && (
+          <>
+            {activeView === 'overview' && (
+              visibleData.kpis.total_tasks === 0 ? (
+                <section className="analytics-panel analytics-section">
+                  <h2>No tasks in this date range</h2>
+                  <p className="analytics-muted">
+                    {timeframe === 'all'
+                      ? 'Analytics will appear once this workspace has tasks.'
+                      : 'Try All time to include tasks created earlier.'}
+                  </p>
+                  {timeframe !== 'all' && (
+                    <button type="button" className="analytics-link mt-3" onClick={() => setTimeframe('all')}>View all time</button>
+                  )}
+                </section>
+              ) : (
+                <>
+                  <KpiCards kpis={visibleData.kpis} />
+                  <div className="analytics-overview-grid">
+                    <TaskBreakdownSection kpis={visibleData.kpis} />
+                    <BottleneckSection bottlenecks={visibleData.bottlenecks} />
+                  </div>
+                </>
+              )
+            )}
+            {activeView === 'meetings' && <MeetingFollowThrough meetingYield={visibleData.meeting_yield} />}
+            {activeView === 'team' && (
+              <MemberEvaluationTable memberEvaluations={visibleData.member_evaluations ?? []} />
+            )}
+          </>
+        )}
       </div>
-
-      {loading && !refreshing && (
-        <div className="flex items-center gap-2 text-xs text-neutral-400">
-          <LoaderCircle className="size-3.5 animate-spin text-indigo-400" />
-          <span>Synchronizing analytics from meetings and task boards…</span>
-        </div>
-      )}
-
-      {error && (
-        <div className="rounded-lg border border-rose-500/20 bg-rose-500/10 p-3 text-xs text-rose-300 flex items-center gap-2">
-          <AlertCircle className="size-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {!workspaceId && !loading && <p className="text-sm text-neutral-400">Select a workspace to view analytics.</p>}
-      {visibleData && (
-        <>
-          <KpiCards kpis={visibleData.kpis} />
-          <MemberEvaluationTable memberEvaluations={visibleData.member_evaluations} userRole={currentRole || visibleData.user_role} />
-          <TaskBreakdownSection statusBreakdown={visibleData.kpis.status_breakdown}
-            priorityBreakdown={visibleData.kpis.priority_breakdown} meetingYield={visibleData.meeting_yield} />
-          <BottleneckSection bottlenecks={visibleData.bottlenecks} />
-        </>
-      )}
     </div>
   );
 }
