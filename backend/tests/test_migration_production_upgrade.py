@@ -182,3 +182,28 @@ def test_workspace_invite_codes_migration_security():
     assert "grant execute on function public.service_join_workspace_by_code(uuid, text) to service_role;" in sql_lower
     assert "grant execute on function public.service_get_workspace_invite_code(uuid, uuid) to service_role;" in sql_lower
     assert "grant execute on function public.service_regenerate_workspace_invite_code(uuid, uuid) to service_role;" in sql_lower
+
+
+def test_group_dm_participant_key_and_atomic_rpc_migration():
+    """Verify 20261203000000 migration adds canonical key, unique index, advisory lock, atomic inserts, and least-privilege grants."""
+    mig = MIGRATIONS_DIR / "20261203000000_group_dm_participant_key_and_atomic_rpc.sql"
+    assert mig.exists(), f"Missing {mig}"
+
+    sql_lower = mig.read_text(encoding="utf-8").lower()
+    assert "begin;" not in sql_lower
+    assert "commit;" not in sql_lower
+    assert "add column if not exists participant_key text" in sql_lower
+    assert "create unique index if not exists conversations_workspace_group_dm_participant_key_uq" in sql_lower
+    assert "on public.conversations (workspace_id, participant_key)" in sql_lower
+    assert "private.canonical_group_participant_key" in sql_lower
+    assert "private.get_or_create_group_dm_for_user" in sql_lower
+    assert "pg_advisory_xact_lock" in sql_lower
+    assert "on conflict (workspace_id, participant_key)" in sql_lower
+    assert "grant  execute on function public.get_or_create_group_dm_conversation(uuid, uuid[], text) to authenticated, service_role;" in sql_lower
+    assert "revoke execute on function public.service_get_or_create_group_dm_conversation(uuid, uuid, uuid[], text) from public, anon, authenticated;" in sql_lower
+    assert "grant  execute on function public.service_get_or_create_group_dm_conversation(uuid, uuid, uuid[], text) to service_role;" in sql_lower
+    # Custom topic must not be included in participant_key
+    assert "v_participant_key := 'gdm:' || array_to_string(v_sorted_texts, ':');" in sql_lower
+    # Both backfill and legacy RPC lookup must filter on is_private = true to match CHECK constraint
+    assert "and c.is_private = true\n    and c.participant_key is null" in sql_lower
+    assert "and c.type = 'dm'\n     and c.is_private = true" in sql_lower

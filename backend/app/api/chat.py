@@ -1647,6 +1647,12 @@ def search_workspace_messages(
     return results
 
 
+def _canonical_group_participant_key(participant_ids: list[str]) -> str:
+    """Build deterministic canonical key from sorted, unique lowercase participant IDs."""
+    sorted_ids = sorted({str(uid).strip().lower() for uid in participant_ids if str(uid).strip()})
+    return "gdm:" + ":".join(sorted_ids)
+
+
 @router.post(
     "/workspaces/{workspace_id}/group-conversations",
     response_model=GroupConversationResponse,
@@ -1658,14 +1664,14 @@ def create_group_conversation(
     payload: CreateGroupConversationRequest,
     user: CurrentUser = Depends(get_current_user),
 ) -> GroupConversationResponse:
-    """Create a private group direct message conversation between 3+ workspace members."""
-    from uuid import uuid4
+    """Atomically get or create a private group DM between 3+ workspace members via DB RPC."""
     require_role(workspace_id, WORKSPACE_ROLES, user)
     db = get_supabase_client()
     ws_id_str = str(workspace_id)
+    caller_id_str = str(user.id).lower()
 
-    # Clean & deduplicate participant IDs, ensuring caller is included
-    all_member_ids = list({str(user.id)} | {str(pid) for pid in payload.participant_ids})
+    # Clean, deduplicate, and sort participant IDs canonically, ensuring caller is included
+    all_member_ids = sorted({caller_id_str} | {str(pid).lower() for pid in payload.participant_ids})
     if len(all_member_ids) < 3:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1680,96 +1686,77 @@ def create_group_conversation(
         .in_("user_id", all_member_ids)
         .execute()
     )
-    valid_members = {r["user_id"] for r in (wm_resp.data or [])}
+    valid_members = {str(r["user_id"]).lower() for r in (wm_resp.data or [])}
     missing_members = set(all_member_ids) - valid_members
     if missing_members:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Some participants are not members of this workspace: {list(missing_members)}",
+            detail=f"Some participants are not members of this workspace: {sorted(missing_members)}",
         )
 
-    group_name = f"gdm:{uuid4().hex[:16]}"
+    # Custom name is stored on topic only; deduplication relies strictly on sorted participant set
     custom_topic = payload.name.strip() if payload.name and payload.name.strip() else None
-    target_member_set = set(all_member_ids)
 
-    # Prevent duplicate group DMs for the exact same set of participants in this workspace
-    existing_dms_resp = (
-        db.table("conversations")
-        .select("id, workspace_id, type, name, topic, is_private, created_by, created_at")
-        .eq("workspace_id", ws_id_str)
-        .eq("type", "dm")
-        .execute()
-    )
-    existing_dm_rows = existing_dms_resp.data or []
-    if existing_dm_rows:
-        existing_dm_ids = [str(r["id"]) for r in existing_dm_rows]
-        existing_cm_resp = (
-            db.table("conversation_members")
-            .select("conversation_id, user_id")
-            .in_("conversation_id", existing_dm_ids)
-            .execute()
-        )
-        members_by_conv: dict[str, set[str]] = {}
-        for row in (existing_cm_resp.data or []):
-            members_by_conv.setdefault(str(row["conversation_id"]), set()).add(str(row["user_id"]))
-        for existing_conv in existing_dm_rows:
-            cid_existing = str(existing_conv["id"])
-            if members_by_conv.get(cid_existing) == target_member_set:
-                p_resp = (
-                    db.table("profiles")
-                    .select("id, display_name, email")
-                    .in_("id", all_member_ids)
-                    .execute()
-                )
-                return GroupConversationResponse(
-                    id=UUID(cid_existing),
-                    workspace_id=workspace_id,
-                    type="dm",
-                    name=_resolve_dm_label(existing_conv, p_resp.data or [], str(user.id)),
-                    is_private=True,
-                    participant_ids=[UUID(uid) for uid in all_member_ids],
-                    created_by=UUID(str(existing_conv.get("created_by") or user.id)),
-                    created_at=existing_conv["created_at"],
-                )
+    try:
+        rpc_resp = db.rpc(
+            "service_get_or_create_group_dm_conversation",
+            {
+                "p_workspace_id": ws_id_str,
+                "p_creator_id": caller_id_str,
+                "p_participant_ids": all_member_ids,
+                "p_custom_name": custom_topic,
+            },
+        ).execute()
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "service_get_or_create_group_dm_conversation" in msg and (
+            "pgrst202" in msg or "42883" in msg or "could not find" in msg or "does not exist" in msg
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Atomic group DM creation requires the latest database migration to be applied.",
+            ) from exc
+        if "not members of this workspace" in msg or "at least 2 other workspace members" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        if "unauthorized" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Unauthorized for workspace",
+            ) from exc
+        logger.error("create_group_conversation RPC failed for workspace %s: %s", ws_id_str, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create group conversation",
+        ) from exc
 
-    # Insert conversation
-    c_resp = (
-        db.table("conversations")
-        .insert({
-            "workspace_id": ws_id_str,
-            "type": "dm",
-            "name": group_name,
-            "topic": custom_topic,
-            "is_private": True,
-            "created_by": str(user.id),
-        })
-        .execute()
-    )
-    if not c_resp.data:
+    rpc_payload = rpc_resp.data
+    if isinstance(rpc_payload, list):
+        rpc_payload = rpc_payload[0] if rpc_payload else None
+    if not isinstance(rpc_payload, dict) or not rpc_payload.get("id"):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create group conversation",
         )
-    new_conv = c_resp.data[0]
-    conv_id = new_conv["id"]
 
-    # Insert all conversation members
-    member_rows = [
-        {"conversation_id": conv_id, "user_id": uid}
-        for uid in all_member_ids
+    conv_id = str(rpc_payload["id"])
+    resolved_member_ids = [
+        str(uid).lower()
+        for uid in (rpc_payload.get("participant_ids") or all_member_ids)
     ]
-    db.table("conversation_members").insert(member_rows).execute()
 
     p_resp = (
         db.table("profiles")
         .select("id, display_name, email")
-        .in_("id", all_member_ids)
+        .in_("id", resolved_member_ids)
         .execute()
     )
     resolved_name = _resolve_dm_label(
-        {"topic": custom_topic, "name": group_name},
+        {"topic": rpc_payload.get("topic"), "name": rpc_payload.get("name")},
         p_resp.data or [],
-        str(user.id),
+        caller_id_str,
     )
 
     return GroupConversationResponse(
@@ -1778,9 +1765,9 @@ def create_group_conversation(
         type="dm",
         name=resolved_name,
         is_private=True,
-        participant_ids=[UUID(uid) for uid in all_member_ids],
-        created_by=user.id,
-        created_at=new_conv["created_at"],
+        participant_ids=[UUID(uid) for uid in resolved_member_ids],
+        created_by=UUID(str(rpc_payload.get("created_by") or user.id)),
+        created_at=rpc_payload["created_at"],
     )
 
 
