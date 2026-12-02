@@ -26,13 +26,14 @@ import {
 } from 'lucide-react';
 import type { ActivityItem, ActivityMessageItem } from '../../types/activity';
 import { fetchActivityThread } from '../../services/activityService';
+import { getTaskBoardStatus, taskBoardStatuses, taskBoardStatusLabels, type TaskBoardStatus } from '@/lib/taskBoardStatus';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import { Button } from '../ui/button';
 
 interface ActivityDetailPaneProps {
   activity: ActivityItem | null;
   onSendMessage?: (text: string) => Promise<ActivityMessageItem | void>;
-  onUpdateTaskStatus?: (taskId: string, newStatus: 'todo' | 'in_progress' | 'blocked' | 'done') => Promise<void>;
+  onUpdateTaskStatus?: (taskId: string, newStatus: TaskBoardStatus) => Promise<void>;
   onBackMobile?: () => void;
 }
 
@@ -231,7 +232,7 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
     }
   };
 
-  const handleStatusChange = async (st: 'todo' | 'in_progress' | 'blocked' | 'done') => {
+  const handleStatusChange = async (st: TaskBoardStatus) => {
     if (!activity.meta?.taskId || updatingStatus) return;
     if (activity.meta.taskStatus === st) return;
     setUpdatingStatus(true);
@@ -532,8 +533,8 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
 
               {/* Status Switcher Buttons */}
               <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-black/40 p-1">
-                {(['todo', 'in_progress', 'blocked', 'done'] as const).map((st) => {
-                  const isActive = (activity.meta?.taskStatus || 'in_progress') === st;
+                {taskBoardStatuses.map((st) => {
+                  const isActive = getTaskBoardStatus(activity.meta?.taskStatus ?? 'todo') === st;
                   return (
                     <button
                       key={st}
@@ -548,7 +549,7 @@ export const ActivityDetailPane: React.FC<ActivityDetailPaneProps> = ({
                           : 'text-neutral-400 hover:text-white'
                       } ${updatingStatus ? 'opacity-50 cursor-not-allowed' : ''}`}
                     >
-                      {st.replace('_', ' ')}
+                      {taskBoardStatusLabels[st]}
                     </button>
                   );
                 })}

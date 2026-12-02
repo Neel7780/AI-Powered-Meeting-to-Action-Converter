@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, Quote, ChevronDown, CheckCircle2, Clock, Link as LinkIcon, Bot, GitFork, MessageSquare } from 'lucide-react';
+import { getTaskBoardStatus, taskBoardStatuses, taskBoardStatusLabels, type TaskBoardStatus, type TaskStatus } from '@/lib/taskBoardStatus';
 import { WhatsAppShareButton } from './WhatsAppShareButton';
 
-export type TaskStatus = 'todo' | 'in_progress' | 'blocked' | 'done';
+export type { TaskStatus } from '@/lib/taskBoardStatus';
 export type TaskPriority = 'low' | 'normal' | 'high' | 'urgent';
 
 export interface TaskAssigneeProfile {
@@ -55,39 +56,6 @@ export interface KanbanCardProps {
   isUpdating?: boolean;
 }
 
-const priorityConfig: Record<
-  TaskPriority,
-  { label: string; badgeClass: string; dotClass: string }
-> = {
-  urgent: {
-    label: 'Urgent',
-    badgeClass: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-500/15 dark:text-red-400 dark:border-red-500/30',
-    dotClass: 'bg-red-500',
-  },
-  high: {
-    label: 'High',
-    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-400 dark:border-amber-500/30',
-    dotClass: 'bg-amber-500',
-  },
-  normal: {
-    label: 'Normal',
-    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-neutral-800 dark:text-neutral-300 dark:border-neutral-700',
-    dotClass: 'bg-slate-400 dark:bg-neutral-400',
-  },
-  low: {
-    label: 'Low',
-    badgeClass: 'bg-slate-50 text-slate-500 border-slate-200 dark:bg-neutral-900 dark:text-neutral-500 dark:border-neutral-800',
-    dotClass: 'bg-slate-300 dark:bg-neutral-600',
-  },
-};
-
-const statusOptions: { value: TaskStatus; label: string }[] = [
-  { value: 'todo', label: 'To Do' },
-  { value: 'in_progress', label: 'In Progress' },
-  { value: 'blocked', label: 'Blocked' },
-  { value: 'done', label: 'Done' },
-];
-
 export const KanbanCard: React.FC<KanbanCardProps> = ({
   task,
   allTasks = [],
@@ -102,7 +70,7 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
-  const priority = priorityConfig[task.priority] || priorityConfig.normal;
+  const boardStatus = getTaskBoardStatus(task.status);
   const blockingTask = task.blocked_by ? allTasks.find((t) => t.id === task.blocked_by) : null;
 
   // Find primary assignee or fallback to first assignee
@@ -147,7 +115,7 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
     onDragEnd?.();
   };
 
-  const handleStatusSelect = async (newStatus: TaskStatus) => {
+  const handleStatusSelect = async (newStatus: TaskBoardStatus) => {
     setIsMenuOpen(false);
     if (newStatus !== task.status) {
       await onStatusChange?.(task.id, newStatus);
@@ -164,17 +132,9 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
         ${isUpdating ? 'pointer-events-none opacity-60' : onStatusChange ? 'cursor-grab active:cursor-grabbing' : ''}
       `}
     >
-      {/* Top row: Priority, Agent Badge, Dependency & WhatsApp Share */}
+      {/* Top row: Agent badge, dependency and WhatsApp share */}
       <div className="flex items-center justify-between gap-2 mb-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Priority Pill */}
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium border ${priority.badgeClass}`}
-          >
-            <span className={`size-1.5 rounded-full ${priority.dotClass}`} />
-            {priority.label}
-          </span>
-
           {/* AI Agent Execution Badge */}
           {task.execution_type === 'agent' ? (
             <span
@@ -194,7 +154,7 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
                 e.stopPropagation();
                 onOpenDependencyModal?.(task);
               }}
-              title={blockingTask ? `Blocked by: "${blockingTask.title}" (${blockingTask.status}). Click to view chain.` : 'Blocked by prerequisite task. Click to manage.'}
+              title={blockingTask ? `Blocked by: "${blockingTask.title}" (${taskBoardStatusLabels[getTaskBoardStatus(blockingTask.status)]}). Click to view chain.` : 'Blocked by prerequisite task. Click to manage.'}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-red-100 hover:bg-red-200 text-red-700 border border-red-200 dark:bg-red-900/30 dark:hover:bg-red-900/50 dark:text-red-400 dark:border-red-800/40 transition-colors cursor-pointer"
             >
               <AlertCircle className="size-3 text-red-500" />
@@ -208,7 +168,7 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
           taskTitle={task.title}
           deadlineUtc={task.deadline_utc}
           priority={task.priority}
-          status={task.status}
+          status={boardStatus}
           assigneeName={assigneeDisplayName}
           meetingTitle={task.meetings?.title}
         />
@@ -358,17 +318,17 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
                   <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-neutral-500">
                     Move status
                   </div>
-                  {statusOptions.map((opt) => (
+                  {taskBoardStatuses.map((status) => (
                     <button
-                      key={opt.value}
+                      key={status}
                       type="button"
-                      onClick={() => handleStatusSelect(opt.value)}
+                      onClick={() => handleStatusSelect(status)}
                       className={`flex w-full items-center justify-between px-2.5 py-1.5 text-xs text-left transition-colors
-                        ${opt.value === task.status ? 'bg-indigo-50 text-indigo-700 font-medium dark:bg-white/10 dark:text-white' : 'text-slate-700 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-white/5 dark:hover:text-white'}
+                        ${status === boardStatus ? 'bg-indigo-50 text-indigo-700 font-medium dark:bg-white/10 dark:text-white' : 'text-slate-700 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-white/5 dark:hover:text-white'}
                       `}
                     >
-                      <span>{opt.label}</span>
-                      {opt.value === task.status && (
+                      <span>{taskBoardStatusLabels[status]}</span>
+                      {status === boardStatus && (
                         <CheckCircle2 className="size-3.5 text-indigo-600 dark:text-emerald-400" />
                       )}
                     </button>
