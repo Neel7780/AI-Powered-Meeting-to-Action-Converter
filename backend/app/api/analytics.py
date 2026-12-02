@@ -165,12 +165,7 @@ def get_workspace_analytics(
             .eq("workspace_id", str(workspace_id))
             .order("user_id")
         )
-        while True:
-            offset = len(members_data)
-            page = members_query.range(offset, offset + page_size - 1).execute().data or []
-            members_data.extend(page)
-            if len(page) < page_size:
-                break
+        members_data = _paged_rows(members_query)
 
     profile_ids = {member["user_id"] for member in members_data}
     if not can_view_employee_scorecards:
@@ -178,30 +173,34 @@ def get_workspace_analytics(
     profile_ids = sorted(profile_ids)
     profile_columns = "id, display_name, email, avatar_url" if can_view_employee_scorecards else "id, display_name"
     profiles_map = {}
-    for offset in range(0, len(profile_ids), page_size):
+    for offset in range(0, len(profile_ids), PAGE_SIZE):
         profiles = (
             client.table("profiles")
             .select(profile_columns)
-            .in_("id", profile_ids[offset:offset + page_size])
+            .in_("id", profile_ids[offset:offset + PAGE_SIZE])
             .execute().data or []
         )
         profiles_map.update((profile["id"], profile) for profile in profiles)
 
     # A prerequisite can predate the selected timeframe. Keep its lookup workspace-scoped.
+    visible_meeting_ids = set(visible_ids)
     task_titles = {task["id"]: task.get("title") for task in tasks_data}
     missing_prerequisites = sorted({
         task["blocked_by"] for task in blocked_tasks
         if task.get("blocked_by") and task["blocked_by"] not in task_titles
     })
-    for offset in range(0, len(missing_prerequisites), page_size):
+    for offset in range(0, len(missing_prerequisites), PAGE_SIZE):
         prerequisites = (
             client.table("tasks")
-            .select("id, title")
+            .select("id, title, meeting_id")
             .eq("workspace_id", str(workspace_id))
-            .in_("id", missing_prerequisites[offset:offset + page_size])
+            .in_("id", missing_prerequisites[offset:offset + PAGE_SIZE])
             .execute().data or []
         )
-        task_titles.update((task["id"], task["title"]) for task in prerequisites)
+        task_titles.update(
+            (task["id"], task["title"]) for task in prerequisites
+            if task["meeting_id"] in visible_meeting_ids
+        )
 
     # 4. Compute High-Level Workspace KPIs
     total_tasks = len(tasks_data)

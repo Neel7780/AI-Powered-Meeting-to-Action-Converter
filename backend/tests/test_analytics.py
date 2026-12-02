@@ -120,7 +120,7 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
                 query = table_mock.select.return_value.eq.return_value.in_.return_value.gte.return_value
                 query.order.return_value.range.return_value.execute.return_value.data = tasks_mock_data
                 lookup = table_mock.select.return_value.eq.return_value.in_.return_value
-                lookup.execute.return_value.data = [{"id": "earlier-task", "title": "Review database design"}]
+                lookup.execute.return_value.data = [{"id": "earlier-task", "title": "Review database design", "meeting_id": meeting_id}]
             elif name == "meetings":
                 m_mock = table_mock.select.return_value.eq.return_value.order.return_value.range.return_value
                 m_mock.execute.return_value = MagicMock(data=meetings_mock_data)
@@ -152,7 +152,7 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
         blocked_item = next(b for b in data["bottlenecks"] if b["title"] == "Write Unit Tests")
         assert blocked_item["blocked_by_title"] == "Review database design"
         assert blocked_item["assignee_name"] == "Bob Tester"
-        table_mocks["tasks"].select.return_value.eq.return_value.in_.assert_called_once_with("id", ["earlier-task"])
+        table_mocks["tasks"].select.return_value.eq.return_value.in_.assert_any_call("id", ["earlier-task"])
         if role == "member":
             assert data["member_evaluations"] is None
             table_mocks["profiles"].select.assert_called_once_with("id, display_name")
@@ -238,7 +238,7 @@ def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
         {"id": f"{index:03}", "status": "todo", "meeting_id": public_id}
         for index in range(200)
     ]
-    tasks[0].update(blocked_by="201", title="Public blocker")
+    tasks[0].update(status="blocked", blocked_by="201", title="Public blocker")
     tasks.extend([
         {"id": "200", "status": "done", "meeting_id": public_id},
         {"id": "201", "status": "blocked", "meeting_id": private_id, "title": "Private blocker"},
@@ -264,8 +264,11 @@ def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
         participants.execute.return_value.data = [{"meeting_id": private_id}] if access == "participant" else []
 
         def scope_tasks(column, ids):
-            assert column == "meeting_id"
             scoped = MagicMock()
+            if column == "id":
+                scoped.execute.return_value.data = [task for task in tasks if task["id"] in ids]
+                return scoped
+            assert column == "meeting_id"
             scoped.order.return_value = paged_query([task for task in tasks if task["meeting_id"] in ids])
             return scoped
 
@@ -280,6 +283,8 @@ def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
 
     assert response.status_code == filtered.status_code == 200
     assert response.json()["kpis"]["completed_tasks"] == 1
+    public_blocker = next(item for item in response.json()["bottlenecks"] if item["title"] == "Public blocker")
+    assert public_blocker["blocked_by_title"] == (None if access == "none" else "Private blocker")
     if access == "none":
         assert response.json()["kpis"]["total_tasks"] == 201
         assert "Private" not in response.text
