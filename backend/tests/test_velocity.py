@@ -236,30 +236,47 @@ def test_get_sprint_velocity_private_meeting_visibility():
     assert part_data["selected_diff"]["carried_over_tasks"][0]["blocked_by_title"] == "Secret Executive Action"
 
 
-def test_rollover_task_success():
+@pytest.mark.parametrize("source_is_workspace_visible", [True, False])
+def test_rollover_task_requires_workspace_visible_source(source_is_workspace_visible):
     app.dependency_overrides[get_current_user] = mock_user
-    ws_id = str(uuid4())
+    workspace_id = str(uuid4())
     task_id = str(uuid4())
-    target_meeting_id = str(uuid4())
+    source_id = str(uuid4())
+    target_id = str(uuid4())
 
-    mock_db = MagicMock()
-    mock_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
-        data=[{"id": target_meeting_id}]
+    db = MagicMock()
+    tasks = MagicMock()
+    meetings = MagicMock()
+    db.table.side_effect = {"tasks": tasks, "meetings": meetings}.__getitem__
+    tasks.select.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
+        data=[{"meeting_id": source_id, "status": "todo"}]
     )
-    mock_db.table.return_value.update.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
-        data=[{"id": task_id, "meeting_id": target_meeting_id}]
+    meeting_query = meetings.select.return_value.eq.return_value.eq.return_value.eq.return_value
+    meeting_query.in_.return_value.execute.return_value = MagicMock(
+        data=[{"id": target_id}, *([{"id": source_id}] if source_is_workspace_visible else [])]
     )
+    task_update = tasks.update.return_value.eq.return_value.eq.return_value.eq.return_value
+    task_update.neq.return_value.execute.return_value = MagicMock(data=[{"id": task_id}])
 
-    with patch("app.api.velocity.require_role"), \
-         patch("app.api.velocity.get_supabase_client", return_value=mock_db):
-        resp = client.post(
-            f"/api/workspaces/{ws_id}/tasks/{task_id}/rollover",
-            json={"target_meeting_id": target_meeting_id},
-        )
+    try:
+        with (
+            patch("app.api.velocity.require_role"),
+            patch("app.api.velocity.get_supabase_client", return_value=db),
+        ):
+            response = client.post(
+                f"/api/workspaces/{workspace_id}/tasks/{task_id}/rollover",
+                json={"target_meeting_id": target_id},
+            )
+    finally:
+        app.dependency_overrides.clear()
 
-    app.dependency_overrides.clear()
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["success"] is True
-    assert data["task_id"] == task_id
-    assert data["target_meeting_id"] == target_meeting_id
+    meetings.select.return_value.eq.return_value.eq.return_value.eq.assert_called_once_with(
+        "visibility", "workspace"
+    )
+    meeting_query.in_.assert_called_once_with("id", [source_id, target_id])
+    if source_is_workspace_visible:
+        assert response.status_code == 200, response.text
+        assert response.json() == {"success": True, "task_id": task_id, "target_meeting_id": target_id}
+    else:
+        assert response.status_code == 404, response.text
+        tasks.update.assert_not_called()

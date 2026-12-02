@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -24,6 +24,7 @@ export const MeetingProgressDiffView: React.FC<MeetingProgressDiffViewProps> = (
   const { currentWorkspace } = useWorkspace();
   const [rollingOverId, setRollingOverId] = useState<string | null>(null);
   const [rolledOverSuccess, setRolledOverSuccess] = useState<Set<string>>(new Set());
+  const [rolloverError, setRolloverError] = useState<{ taskId: string; message: string } | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'urgent' | 'agent'>('all');
 
   if (!diff) {
@@ -37,13 +38,20 @@ export const MeetingProgressDiffView: React.FC<MeetingProgressDiffViewProps> = (
   const { completed_tasks, carried_over_tasks, new_action_items } = diff;
 
   const handleRollover = async (task: DiffTaskItem) => {
+    if (!currentWorkspace || rollingOverId) return;
     setRollingOverId(task.id);
-    const wsId = currentWorkspace?.id || '';
-    const success = await rolloverTaskToMeeting(wsId, task.id, diff.current_meeting.id);
-    setRollingOverId(null);
-    if (success) {
+    setRolloverError(null);
+    try {
+      await rolloverTaskToMeeting(currentWorkspace.id, task.id, diff.current_meeting.id);
       setRolledOverSuccess((prev) => new Set(prev).add(task.id));
-      if (onRefresh) onRefresh();
+      onRefresh?.();
+    } catch (error: unknown) {
+      setRolloverError({
+        taskId: task.id,
+        message: error instanceof Error ? error.message : 'Could not carry forward this task.',
+      });
+    } finally {
+      setRollingOverId(null);
     }
   };
 
@@ -53,9 +61,9 @@ export const MeetingProgressDiffView: React.FC<MeetingProgressDiffViewProps> = (
     return tasks;
   };
 
-  const filteredCompleted = useMemo(() => filterTasks(completed_tasks), [completed_tasks, filterMode]);
-  const filteredCarried = useMemo(() => filterTasks(carried_over_tasks), [carried_over_tasks, filterMode]);
-  const filteredNew = useMemo(() => filterTasks(new_action_items), [new_action_items, filterMode]);
+  const filteredCompleted = filterTasks(completed_tasks);
+  const filteredCarried = filterTasks(carried_over_tasks);
+  const filteredNew = filterTasks(new_action_items);
 
   return (
     <div className="space-y-3">
@@ -212,7 +220,7 @@ export const MeetingProgressDiffView: React.FC<MeetingProgressDiffViewProps> = (
                       <button
                         type="button"
                         onClick={() => handleRollover(task)}
-                        disabled={rollingOverId === task.id || isSuccessRolled}
+                        disabled={Boolean(rollingOverId) || isSuccessRolled}
                         className={`text-[10px] font-medium px-2 py-0.5 rounded transition flex items-center gap-1 ${
                           isSuccessRolled
                             ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
@@ -231,6 +239,9 @@ export const MeetingProgressDiffView: React.FC<MeetingProgressDiffViewProps> = (
                         )}
                       </button>
                     </div>
+                    {rolloverError?.taskId === task.id && (
+                      <p role="alert" className="mt-2 text-xs text-rose-300">{rolloverError.message}</p>
+                    )}
                   </div>
                 );
               })

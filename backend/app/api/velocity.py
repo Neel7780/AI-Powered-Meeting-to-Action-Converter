@@ -322,15 +322,31 @@ def rollover_task(
     """Rollover/carry forward an action item to a consecutive meeting via privileged backend update."""
     require_role(workspace_id, WORKSPACE_ROLES, user)
     client = get_supabase_client()
-    target = (
-        client.table("meetings")
-        .select("id, visibility, organiser_id")
-        .eq("id", str(payload.target_meeting_id))
+    source_response = (
+        client.table("tasks")
+        .select("meeting_id, status")
+        .eq("id", str(task_id))
         .eq("workspace_id", str(workspace_id))
         .execute()
     )
-    if not target.data or not _filter_visible_meetings(client, target.data, [], user):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Target meeting not found in this workspace")
+    if not source_response.data:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Task not found in this workspace")
+    source = source_response.data[0]
+    source_id = str(source["meeting_id"])
+    target_id = str(payload.target_meeting_id)
+    eligible_meetings = (
+        client.table("meetings")
+        .select("id")
+        .eq("workspace_id", str(workspace_id))
+        .eq("lifecycle", "active")
+        .eq("visibility", "workspace")
+        .in_("id", [source_id, target_id])
+        .execute()
+    )
+    if not {source_id, target_id}.issubset({str(row["id"]) for row in eligible_meetings.data or []}):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Carry Forward requires two active workspace-visible meetings")
+    if source["status"] == "done":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Completed tasks cannot be carried forward")
 
     resp = (
         client.table("tasks")
@@ -340,8 +356,10 @@ def rollover_task(
         })
         .eq("id", str(task_id))
         .eq("workspace_id", str(workspace_id))
+        .eq("meeting_id", source_id)
+        .neq("status", "done")
         .execute()
     )
     if not resp.data:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Task not found in this workspace")
+        raise HTTPException(status.HTTP_409_CONFLICT, "The task changed. Refresh the comparison and try again.")
     return {"success": True, "task_id": str(task_id), "target_meeting_id": str(payload.target_meeting_id)}

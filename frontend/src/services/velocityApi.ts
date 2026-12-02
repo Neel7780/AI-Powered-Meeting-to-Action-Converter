@@ -286,33 +286,9 @@ export async function rolloverTaskToMeeting(
   workspaceId: string,
   taskId: string,
   targetMeetingId: string
-): Promise<boolean> {
-  // 1. Try privileged FastAPI backend endpoint first (Compliant with column-level security)
-  try {
-    await requestApi(`/api/workspaces/${workspaceId}/tasks/${taskId}/rollover`, {
-      method: 'POST',
-      body: JSON.stringify({ target_meeting_id: targetMeetingId }),
-    });
-    return true;
-  } catch (backendErr) {
-    console.warn('Backend rollover endpoint failed, attempting direct Supabase fallback:', backendErr);
-  }
-
-  // 2. Direct fallback
-  try {
-    const { error } = await supabase
-      .from('tasks')
-      .update({
-        meeting_id: targetMeetingId,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', taskId);
-
-    if (error) throw error;
-    return true;
-  } catch (err) {
-    console.error('Failed to rollover task:', err);
-    return false;
-  }
+): Promise<void> {
+  await requestApi(`/api/workspaces/${workspaceId}/tasks/${taskId}/rollover`, {
+    method: 'POST',
+    body: JSON.stringify({ target_meeting_id: targetMeetingId }),
+  });
 }
-
