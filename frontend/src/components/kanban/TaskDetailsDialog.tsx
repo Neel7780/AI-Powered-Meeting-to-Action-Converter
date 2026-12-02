@@ -27,6 +27,7 @@ interface TaskDetailsDialogProps {
   onStatusChange?: (taskId: string, status: TaskStatus) => Promise<void>;
   onUpdateDependency: (taskId: string, blockedBy: string | null, executionType?: 'human' | 'agent', githubRepositoryId?: number | null) => Promise<void>;
   onPrerequisiteLinked: () => void;
+  onSubmissionsChanged: () => Promise<void>;
   githubRepositories?: Array<{ repository_id: number; full_name: string }>;
   onOpenAgent?: () => void;
   agentPanel?: ReactNode;
@@ -40,7 +41,7 @@ const statusAppearance: Record<TaskBoardStatus, string> = {
 };
 
 export function TaskDetailsDialog({
-  task, allTasks, initialSection, onClose, onStatusChange, onUpdateDependency, onPrerequisiteLinked,
+  task, allTasks, initialSection, onClose, onStatusChange, onUpdateDependency, onPrerequisiteLinked, onSubmissionsChanged,
   githubRepositories, onOpenAgent, agentPanel, isUpdating,
 }: TaskDetailsDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -144,7 +145,8 @@ export function TaskDetailsDialog({
         <div ref={content} className="min-h-0 space-y-5 overflow-y-auto overscroll-contain p-5 sm:p-7">
           {openedSubmissions && (
             <div hidden={section !== 'submissions'}>
-              <TaskSubmissionsPanel workspaceId={task.workspace_id} taskId={task.id} active={section === 'submissions'} />
+              <TaskSubmissionsPanel workspaceId={task.workspace_id} taskId={task.id}
+                active={section === 'submissions'} onChange={onSubmissionsChanged} />
             </div>
           )}
           {section === 'chains' && (

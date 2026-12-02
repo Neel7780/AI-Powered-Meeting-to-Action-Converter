@@ -62,7 +62,7 @@ def send_submission_email(submission_id: str) -> bool:
         db = get_supabase_client()
         now = datetime.now(UTC)
         rows = (
-            db.table("task_submissions").select("task_id, submitted_by, email_attempts")
+            db.table("task_submissions").select("task_id, submitted_by, email_attempts, replaces_submission_id")
             .eq("id", submission_id).not_.is_("submitted_at", "null").is_("email_sent_at", "null")
             .lt("email_attempts", MAX_EMAIL_ATTEMPTS).lte("email_next_attempt_at", now.isoformat()).execute().data
         )
@@ -99,13 +99,15 @@ def send_submission_email(submission_id: str) -> bool:
             f"{settings.APP_URL.rstrip('/')}/meetings/{task['meeting_id']}"
             f"?tab=tasks&submission_task={item['task_id']}"
         )
-        text = f"{submitter} submitted work for “{task['title']}”.\n\nReview the submission: {route}"
+        action = "updated the submission" if item["replaces_submission_id"] else "submitted work"
+        text = f"{submitter} {action} for “{task['title']}”.\n\nReview the submission: {route}"
         email.send_email(
             to=address,
-            subject="Work submitted for an ActionPulse task",
+            subject="ActionPulse task submission updated" if item["replaces_submission_id"]
+            else "Work submitted for an ActionPulse task",
             text_body=text,
             html_body=(
-                f"<p>{escape(submitter)} submitted work for <strong>{escape(task['title'])}</strong>.</p>"
+                f"<p>{escape(submitter)} {action} for <strong>{escape(task['title'])}</strong>.</p>"
                 f'<p><a href="{escape(route, quote=True)}">Review submission</a></p>'
             ),
         )

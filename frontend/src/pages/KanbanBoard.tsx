@@ -6,6 +6,8 @@ import { canMoveTask } from '@/lib/workspaceRoles';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { useAuth } from '@/context/AuthContext';
 import { KanbanColumn } from '@/components/kanban/KanbanColumn';
+import { TaskReviewQueue } from '@/components/kanban/TaskReviewQueue';
+import { useTaskWorkSummary } from '@/hooks/useTaskWorkSummary';
 import { TaskDetailsDialog, type TaskDetailsSection } from '@/components/kanban/TaskDetailsDialog';
 import { WorkflowChainsView } from '@/components/kanban/WorkflowChainsView';
 import { reviewApi } from '@/services/reviewApi';
@@ -45,6 +47,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
   const { currentWorkspace, currentRole, workspaces, loading: workspaceLoading } = useWorkspace();
   const { user: authUser } = useAuth();
   const activeWorkspaceId = propWorkspaceId || currentWorkspace?.id;
+  const { work, refresh: refreshWork } = useTaskWorkSummary(activeWorkspaceId);
   const currentUserId = authUser?.id || null;
   const role = activeWorkspaceId === currentWorkspace?.id
     ? currentRole
@@ -557,7 +560,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => fetchData(true)}
+            onClick={() => { void fetchData(true); void refreshWork(); }}
             disabled={isRefreshing}
             title="Refresh tasks"
           >
@@ -728,20 +731,25 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           onStatusChange={handleStatusChange}
         />
       ) : (
-        <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:grid-cols-3">
-          {taskBoardStatuses.map((status) => (
-            <KanbanColumn
-              key={status}
-              canMoveTask={canMove}
-              status={status}
-              title={taskBoardStatusLabels[status]}
-              tasks={filteredTasks.filter((task) => getTaskBoardStatus(task.status) === status)}
-              onDropTask={handleStatusChange}
-              onOpenDetails={(task) => setDetails({ taskId: task.id, section: 'overview' })}
-              updatingTaskIds={updatingTaskIds}
-            />
-          ))}
-        </div>
+        <>
+          <TaskReviewQueue tasks={filteredTasks} work={work}
+            onOpen={(task) => setDetails({ taskId: task.id, section: 'submissions' })} />
+          <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:grid-cols-3">
+            {taskBoardStatuses.map((status) => (
+              <KanbanColumn
+                key={status}
+                canMoveTask={canMove}
+                status={status}
+                title={taskBoardStatusLabels[status]}
+                tasks={filteredTasks.filter((task) => !work[task.id]?.review_count && getTaskBoardStatus(task.status) === status)}
+                isSubmitted={(task) => Boolean(work[task.id]?.submitted_by_me)}
+                onDropTask={handleStatusChange}
+                onOpenDetails={(task) => setDetails({ taskId: task.id, section: 'overview' })}
+                updatingTaskIds={updatingTaskIds}
+              />
+            ))}
+          </div>
+        </>
       )}
 
       {details && selectedTask && (
@@ -761,6 +769,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
             await fetchData(true);
           }}
           onPrerequisiteLinked={() => { void fetchData(true); }}
+          onSubmissionsChanged={refreshWork}
         />
       )}
     </div>

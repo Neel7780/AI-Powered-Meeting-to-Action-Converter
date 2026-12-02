@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { getTaskBoardStatus, taskBoardStatuses, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
 import { Plus } from 'lucide-react';
 import { KanbanColumn } from '../kanban/KanbanColumn';
+import { TaskReviewQueue } from '../kanban/TaskReviewQueue';
+import { useTaskWorkSummary } from '@/hooks/useTaskWorkSummary';
 import { WorkflowChainsView } from '../kanban/WorkflowChainsView';
 import { TaskDetailsDialog, type TaskDetailsSection } from '../kanban/TaskDetailsDialog';
 import type { KanbanTaskItem, TaskStatus } from '../kanban/KanbanCard';
@@ -29,6 +31,7 @@ export function MeetingTasks({
   const [updating, setUpdating] = useState(new Set<string>());
   const [error, setError] = useState('');
   const selected = tasks.find((task) => task.id === details?.taskId);
+  const { work, refresh: refreshWork } = useTaskWorkSummary(tasks[0]?.workspace_id);
   const search = query.trim().toLocaleLowerCase();
   const visibleTasks = tasks.filter((task) => (
     [task.title, task.description, task.source_excerpt]
@@ -88,12 +91,17 @@ export function MeetingTasks({
       {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
       {view === 'board' && !visibleTasks.length && <p className="text-sm text-neutral-400">No matching tasks.</p>}
       {view === 'board' ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {taskBoardStatuses.map((status) => <KanbanColumn key={status} status={status} title={taskBoardStatusLabels[status]}
-            tasks={visibleTasks.filter((task) => getTaskBoardStatus(task.status) === status)}
-            canMoveTask={canMoveTask} onDropTask={updateStatus} updatingTaskIds={updating}
-            onOpenDetails={(task) => setDetails({ taskId: task.id, section: 'overview' })} />)}
-        </div>
+        <>
+          <TaskReviewQueue tasks={visibleTasks} work={work}
+            onOpen={(task) => setDetails({ taskId: task.id, section: 'submissions' })} />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {taskBoardStatuses.map((status) => <KanbanColumn key={status} status={status} title={taskBoardStatusLabels[status]}
+              tasks={visibleTasks.filter((task) => !work[task.id]?.review_count && getTaskBoardStatus(task.status) === status)}
+              isSubmitted={(task) => Boolean(work[task.id]?.submitted_by_me)}
+              canMoveTask={canMoveTask} onDropTask={updateStatus} updatingTaskIds={updating}
+              onOpenDetails={(task) => setDetails({ taskId: task.id, section: 'overview' })} />)}
+          </div>
+        </>
       ) : <WorkflowChainsView tasks={tasks} canMoveTask={canMoveTask} onStatusChange={updateStatus}
         onOpenDependencyModal={(task) => setDetails({ taskId: task.id, section: 'chains' })} />}
       {details && selected && (
@@ -110,6 +118,7 @@ export function MeetingTasks({
             await onRefresh();
           }}
           onPrerequisiteLinked={() => { void onRefresh(); }}
+          onSubmissionsChanged={refreshWork}
         />
       )}
     </div>
