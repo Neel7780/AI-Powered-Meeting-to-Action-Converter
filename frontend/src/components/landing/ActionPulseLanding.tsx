@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowDown, ArrowRight, ArrowUpRight, Bell, ChevronDown, CheckCircle2, CircleHelp, ClipboardCheck, Mail, Menu, MessageSquare, Moon, Quote, Shield, Sun, X } from "lucide-react";
 import logoImg from "@/assets/logo.png";
 import { useAuth } from "@/context/AuthContext";
+import { dashboardWorkspacePickerPath } from "@/lib/authRedirects";
 import { Button } from "@/components/ui/button";
 import SelectionList from "@/components/ui/SelectionList";
 import { MotionConfig } from "framer-motion";
@@ -94,7 +95,7 @@ export default function ActionPulseLanding() {
             <div className="hidden items-center gap-3 md:flex">
               {user ? (
                 <Button size="sm" asChild>
-                  <Link to="/dashboard">Dashboard <ArrowRight/></Link>
+                  <Link to={dashboardWorkspacePickerPath}>Dashboard <ArrowRight/></Link>
                 </Button>
               ) : (
                 <>
@@ -122,7 +123,7 @@ export default function ActionPulseLanding() {
             <div className="mt-2 flex gap-2 border-t border-white/10 pt-3">
               {user ? (
                 <Button asChild className="w-full">
-                  <Link to="/dashboard" onClick={() => setMenuOpen(false)}>Go to Dashboard</Link>
+                  <Link to={dashboardWorkspacePickerPath} onClick={() => setMenuOpen(false)}>Go to Dashboard</Link>
                 </Button>
               ) : (
                 <>
@@ -159,7 +160,7 @@ export default function ActionPulseLanding() {
                 <a href="#demo">Try the demo <ArrowDown/></a>
               </Button>
               <Button variant="outline" size="lg" asChild>
-                <Link to={user ? "/dashboard" : "/signup"}>{user ? "Go to Dashboard" : "Get started"} <ArrowRight/></Link>
+                <Link to={user ? dashboardWorkspacePickerPath : "/signup"}>{user ? "Go to Dashboard" : "Get started"} <ArrowRight/></Link>
               </Button>
             </div>
           </div>
@@ -352,7 +353,7 @@ export default function ActionPulseLanding() {
             </p>
             <div className="landing-actions mt-7 flex flex-wrap justify-center gap-3">
               <Button size="lg" asChild>
-                <Link to={user ? "/dashboard" : "/signup"}>{user ? "Go to Dashboard" : "Get started"} <ArrowRight/></Link>
+                <Link to={user ? dashboardWorkspacePickerPath : "/signup"}>{user ? "Go to Dashboard" : "Get started"} <ArrowRight/></Link>
               </Button>
               <Button variant="outline" size="lg" asChild>
                 <a href="#demo">Explore the demo <ArrowUpRight/></a>

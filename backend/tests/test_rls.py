@@ -140,3 +140,73 @@ def test_chat_tables_service_role_and_authenticated_permissions(service_db, anon
     finally:
         if user:
             service_db.auth.admin.delete_user(user.user.id)
+
+
+def test_workspace_invite_code_rpc_and_rls(service_db, anon_db):
+    """Verify workspace invite code generation, joining as member, duplicate rejection, rotation, admin-only access, and rate limiting."""
+    owner_email = f"owner_{uuid.uuid4()}@example.com"
+    member_email = f"member_{uuid.uuid4()}@example.com"
+    attacker_email = f"attacker_{uuid.uuid4()}@example.com"
+    password = "password123"
+    owner = None
+    member = None
+    attacker = None
+
+    try:
+        owner = service_db.auth.admin.create_user({"email": owner_email, "password": password, "email_confirm": True})
+        member = service_db.auth.admin.create_user({"email": member_email, "password": password, "email_confirm": True})
+        attacker = service_db.auth.admin.create_user({"email": attacker_email, "password": password, "email_confirm": True})
+
+        # Owner creates workspace and retrieves invite code
+        anon_db.auth.sign_in_with_password({"email": owner_email, "password": password})
+        ws_id = anon_db.rpc("create_workspace", {"p_name": "Classroom WS"}).execute().data
+        code = anon_db.rpc("get_workspace_invite_code", {"p_workspace_id": ws_id}).execute().data
+        assert isinstance(code, str) and code.startswith("ACTION-")
+
+        # Member signs in and joins via code
+        anon_db.auth.sign_out()
+        anon_db.auth.sign_in_with_password({"email": member_email, "password": password})
+        joined = anon_db.rpc("join_workspace_by_code", {"p_invite_code": code.lower()}).execute().data
+        assert joined["ok"] is True
+        assert joined["workspace_id"] == ws_id
+        assert joined["role"] == "member"
+
+        # Duplicate join is safely rejected without inserting duplicate row
+        dup = anon_db.rpc("join_workspace_by_code", {"p_invite_code": code}).execute().data
+        assert dup["ok"] is False
+        assert dup["error_code"] == "already_member"
+
+        # Regular member cannot read or regenerate invite code
+        with pytest.raises(Exception):
+            anon_db.rpc("get_workspace_invite_code", {"p_workspace_id": ws_id}).execute()
+        with pytest.raises(Exception):
+            anon_db.rpc("regenerate_workspace_invite_code", {"p_workspace_id": ws_id}).execute()
+
+        # Owner regenerates code -> old code stops working immediately
+        anon_db.auth.sign_out()
+        anon_db.auth.sign_in_with_password({"email": owner_email, "password": password})
+        new_code = anon_db.rpc("regenerate_workspace_invite_code", {"p_workspace_id": ws_id}).execute().data
+        assert new_code != code
+
+        # Attacker fails 5 times -> 6th attempt (even with valid new_code) is throttled
+        anon_db.auth.sign_out()
+        anon_db.auth.sign_in_with_password({"email": attacker_email, "password": password})
+        old_attempt = anon_db.rpc("join_workspace_by_code", {"p_invite_code": code}).execute().data
+        assert old_attempt["ok"] is False
+        assert old_attempt["error_code"] == "invalid_code"
+
+        for i in range(4):
+            bad_attempt = anon_db.rpc("join_workspace_by_code", {"p_invite_code": f"ACTION-BAD{i:03d}"}).execute().data
+            assert bad_attempt["ok"] is False
+            assert bad_attempt["error_code"] == "invalid_code"
+
+        throttled = anon_db.rpc("join_workspace_by_code", {"p_invite_code": new_code}).execute().data
+        assert throttled["ok"] is False
+        assert throttled["error_code"] == "rate_limited"
+    finally:
+        if owner:
+            service_db.auth.admin.delete_user(owner.user.id)
+        if member:
+            service_db.auth.admin.delete_user(member.user.id)
+        if attacker:
+            service_db.auth.admin.delete_user(attacker.user.id)

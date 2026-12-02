@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import AddMemberModal from "../components/workspace/AddMemberModal";
+import WorkspaceInviteCodeCard from "../components/workspace/WorkspaceInviteCodeCard";
 import { Button } from "../components/ui/button";
 import { Notice } from "../components/ui/notice";
 import { useAuth } from "../context/AuthContext";
@@ -316,6 +317,11 @@ export default function TeamPage() {
     if (!workspaceId) return;
     if (newRole === member.role) return;
 
+    if (member.role === "owner") {
+      setActionError("Transfer workspace ownership in Workspace Settings before changing the owner's role.");
+      return;
+    }
+
     if (!isOwner) {
       setActionError("Only the workspace owner can change member roles.");
       return;
@@ -407,6 +413,11 @@ export default function TeamPage() {
 
   const handleLeaveWorkspace = async () => {
     if (!workspaceId) return;
+
+    if (isOwner) {
+      setActionError("Transfer workspace ownership in Workspace Settings before leaving.");
+      return;
+    }
 
     if (!window.confirm(`Are you sure you want to leave ${currentWorkspace?.name}?`)) {
       return;
@@ -619,6 +630,13 @@ export default function TeamPage() {
         </div>
       </div>
 
+      {/* Workspace Invitation Code (Google Classroom Style) */}
+      <WorkspaceInviteCodeCard
+        workspaceId={workspaceId}
+        workspaceName={currentWorkspace.name}
+        isAdmin={isAdmin}
+      />
+
       {/* Main Panel: Members Directory */}
       <section className="panel overflow-hidden">
         {/* Controls: Search and Filter */}
@@ -769,7 +787,20 @@ export default function TeamPage() {
                         </Button>
                       )}
 
-                      {member.isCurrentUser && (
+                      {member.isCurrentUser && member.role === "owner" && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => navigate("/settings/workspace")}
+                          className="text-xs text-neutral-300 hover:text-white gap-1.5 h-8"
+                          title="Transfer workspace ownership in Workspace Settings before leaving"
+                        >
+                          <Crown className="size-3.5 text-amber-400" />
+                          <span>Transfer ownership to leave</span>
+                        </Button>
+                      )}
+
+                      {member.isCurrentUser && member.role !== "owner" && (
                         <Button
                           variant="ghost"
                           size="sm"

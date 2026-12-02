@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, ListChecks, Lock, Video } from 'lucide-react';
-import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, ArrowRight, ListChecks, LoaderCircle, Lock, Trash2, Video } from 'lucide-react';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useMeetingResource } from '../hooks/useMeetingResource';
+import { requestApi } from '../lib/api';
 import { supabase } from '../lib/supabase';
-import { canOrganise } from '../lib/workspaceRoles';
+import { canAdministerWorkspace, canOrganise } from '../lib/workspaceRoles';
 import { loadMeeting, meetingDate } from '../services/meetingNavigation';
 import type { MeetingSummaryData } from '../types/meetingDetails';
 import { MeetingOverview } from '../components/meetings/MeetingOverview';
@@ -23,10 +24,14 @@ type Tab = typeof tabs[number][0];
 type MeetingData = Awaited<ReturnType<typeof loadMeeting>>;
 
 function MeetingWorkspace({ data, reload }: { data: MeetingData; reload: () => Promise<void> }) {
+  const navigate = useNavigate();
   const { meeting, tasks, role } = data;
   const canManage = canOrganise(role);
+  const canDelete = canAdministerWorkspace(role);
   const canReview = canManage;
   const processing = meeting.status === 'processing';
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useLocation();
   const returnTo = typeof state?.meetingsReturnTo === 'string' && state.meetingsReturnTo.startsWith('/meetings?')
@@ -66,6 +71,24 @@ function MeetingWorkspace({ data, reload }: { data: MeetingData; reload: () => P
     if (tab === 'overview' && transcriptId) setLoadSummary(true);
   }, [tab, transcriptId]);
 
+  const handleDelete = async () => {
+    if (!canDelete) return;
+    if (!window.confirm(`Delete "${meeting.title}"? This meeting will be removed from the workspace.`)) {
+      return;
+    }
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await requestApi(`/api/workspaces/${meeting.workspace_id}/meetings/${meeting.id}`, {
+        method: 'DELETE',
+      });
+      navigate(returnTo, { replace: true });
+    } catch (err) {
+      setDeleteError((err as Error).message || 'Could not delete meeting.');
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-7xl space-y-5 p-4 sm:p-8">
       <header className="space-y-3">
@@ -80,8 +103,22 @@ function MeetingWorkspace({ data, reload }: { data: MeetingData; reload: () => P
             {meeting.conference_url && /^https?:\/\//i.test(meeting.conference_url) && <Button size="sm" variant="outline" asChild>
               <a href={meeting.conference_url} target="_blank" rel="noreferrer"><Video /> Join call</a>
             </Button>}
+            {canDelete && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={deleting}
+                onClick={handleDelete}
+                className="border-rose-500/30 text-rose-300 hover:bg-rose-500/10 hover:text-rose-200"
+              >
+                {deleting ? <LoaderCircle className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
+                Delete meeting
+              </Button>
+            )}
           </div>
         </div>
+        {deleteError && <p role="alert" className="text-sm text-rose-300">{deleteError}</p>}
       </header>
 
       <nav aria-label="Meeting sections" className="flex flex-wrap gap-1 border-b border-white/10 pb-3">

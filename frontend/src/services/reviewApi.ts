@@ -482,6 +482,7 @@ export const reviewApi = {
           .from('meetings')
           .select('*')
           .eq('id', meetingId)
+          .eq('lifecycle', 'active')
           .maybeSingle();
 
         if (error) throw error;
@@ -796,12 +797,14 @@ export const reviewApi = {
 async draftFollowUp(
     meetingId: string,
     options?: {
+      targetParticipantId?: string | null;
       targetUserId?: string | null;
       targetName?: string | null;
       tone?: FollowUpTone;
     }
   ): Promise<DraftFollowUpResponse> {
     const data = await postApi(`/api/meetings/${meetingId}/draft-followup`, {
+      target_participant_id: options?.targetParticipantId || null,
       target_user_id: options?.targetUserId || null,
       target_name: options?.targetName || null,
       tone: options?.tone || 'executive',

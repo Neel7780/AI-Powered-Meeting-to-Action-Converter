@@ -24,7 +24,7 @@ export default function ConfirmSignup() {
       if (error) throw error;
       const { data, error: sessionError } = await supabase.auth.getSession();
       if (sessionError) throw sessionError;
-      if (active && data.session) navigate("/dashboard", { replace: true });
+      if (active && data.session) navigate("/workspaces", { replace: true });
     }
 
     void completeConfirmation()

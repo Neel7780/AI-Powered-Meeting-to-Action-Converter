@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 interface ChatModalShellProps {
@@ -21,7 +21,7 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
-let activeModalScrollLockCount = 0;
+const openPanels: HTMLDivElement[] = [];
 let previousBodyOverflow = '';
 
 /**
@@ -39,53 +39,39 @@ export default function ChatModalShell({
   children,
 }: ChatModalShellProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const dismiss = useEffectEvent((event: KeyboardEvent) => {
+    if (disableClose) return;
+    event.stopPropagation();
+    onClose();
+  });
 
-  // Body scroll locking (nested-modal safe)
   useEffect(() => {
-    if (!isOpen || typeof document === 'undefined') return;
+    const panel = panelRef.current;
+    if (!isOpen || !panel) return;
 
-    if (activeModalScrollLockCount === 0) {
+    if (openPanels.length === 0) {
       previousBodyOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
     }
-    activeModalScrollLockCount += 1;
+    openPanels.push(panel);
 
-    return () => {
-      activeModalScrollLockCount = Math.max(0, activeModalScrollLockCount - 1);
-      if (activeModalScrollLockCount === 0) {
-        document.body.style.overflow = previousBodyOverflow;
-      }
-    };
-  }, [isOpen]);
-
-  // Focus initialization, Tab trapping, Escape dismissal, and focus restoration
-  useEffect(() => {
-    if (!isOpen || typeof document === 'undefined') return;
-
-    previousFocusRef.current =
+    const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const rafId = window.requestAnimationFrame(() => {
-      const panel = panelRef.current;
-      if (!panel) return;
-      if (document.activeElement && panel.contains(document.activeElement)) {
-        return;
-      }
+      if (openPanels.at(-1) !== panel || panel.contains(document.activeElement)) return;
       const firstFocusable = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
       (firstFocusable ?? panel).focus();
     });
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !disableClose) {
-        e.stopPropagation();
-        onClose();
+      if (openPanels.at(-1) !== panel) return;
+      if (e.key === 'Escape') {
+        dismiss(e);
         return;
       }
 
       if (e.key === 'Tab') {
-        const panel = panelRef.current;
-        if (!panel) return;
         const focusables = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
           (el) => el.offsetParent !== null
         );
@@ -111,12 +97,16 @@ export default function ChatModalShell({
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', handleKeyDown);
-      const prev = previousFocusRef.current;
-      if (prev && prev.isConnected) {
-        prev.focus();
+      const wasTop = openPanels.at(-1) === panel;
+      openPanels.splice(openPanels.indexOf(panel), 1);
+      if (openPanels.length === 0) {
+        document.body.style.overflow = previousBodyOverflow;
+      }
+      if (wasTop && previousFocus?.isConnected) {
+        previousFocus.focus();
       }
     };
-  }, [isOpen, disableClose, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

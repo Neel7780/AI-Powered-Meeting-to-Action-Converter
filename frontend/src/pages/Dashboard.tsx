@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ArrowRight, Building2, LoaderCircle } from "lucide-react";
+import { ArrowRight, Building2, KeyRound, LoaderCircle } from "lucide-react";
 
 import Navbar from "../components/layout/Navbar";
 import Sidebar from "../components/layout/Sidebar";
 import AddMemberModal from "../components/workspace/AddMemberModal";
 import CreateWorkspaceModal from "../components/workspace/CreateWorkspaceModal";
+import JoinWorkspaceModal from "../components/workspace/JoinWorkspaceModal";
 import FloatingChatWidget from "../components/chat/FloatingChatWidget";
 import Overview from "../components/dashboard/Overview";
 import { Button } from "../components/ui/button";
@@ -24,6 +25,7 @@ import AnalyticsPage from "../pages/AnalyticsPage";
 import SprintVelocityPage from "../pages/SprintVelocityPage";
 import GitHubSettings from "./GitHubSettings";
 import AccountSettings from "./AccountSettings";
+import WorkspaceSettings from "./WorkspaceSettings";
 import MeetingsPage from "../pages/MeetingsPage";
 import MeetingDetailsPage from "./MeetingDetailsPage";
 import CalendarPage from "./CalendarPage";
@@ -84,11 +86,13 @@ export default function Dashboard() {
   const isAnalyticsPage = location.pathname === "/analytics";
   const isVelocityPage = location.pathname === "/velocity";
   const isGitHubPage = location.pathname === "/settings/github";
+  const isWorkspaceSettingsPage = location.pathname === "/settings/workspace";
   const isAccountSettingsPage = location.pathname === "/settings" || location.pathname === "/settings/account";
 
   const [showAddMember, setShowAddMember] = useState(false);
   const [showFollowUp, setShowFollowUp] = useState(false);
   const [showCreateWorkspace, setShowCreateWorkspace] = useState(false);
+  const [showJoinWorkspace, setShowJoinWorkspace] = useState(false);
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
   const [latestMeeting, setLatestMeeting] = useState<{ id: string; title: string } | null>(null);
 
@@ -97,7 +101,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const displayName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || "there";
 
-  // Query latest meeting in workspace to avoid hardcoded dummy IDs
+  // Query latest AI-enabled meeting in workspace for 1-click follow-up
   useEffect(() => {
     if (!workspaceId) {
       setLatestMeeting(null);
@@ -107,6 +111,8 @@ export default function Dashboard() {
       .from("meetings")
       .select("id, title")
       .eq("workspace_id", workspaceId)
+      .eq("lifecycle", "active")
+      .eq("ai_processing", true)
       .order("starts_at", { ascending: false })
       .limit(1)
       .then(({ data }) => {
@@ -161,6 +167,8 @@ export default function Dashboard() {
             <ActivityPage />
           ) : isAccountSettingsPage ? (
             <AccountSettings />
+          ) : isWorkspaceSettingsPage ? (
+            <WorkspaceSettings key={currentWorkspace?.id} />
           ) : isGitHubPage ? (
             <GitHubSettings key={currentWorkspace?.id} />
           ) : isChatPage ? (
@@ -194,12 +202,18 @@ export default function Dashboard() {
                 <h2 className="mt-5 text-xl font-medium tracking-tight text-white">No workspace yet</h2>
 
                 <p className="mt-2 text-sm text-neutral-400">
-                  Create your first workspace to get started with ActionPulse.
+                  Create a new workspace or join an existing one with an invitation code.
                 </p>
 
-                <Button className="mt-6" onClick={() => setShowCreateWorkspace(true)}>
-                  Create workspace <ArrowRight />
-                </Button>
+                <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+                  <Button onClick={() => setShowCreateWorkspace(true)}>
+                    Create workspace <ArrowRight />
+                  </Button>
+                  <Button variant="outline" onClick={() => setShowJoinWorkspace(true)} className="gap-2">
+                    <KeyRound className="size-4" />
+                    Join Workspace
+                  </Button>
+                </div>
               </div>
             </div>
           ) : (
@@ -222,6 +236,12 @@ export default function Dashboard() {
             onClose={() => setShowCreateWorkspace(false)}
           />
 
+          {/* Join Workspace Modal */}
+          <JoinWorkspaceModal
+            isOpen={showJoinWorkspace}
+            onClose={() => setShowJoinWorkspace(false)}
+          />
+
           {/* Add Member Modal */}
           <AddMemberModal
             isOpen={showAddMember}
@@ -230,7 +250,7 @@ export default function Dashboard() {
           />
 
           {/* 1-Click Meeting Follow-Up Modal (dynamically loaded with real meeting UUID) */}
-          {latestMeeting && (
+          {canOrganise(currentRole) && latestMeeting && (
             <FollowUpModal
               isOpen={showFollowUp}
               onClose={() => setShowFollowUp(false)}

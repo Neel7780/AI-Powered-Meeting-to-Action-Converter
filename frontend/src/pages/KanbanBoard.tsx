@@ -137,6 +137,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           .from('meetings')
           .select('id, title, starts_at')
           .eq('workspace_id', activeWorkspaceId)
+          .eq('lifecycle', 'active')
           .order('starts_at', { ascending: false }),
       ]);
 

@@ -796,3 +796,10 @@ test('Race condition: stale A failure or completion does not reset B loading sta
   assert.deepEqual(state.conversations.map((c) => c.id), ['conv-b-only']);
 });
 
+
+
+test('workspace chat remounts when the signed-in user or active workspace changes', () => {
+  const page = readFileSync(resolve(FRONTEND_ROOT, 'src/pages/WorkspaceChatPage.tsx'), 'utf8');
+  assert.match(page, /const chatScope = .*user\?\.id.*currentWorkspace\?\.id/);
+  assert.match(page, /<ChatProvider key=\{chatScope\}>/);
+});

@@ -23,6 +23,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { canOrganise } from '../lib/workspaceRoles';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Button } from '../components/ui/button';
 import { CreateMeetingModal } from '../components/meetings/CreateMeetingModal';
@@ -55,6 +56,7 @@ export interface CalendarMeeting {
   source_excerpt?: string | null;
   calendar_event_id?: string | null;
   calendar_provider?: string | null;
+  ai_processing?: boolean;
   is_demo?: boolean;
 }
 
@@ -209,7 +211,7 @@ function exportMeetingToIcs(meeting: CalendarMeeting) {
 
 export default function CalendarPage() {
   const navigate = useNavigate();
-  const { workspaces, currentWorkspace, switchWorkspace, loading: workspaceLoading } = useWorkspace();
+  const { workspaces, currentWorkspace, currentRole, switchWorkspace, loading: workspaceLoading } = useWorkspace();
 
   // State
   const [meetings, setMeetings] = useState<CalendarMeeting[]>([]);
@@ -283,8 +285,9 @@ export default function CalendarPage() {
         // 1. Fetch real meetings from Supabase for all user's workspaces
         const { data: dbMeetings, error: mtgErr } = await supabase
           .from('meetings')
-          .select('id, title, starts_at, timezone, organiser_id, conference_url, workspace_id, calendar_event_id, calendar_provider, created_at, duration_minutes, description')
+          .select('id, title, starts_at, timezone, organiser_id, conference_url, workspace_id, calendar_event_id, calendar_provider, created_at, duration_minutes, description, ai_processing')
           .in('workspace_id', workspaceIds)
+          .eq('lifecycle', 'active')
           .order('starts_at', { ascending: false });
 
         if (!mtgErr && dbMeetings) {
@@ -324,6 +327,7 @@ export default function CalendarPage() {
               tasks_count: taskCountMap.get(m.id) || 0,
               calendar_event_id: m.calendar_event_id,
               calendar_provider: m.calendar_provider,
+              ai_processing: m.ai_processing ?? true,
               is_demo: false,
             };
           });
@@ -1616,18 +1620,22 @@ export default function CalendarPage() {
                 {sendingInvitesMeetingId === activeMeeting.id ? 'Sending invites...' : 'Send Email Invites'}
               </Button>
 
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setFollowUpMeeting({ id: activeMeeting.id, title: activeMeeting.title });
-                  setShowFollowUpModal(true);
-                  setActiveMeeting(null);
-                }}
-                className="text-xs border-white/20 hover:bg-white/10"
-              >
-                <Sparkles className="size-3.5 text-cyan-400 mr-1.5" />
-                Draft follow-up
-              </Button>
+              {!activeMeeting.is_demo &&
+                activeMeeting.ai_processing !== false &&
+                (activeMeeting.workspace_id !== currentWorkspace?.id || canOrganise(currentRole)) && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setFollowUpMeeting({ id: activeMeeting.id, title: activeMeeting.title });
+                    setShowFollowUpModal(true);
+                    setActiveMeeting(null);
+                  }}
+                  className="text-xs border-white/20 hover:bg-white/10"
+                >
+                  <Sparkles className="size-3.5 text-cyan-400 mr-1.5" />
+                  Draft follow-up
+                </Button>
+              )}
 
               {!activeMeeting.is_demo && (
                 <Button

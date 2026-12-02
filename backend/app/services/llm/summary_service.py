@@ -52,6 +52,7 @@ class LLMChapter(BaseModel):
 
 
 class LLMSummaryAndChapters(BaseModel):
+    meeting_title: str | None = None
     overview: str
     key_discussion_points: list[LLMDiscussionPoint] = Field(default_factory=list)
     outcomes: list[str] = Field(default_factory=list)
@@ -77,7 +78,8 @@ Rules:
    - duration_seconds: approximate duration in seconds
    - speakers: list of speakers active in that section
 6. open_questions: explicitly raised questions left unresolved. Leave empty if the transcript does not establish any.
-7. Do not fabricate facts, people, or decisions not grounded in the transcript."""
+7. Do not fabricate facts, people, or decisions not grounded in the transcript.
+8. meeting_title: if the current Meeting Title is generic (e.g. "Meet", "Meet - abc-defg-hij", "Google Meet meeting", "Zoom meeting", "Untitled"), provide a concise 3-7 word topic heading describing the meeting; otherwise null."""
 
 SUMMARY_HUMAN_PROMPT = """Meeting Title: {title}
 Scheduled Date: {starts_at}
@@ -195,18 +197,24 @@ def _try_llm_summary_and_chapters(
         return None
 
 
-def generate_meeting_summary(
+def _build_canonical_text(transcript_record: dict | None, segments: list[dict]) -> str:
+    canonical_text = (transcript_record.get("canonical_text") if transcript_record else "") or ""
+    if not canonical_text and segments:
+        canonical_text = "\n".join(f"{s.get('speaker_name', 'Speaker')}: {s.get('text', '')}" for s in segments)
+    return canonical_text
+
+
+def _build_summary_from_llm(
     meeting: dict,
     transcript_record: dict | None,
     segments: list[dict],
     extracted_items: list[dict],
+    llm_result: LLMSummaryAndChapters | None,
 ) -> MeetingSummaryResponse:
-    """Generate meeting-specific summary grounded in real transcript and items."""
+    """Assemble MeetingSummaryResponse using pre-fetched LLM output or deterministic fallback."""
     meeting_id = UUID(str(meeting["id"]))
     title = meeting.get("title", "Meeting")
-    starts_at = meeting.get("starts_at", "")
 
-    # Empty transcript state
     if not segments and not (transcript_record and transcript_record.get("canonical_text")):
         return MeetingSummaryResponse(
             meeting_id=meeting_id,
@@ -221,7 +229,6 @@ def generate_meeting_summary(
             model_used="none",
         )
 
-    # 1. Map real decisions from extracted_items
     decisions_items: list[SummaryDecisionItem] = []
     for item in extracted_items:
         if item.get("type") == "decision":
@@ -237,17 +244,7 @@ def generate_meeting_summary(
                 )
             )
 
-    # 2. Calculate real speaker insights from transcript segments
     speaker_insights = calculate_real_speaker_insights(segments, extracted_items)
-
-    canonical_text = (transcript_record.get("canonical_text") if transcript_record else "") or ""
-    if not canonical_text and segments:
-        canonical_text = "\n".join(f"{s.get('speaker_name', 'Speaker')}: {s.get('text', '')}" for s in segments)
-
-    # 3. Try AI generation if processing is enabled
-    llm_result = None
-    if meeting.get("ai_processing", True) and canonical_text.strip():
-        llm_result = _try_llm_summary_and_chapters(title, str(starts_at), canonical_text)
 
     if llm_result:
         takeaways = llm_result.takeaways or [
@@ -276,14 +273,11 @@ def generate_meeting_summary(
             model_used=settings.BEDROCK_MODEL_ID,
         )
 
-    # 4. Deterministic Fallback based strictly on real segments and extracted items
     unique_speakers = [si.speaker for si in speaker_insights]
     action_items = [it for it in extracted_items if it.get("type") == "action"]
 
-    # Synthesize discussion topics from segments
     discussion_points: list[SummaryDiscussionPointItem] = []
     if segments:
-        # Group into up to 3 discussion topic blocks
         block_size = max(1, len(segments) // 3)
         for b_idx in range(min(3, (len(segments) + block_size - 1) // block_size)):
             chunk = segments[b_idx * block_size : (b_idx + 1) * block_size]
@@ -340,17 +334,15 @@ def generate_meeting_summary(
     )
 
 
-def generate_meeting_chapters(
+def _build_chapters_from_llm(
     meeting: dict,
-    transcript_record: dict | None,
     segments: list[dict],
     extracted_items: list[dict],
+    llm_result: LLMSummaryAndChapters | None,
 ) -> MeetingChaptersResponse:
-    """Generate topic-based chapters anchored to actual transcript segment timestamps."""
+    """Assemble MeetingChaptersResponse using pre-fetched LLM output or deterministic segmentation."""
     meeting_id = UUID(str(meeting["id"]))
-    title = meeting.get("title", "Meeting")
 
-    # Empty transcript state
     if not segments:
         return MeetingChaptersResponse(
             meeting_id=meeting_id,
@@ -358,21 +350,11 @@ def generate_meeting_chapters(
             chapters=[],
         )
 
-    # Index action items by source_start_ms
     items_with_time = []
     for it in extracted_items:
         start_ms = it.get("source_start_ms")
         if start_ms is not None:
             items_with_time.append((int(start_ms / 1000), str(it.get("id")), it.get("type")))
-
-    # Try AI generation if enabled
-    canonical_text = (transcript_record.get("canonical_text") if transcript_record else "") or ""
-    if not canonical_text and segments:
-        canonical_text = "\n".join(f"{s.get('speaker_name', 'Speaker')}: {s.get('text', '')}" for s in segments)
-
-    llm_result = None
-    if meeting.get("ai_processing", True) and canonical_text.strip():
-        llm_result = _try_llm_summary_and_chapters(title, str(meeting.get("starts_at", "")), canonical_text)
 
     if llm_result and llm_result.chapters:
         chapters: list[MeetingChapterItem] = []
@@ -382,7 +364,6 @@ def generate_meeting_chapters(
             end_s = chap.end_seconds if chap.end_seconds > start_s else (start_s + dur_s)
             end_ts = _format_timestamp(end_s)
 
-            # Find matching action items and decisions in this time block
             act_ids = [it_id for (t_s, it_id, it_type) in items_with_time if start_s <= t_s <= end_s and it_type == "action"]
             dec_cnt = sum(1 for (t_s, it_id, it_type) in items_with_time if start_s <= t_s <= end_s and it_type == "decision")
 
@@ -412,8 +393,6 @@ def generate_meeting_chapters(
             chapters=chapters,
         )
 
-    # Deterministic Chapter Segmentation based on real segments
-    # Group segments into contiguous blocks (up to 5 chapters based on segment count)
     num_chapters = min(5, max(1, len(segments) // 3))
     chunk_size = max(1, len(segments) // num_chapters)
     chapters = []
@@ -436,7 +415,6 @@ def generate_meeting_chapters(
 
         chunk_speakers = list(dict.fromkeys(s.get("speaker_name", "Speaker") for s in chunk if s.get("speaker_name")))
 
-        # Title from first segment text
         opening = first_seg.get("text", "")
         clean_title = opening[:45].strip() + ("..." if len(opening) > 45 else "")
         chap_title = f"Topic {c_idx + 1}: {clean_title}" if len(clean_title) > 5 else f"Section {c_idx + 1}"
@@ -472,3 +450,62 @@ def generate_meeting_chapters(
         chapter_count=len(chapters),
         chapters=chapters,
     )
+
+
+def generate_summary_and_chapters_bundle(
+    meeting: dict,
+    transcript_record: dict | None,
+    segments: list[dict],
+    extracted_items: list[dict],
+) -> tuple[MeetingSummaryResponse, MeetingChaptersResponse, str | None]:
+    """Generate both summary and chapters in a single LLM pass to halve endpoint latency."""
+    canonical_text = _build_canonical_text(transcript_record, segments)
+    title = meeting.get("title", "Meeting")
+    starts_at = str(meeting.get("starts_at", ""))
+
+    llm_result = None
+    if meeting.get("ai_processing", True) and canonical_text.strip() and (segments or (transcript_record and transcript_record.get("canonical_text"))):
+        llm_result = _try_llm_summary_and_chapters(title, starts_at, canonical_text)
+
+    summary_res = _build_summary_from_llm(meeting, transcript_record, segments, extracted_items, llm_result)
+    chapters_res = _build_chapters_from_llm(meeting, segments, extracted_items, llm_result)
+    llm_heading = llm_result.meeting_title if llm_result else None
+    return summary_res, chapters_res, llm_heading
+
+
+def generate_meeting_summary(
+    meeting: dict,
+    transcript_record: dict | None,
+    segments: list[dict],
+    extracted_items: list[dict],
+) -> MeetingSummaryResponse:
+    """Generate meeting-specific summary grounded in real transcript and items."""
+    canonical_text = _build_canonical_text(transcript_record, segments)
+    llm_result = None
+    if meeting.get("ai_processing", True) and canonical_text.strip() and (segments or (transcript_record and transcript_record.get("canonical_text"))):
+        llm_result = _try_llm_summary_and_chapters(
+            meeting.get("title", "Meeting"), str(meeting.get("starts_at", "")), canonical_text
+        )
+    return _build_summary_from_llm(meeting, transcript_record, segments, extracted_items, llm_result)
+
+
+def generate_meeting_chapters(
+    meeting: dict,
+    transcript_record: dict | None,
+    segments: list[dict],
+    extracted_items: list[dict],
+) -> MeetingChaptersResponse:
+    """Generate topic-based chapters anchored to actual transcript segment timestamps."""
+    if not segments:
+        return MeetingChaptersResponse(
+            meeting_id=UUID(str(meeting["id"])),
+            chapter_count=0,
+            chapters=[],
+        )
+    canonical_text = _build_canonical_text(transcript_record, segments)
+    llm_result = None
+    if meeting.get("ai_processing", True) and canonical_text.strip():
+        llm_result = _try_llm_summary_and_chapters(
+            meeting.get("title", "Meeting"), str(meeting.get("starts_at", "")), canonical_text
+        )
+    return _build_chapters_from_llm(meeting, segments, extracted_items, llm_result)

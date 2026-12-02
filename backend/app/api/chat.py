@@ -11,8 +11,9 @@ from urllib.parse import urljoin, urlparse
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.deps import DEV_USER_ID, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
@@ -31,16 +32,23 @@ from app.schemas.chat import (
     ChatSessionSummary,
     CreateGroupConversationRequest,
     CreateSessionRequest,
+    GitHubChatAccess,
     GroupConversationResponse,
     PinMessageResponse,
     PinnedMessageItem,
     UpdateChannelRequest,
 )
+from app.services.github_chat import answer_github_question, chat_access, confirm_draft
 from app.services.llm.chat_assistant import answer_workspace_chat
+from app.services.llm.workspace_chat import answer_work_question
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def private_response(response: Response):
+    response.headers["Cache-Control"] = "no-store"
 
 MAX_REDIRECT_HOPS = 3
 ENABLE_RICH_LINK_PREVIEWS: bool = False
@@ -141,32 +149,37 @@ def is_safe_url(target_url: str) -> bool:
     "/message",
     response_model=ChatResponse,
     status_code=status.HTTP_200_OK,
-    summary="Query the meeting chatbot for facts, decisions, and tasks",
+    dependencies=[Depends(private_response)],
+    summary="Send a workspace, meeting, or GitHub chat message",
 )
-def chat_message(
+async def chat_message(
     payload: ChatRequest,
     user: CurrentUser = Depends(get_current_user),
 ) -> ChatResponse:
-    """Submit a question to the meeting copilot.
+    """Submit a question to the workspace, meeting, or GitHub copilot.
 
     Enforces workspace RBAC: users can only query workspaces they belong to.
-    Answers are grounded in meeting transcripts, summaries, decisions, and confirmed tasks.
+    Meeting queries are grounded in meeting transcripts, summaries, decisions, and confirmed tasks.
     """
     # 1. Enforce RBAC
-    require_role(payload.workspace_id, WORKSPACE_ROLES, user)
+    await run_in_threadpool(require_role, payload.workspace_id, WORKSPACE_ROLES, user)
 
     # 2. If meeting_id is supplied, verify it belongs to this workspace and check visibility
     if payload.meeting_id:
-        try:
+        def _check_meeting_access():
             db = get_supabase_client()
             resp = (
                 db.table("meetings")
-                .select("id, workspace_id, visibility, organiser_id")
+                .select("id, workspace_id, visibility, organiser_id, lifecycle")
                 .eq("id", str(payload.meeting_id))
                 .execute()
             )
             data = resp.data or []
-            if not data or str(data[0]["workspace_id"]) != str(payload.workspace_id):
+            if (
+                not data
+                or str(data[0]["workspace_id"]) != str(payload.workspace_id)
+                or data[0].get("lifecycle", "active") != "active"
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Meeting not found or does not belong to specified workspace",
@@ -188,6 +201,9 @@ def chat_message(
                             status_code=status.HTTP_404_NOT_FOUND,
                             detail="Meeting not found or does not belong to specified workspace",
                         )
+
+        try:
+            await run_in_threadpool(_check_meeting_access)
         except HTTPException:
             raise
         except Exception as exc:
@@ -195,59 +211,67 @@ def chat_message(
 
     # 3. Answer question
     query_clean = payload.query.strip()
-    if not query_clean:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Query cannot be empty or whitespace only"
-        )
 
     # Validate session ownership and workspace scoping if session_id is provided
     session_row = None
     if payload.session_id:
-        db = get_supabase_client()
-        s_resp = (
-            db.table("chat_sessions")
-            .select("id, workspace_id, user_id, title")
-            .eq("id", str(payload.session_id))
-            .execute()
-        )
-        if not s_resp.data:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Chat session not found"
+        def _load_session():
+            db = get_supabase_client()
+            s_resp = (
+                db.table("chat_sessions")
+                .select("id, workspace_id, user_id, title")
+                .eq("id", str(payload.session_id))
+                .execute()
             )
-        session_row = s_resp.data[0]
-        if (
-            str(session_row.get("user_id")) != str(user.id)
-            or str(session_row.get("workspace_id")) != str(payload.workspace_id)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied to this chat session"
-            )
+            if not s_resp.data:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Chat session not found"
+                )
+            row = s_resp.data[0]
+            if (
+                str(row.get("user_id")) != str(user.id)
+                or str(row.get("workspace_id")) != str(payload.workspace_id)
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied to this chat session"
+                )
+            return row
+
+        session_row = await run_in_threadpool(_load_session)
 
     try:
-        response = answer_workspace_chat(
-            workspace_id=payload.workspace_id,
-            user_id=user.id,
-            query=query_clean,
-            history=payload.history,
-            meeting_id=payload.meeting_id,
-        )
+        if payload.mode == "workspace":
+            response = await run_in_threadpool(
+                answer_work_question, payload.workspace_id, user.id, query_clean, payload.history,
+            )
+        elif payload.mode == "github":
+            response = await answer_github_question(
+                payload.workspace_id, user.id, payload.repository_id, query_clean,
+            )
+        else:
+            response = await run_in_threadpool(
+                answer_workspace_chat,
+                workspace_id=payload.workspace_id,
+                user_id=user.id,
+                query=query_clean,
+                history=payload.history,
+                meeting_id=payload.meeting_id,
+            )
 
-        # 4. If session_id provided, persist conversation turn in database
-        if payload.session_id:
+        # 4. If session_id provided in meetings mode, persist conversation turn in database
+        if payload.session_id and payload.mode == "meetings":
             response.session_id = payload.session_id
-            try:
+
+            def _persist_turn():
                 db = get_supabase_client()
-                # Save user message
                 db.table("chat_messages").insert({
                     "session_id": str(payload.session_id),
                     "role": "user",
                     "content": query_clean,
                 }).execute()
 
-                # Save assistant message with citations
                 citations_payload = [c.model_dump() for c in response.citations]
                 db.table("chat_messages").insert({
                     "session_id": str(payload.session_id),
@@ -257,7 +281,6 @@ def chat_message(
                     "suggested_followups": response.suggested_followups,
                 }).execute()
 
-                # Auto-generate title if session is brand new
                 if session_row and session_row.get("title") in ("New Conversation", "New Chat", ""):
                     title_candidate = query_clean[:32] + ("..." if len(query_clean) > 32 else "")
                     db.table("chat_sessions").update({
@@ -268,16 +291,43 @@ def chat_message(
                     db.table("chat_sessions").update({
                         "updated_at": "now()"
                     }).eq("id", str(payload.session_id)).execute()
+
+            try:
+                await run_in_threadpool(_persist_turn)
             except Exception as exc:
                 logger.warning("Optional chat persistence skipped: %s", exc)
 
         return response
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.error("Error answering chat query: %s", exc)
+        logger.error("Error answering chat query: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Chat processing failed: {exc}",
+            detail="Chat processing failed. Please try again.",
         ) from exc
+
+
+@router.get(
+    "/workspaces/{workspace_id}/github/access",
+    response_model=GitHubChatAccess,
+    dependencies=[Depends(private_response)],
+)
+def github_chat_access(workspace_id: UUID, user: CurrentUser = Depends(get_current_user)) -> GitHubChatAccess:
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    return chat_access(workspace_id, user.id)
+
+
+@router.post(
+    "/workspaces/{workspace_id}/github/drafts/{draft_id}/confirm",
+    response_model=ChatResponse,
+    dependencies=[Depends(private_response)],
+)
+async def confirm_github_draft(
+    workspace_id: UUID, draft_id: UUID, user: CurrentUser = Depends(get_current_user)
+) -> ChatResponse:
+    await run_in_threadpool(require_role, workspace_id, WORKSPACE_ROLES, user)
+    return await confirm_draft(workspace_id, user.id, draft_id)
 
 
 @router.get(
@@ -297,14 +347,14 @@ def list_chat_meetings(
         db = get_supabase_client()
         resp = (
             db.table("meetings")
-            .select("id, title, starts_at, status")
+            .select("id, title, starts_at, status, lifecycle")
             .eq("workspace_id", str(workspace_id))
             .neq("lifecycle", "deleted")
             .order("starts_at", desc=True)
             .limit(50)
             .execute()
         )
-        raw = resp.data or []
+        raw = [m for m in (resp.data or []) if m.get("lifecycle", "active") == "active"]
         return [
             MeetingSummaryItem(
                 id=UUID(m["id"]),

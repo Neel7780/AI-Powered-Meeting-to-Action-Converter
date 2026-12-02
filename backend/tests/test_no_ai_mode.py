@@ -777,7 +777,8 @@ def test_copilot_scoped_to_no_ai_meeting_makes_zero_model_calls():
         mock_model.invoke.side_effect = AssertionError("Model should NOT be called for No-AI scoped queries!")
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(ca_mod, "create_structured_model", lambda *args, **kwargs: mock_model)
+            mp.setattr(ca_mod, "create_copilot_model", lambda *args, **kwargs: mock_model)
+            mp.setattr(ca_mod, "reserve_chat_turn", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Turn should NOT be reserved for No-AI scoped queries!")))
             resp = answer_workspace_chat(
                 workspace_id=workspace_id,
                 user_id=caller_id,
@@ -905,8 +906,9 @@ def test_copilot_prompt_excludes_no_ai_titles_and_tasks_with_stub_model():
                 return {"parsed": mock_out, "raw": MagicMock(usage_metadata={})}
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(ca_mod, "llm_is_configured", lambda: True)
-            mp.setattr(ca_mod, "create_structured_model", lambda *args, **kwargs: StubModel())
+            mp.setattr(ca_mod, "bedrock_is_configured", lambda: True)
+            mp.setattr(ca_mod, "reserve_chat_turn", lambda *args, **kwargs: None)
+            mp.setattr(ca_mod, "create_copilot_model", lambda *args, **kwargs: StubModel())
 
             resp = answer_workspace_chat(
                 workspace_id=workspace_id,
@@ -999,8 +1001,9 @@ def test_scoped_copilot_checks_private_visibility_before_no_ai_status():
                 return {"parsed": MagicMock(), "raw": MagicMock()}
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(ca_mod, "llm_is_configured", lambda: True)
-            mp.setattr(ca_mod, "create_structured_model", lambda *args, **kwargs: SpyModel())
+            mp.setattr(ca_mod, "bedrock_is_configured", lambda: True)
+            mp.setattr(ca_mod, "reserve_chat_turn", lambda *args, **kwargs: model_calls.append("reserved"))
+            mp.setattr(ca_mod, "create_copilot_model", lambda *args, **kwargs: SpyModel())
 
             # Case A: Outsider member without view access
             resp_outsider = answer_workspace_chat(

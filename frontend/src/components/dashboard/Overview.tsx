@@ -92,7 +92,7 @@ export default function Overview({
     const count = (table: string) =>
       supabase.from(table).select("*", { count: "exact", head: true }).eq("workspace_id", workspaceId);
 
-    Promise.all([count("meetings"), count("tasks").neq("status", "done"), count("workspace_members")]).then(
+    Promise.all([count("meetings").eq("lifecycle", "active"), count("tasks").neq("status", "done"), count("workspace_members")]).then(
       ([m, t, mem]) => {
         if (!cancelled) {
           setStats({ workspaceId, meetings: m.count ?? 0, openTasks: t.count ?? 0, members: mem.count ?? 0 });
@@ -104,6 +104,7 @@ export default function Overview({
       .from("meetings")
       .select("id, title, starts_at")
       .eq("workspace_id", workspaceId)
+      .eq("lifecycle", "active")
       .order("starts_at", { ascending: false })
       .limit(5)
       .then(({ data }) => !cancelled && setMeetings({ ws: workspaceId, rows: (data as MeetingRow[]) ?? [] }));
@@ -135,7 +136,9 @@ export default function Overview({
 
   const quickActions = [
     { title: "Ask AI Assistant", detail: "Search meetings and tasks", icon: Sparkles, run: () => navigate("/chat") },
-    { title: "Draft follow-up", detail: latestMeetingTitle || "Choose a meeting", icon: Mail, run: onFollowUp },
+    ...(canCreate
+      ? [{ title: "Draft follow-up", detail: latestMeetingTitle || "Choose a meeting", icon: Mail, run: onFollowUp }]
+      : []),
     { title: "View analytics", detail: "Track team progress", icon: BarChart3, run: () => navigate("/analytics") },
   ];
 

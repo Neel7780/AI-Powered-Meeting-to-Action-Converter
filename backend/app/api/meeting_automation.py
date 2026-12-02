@@ -827,6 +827,7 @@ def get_automation_feed(
             client.table("meetings")
             .select("id, title, starts_at, timezone, conference_url, calendar_provider, created_at")
             .eq("workspace_id", str(workspace_id))
+            .eq("lifecycle", "active")
             .not_.is_("conference_url", "null")
             .order("starts_at", desc=True)
             .limit(20)

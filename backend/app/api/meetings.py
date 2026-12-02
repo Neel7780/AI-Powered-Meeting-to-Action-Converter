@@ -8,12 +8,14 @@ Endpoints:
 import logging
 import re
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 
 from app.core.config import settings
 from app.core.deps import (
+    ADMIN_ROLES,
     ORGANISER_ROLES,
     WORKSPACE_ROLES,
     CurrentUser,
@@ -51,9 +53,11 @@ from app.services.email import (
     notify_tasks_assigned,
     send_meeting_schedule_invitations,
 )
-from app.services.llm.summary_service import (
-    generate_meeting_chapters,
-    generate_meeting_summary,
+from app.services.llm.summary_service import generate_summary_and_chapters_bundle
+from app.services.llm.title_service import (
+    derive_deterministic_meeting_heading,
+    is_generic_meeting_title,
+    resolve_meeting_heading,
 )
 from app.utils.dates import is_valid_timezone
 
@@ -417,12 +421,13 @@ def send_meeting_invites(
     client = get_supabase_client()
     m_resp = (
         client.table("meetings")
-        .select("id, title, starts_at, timezone, organiser_id, workspace_id, conference_url, visibility, duration_minutes, description")
+        .select("id, title, starts_at, timezone, organiser_id, workspace_id, conference_url, visibility, lifecycle, duration_minutes, description")
         .eq("id", str(meeting_id))
+        .eq("lifecycle", "active")
         .limit(1)
         .execute()
     )
-    if not m_resp.data:
+    if not m_resp.data or m_resp.data[0].get("lifecycle", "active") != "active":
         raise HTTPException(status_code=404, detail="Meeting not found")
 
     meeting = m_resp.data[0]
@@ -655,6 +660,96 @@ def submit_transcript(
     )
 
 
+def _load_summary_inputs(client: Any, mid: str) -> tuple[dict | None, list[dict], list[dict]]:
+    """Fetch transcript, segments, and non-rejected extracted items for summary/chapters generation."""
+    transcript_resp = (
+        client.table("transcripts")
+        .select("id, canonical_text")
+        .eq("meeting_id", mid)
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    )
+    transcript_record = transcript_resp.data[0] if transcript_resp.data else None
+
+    segments: list[dict] = []
+    if transcript_record:
+        seg_resp = (
+            client.table("transcript_segments")
+            .select("id, speaker_name, text, start_ms, end_ms, segment_index")
+            .eq("transcript_id", transcript_record["id"])
+            .order("segment_index", desc=False)
+            .execute()
+        )
+        segments = seg_resp.data or []
+
+    items_resp = (
+        client.table("extracted_items")
+        .select("id, task, type, source_excerpt, source_start_ms, owner_name, review_status")
+        .eq("meeting_id", mid)
+        .execute()
+    )
+    extracted_items = [item for item in (items_resp.data or []) if item.get("review_status") != "rejected"]
+    return transcript_record, segments, extracted_items
+
+
+def _upgrade_cached_generic_title(client: Any, meeting: dict, mid: str) -> None:
+    """Persist a deterministic heading upgrade if a cached meeting still has a generic title."""
+    if not is_generic_meeting_title(meeting.get("title")):
+        return
+    upgraded = resolve_meeting_heading(
+        meeting.get("title"),
+        summary=meeting.get("summary"),
+        chapters=meeting.get("chapters"),
+    )
+    if upgraded and meeting.get("title") is not None:
+        try:
+            client.table("meetings").update({"title": upgraded}).eq(
+                "id", mid
+            ).eq("title", meeting["title"]).execute()
+        except Exception as exc:
+            logger.warning("Failed to persist generated meeting heading for %s: %s", mid, exc)
+
+
+def _persist_bundle_cache(
+    client: Any,
+    meeting: dict,
+    mid: str,
+    refresh: bool,
+    transcript_record: dict | None,
+    segments: list[dict],
+    extracted_items: list[dict],
+    summary_res: MeetingSummaryResponse,
+    chapters_res: MeetingChaptersResponse,
+    llm_heading: str | None,
+) -> None:
+    """Persist generated summary/chapters and upgraded generic heading to Supabase."""
+    updates: dict[str, Any] = {}
+    if (segments or transcript_record) and (refresh or not meeting.get("summary")):
+        updates["summary"] = summary_res.model_dump(mode="json")
+    if chapters_res.chapters and (refresh or not meeting.get("chapters")):
+        updates["chapters"] = chapters_res.model_dump(mode="json")
+    if not updates:
+        return
+    upgraded = resolve_meeting_heading(
+        meeting.get("title"),
+        llm_heading=llm_heading,
+        summary=summary_res,
+        chapters=chapters_res,
+        extracted_items=extracted_items,
+        segments=segments,
+        canonical_text=(transcript_record or {}).get("canonical_text"),
+    )
+    try:
+        client.table("meetings").update(updates).eq("id", mid).execute()
+        if upgraded and meeting.get("title") is not None:
+            client.table("meetings").update({"title": upgraded}).eq(
+                "id", mid
+            ).eq("title", meeting["title"]).execute()
+    except Exception as exc:
+        logger.warning("Failed to persist summary/chapters for meeting %s: %s", mid, exc)
+
+
 @router.get(
     "/meetings/{meeting_id}/summary",
     response_model=MeetingSummaryResponse,
@@ -677,62 +772,26 @@ def get_meeting_summary(
             detail="AI processing is disabled for this private meeting (No-AI mode)."
         )
 
-    # Return cached summary if present and not force-refreshed
     if not refresh and meeting.get("summary"):
         try:
-            return MeetingSummaryResponse.model_validate(meeting["summary"])
+            cached_summary = MeetingSummaryResponse.model_validate(meeting["summary"])
+            _upgrade_cached_generic_title(client, meeting, mid)
+            return cached_summary
         except Exception as exc:
             logger.warning("Cached summary invalid for meeting %s, regenerating: %s", mid, exc)
+            meeting = {**meeting, "summary": None}
 
-    # 1. Fetch transcript record
-    transcript_resp = (
-        client.table("transcripts")
-        .select("id, canonical_text")
-        .eq("meeting_id", mid)
-        .order("created_at", desc=True)
-        .limit(1)
-        .execute()
-    )
-    transcript_record = transcript_resp.data[0] if transcript_resp.data else None
-
-    # 2. Fetch transcript segments
-    segments = []
-    if transcript_record:
-        seg_resp = (
-            client.table("transcript_segments")
-            .select("id, speaker_name, text, start_ms, end_ms, segment_index")
-            .eq("transcript_id", transcript_record["id"])
-            .order("segment_index", desc=False)
-            .execute()
-        )
-        segments = seg_resp.data or []
-
-    # 3. Fetch extracted items (both decisions and action items)
-    items_resp = (
-        client.table("extracted_items")
-        .select("id, task, type, source_excerpt, source_start_ms, owner_name, review_status")
-        .eq("meeting_id", mid)
-        .execute()
-    )
-    extracted_items = [item for item in (items_resp.data or []) if item.get("review_status") != "rejected"]
-
-    # 4. Generate grounded summary (LLM with deterministic fallback)
-    summary_res = generate_meeting_summary(
+    transcript_record, segments, extracted_items = _load_summary_inputs(client, mid)
+    summary_res, chapters_res, llm_heading = generate_summary_and_chapters_bundle(
         meeting=meeting,
         transcript_record=transcript_record,
         segments=segments,
         extracted_items=extracted_items,
     )
-
-    # 5. Persist to meetings table if we generated a grounded summary with transcript data
-    if segments or transcript_record:
-        try:
-            client.table("meetings").update({
-                "summary": summary_res.model_dump(mode="json")
-            }).eq("id", mid).execute()
-        except Exception as exc:
-            logger.warning("Failed to persist summary for meeting %s: %s", mid, exc)
-
+    _persist_bundle_cache(
+        client, meeting, mid, refresh, transcript_record, segments,
+        extracted_items, summary_res, chapters_res, llm_heading,
+    )
     return summary_res
 
 
@@ -758,62 +817,26 @@ def get_meeting_chapters(
             detail="AI processing is disabled for this private meeting (No-AI mode)."
         )
 
-    # Return cached chapters if present and not force-refreshed
     if not refresh and meeting.get("chapters"):
         try:
-            return MeetingChaptersResponse.model_validate(meeting["chapters"])
+            cached_chapters = MeetingChaptersResponse.model_validate(meeting["chapters"])
+            _upgrade_cached_generic_title(client, meeting, mid)
+            return cached_chapters
         except Exception as exc:
             logger.warning("Cached chapters invalid for meeting %s, regenerating: %s", mid, exc)
+            meeting = {**meeting, "chapters": None}
 
-    # 1. Fetch transcript record
-    transcript_resp = (
-        client.table("transcripts")
-        .select("id, canonical_text")
-        .eq("meeting_id", mid)
-        .order("created_at", desc=True)
-        .limit(1)
-        .execute()
-    )
-    transcript_record = transcript_resp.data[0] if transcript_resp.data else None
-
-    # 2. Fetch transcript segments
-    segments = []
-    if transcript_record:
-        seg_resp = (
-            client.table("transcript_segments")
-            .select("id, speaker_name, text, start_ms, end_ms, segment_index")
-            .eq("transcript_id", transcript_record["id"])
-            .order("segment_index", desc=False)
-            .execute()
-        )
-        segments = seg_resp.data or []
-
-    # 3. Fetch extracted items
-    items_resp = (
-        client.table("extracted_items")
-        .select("id, task, type, source_excerpt, source_start_ms, owner_name, review_status")
-        .eq("meeting_id", mid)
-        .execute()
-    )
-    extracted_items = [item for item in (items_resp.data or []) if item.get("review_status") != "rejected"]
-
-    # 4. Generate grounded chapters
-    chapters_res = generate_meeting_chapters(
+    transcript_record, segments, extracted_items = _load_summary_inputs(client, mid)
+    summary_res, chapters_res, llm_heading = generate_summary_and_chapters_bundle(
         meeting=meeting,
         transcript_record=transcript_record,
         segments=segments,
         extracted_items=extracted_items,
     )
-
-    # 5. Persist to meetings table if chapters were generated
-    if chapters_res.chapters:
-        try:
-            client.table("meetings").update({
-                "chapters": chapters_res.model_dump(mode="json")
-            }).eq("id", mid).execute()
-        except Exception as exc:
-            logger.warning("Failed to persist chapters for meeting %s: %s", mid, exc)
-
+    _persist_bundle_cache(
+        client, meeting, mid, refresh, transcript_record, segments,
+        extracted_items, summary_res, chapters_res, llm_heading,
+    )
     return chapters_res
 
 
@@ -843,8 +866,8 @@ def list_meetings(
         db.table("meetings")
         .select(
             "*, "
-            "transcripts(id, source), extracted_items(type, review_status),"
-            "meeting_participants(user_id), tasks(status, deadline_utc, task_assignees(user_id))"
+            "transcripts(id, source), extracted_items(type, review_status, task),"
+            "meeting_participants(user_id), tasks(title, status, deadline_utc, task_assignees(user_id))"
         )
         .eq("workspace_id", str(workspace_id))
         .eq("lifecycle", "active")
@@ -868,8 +891,20 @@ def _meeting_list_items(rows: list[dict], uid: str, now: datetime) -> list[Meeti
         items = row.get("extracted_items") or []
         open_tasks = [task for task in tasks if task["status"] != "done"]
         mapping_required = row.get("speaker_mapping_required")
+
+        display_title = row.get("title") or "Untitled Meeting"
+        if is_generic_meeting_title(display_title):
+            derived = derive_deterministic_meeting_heading(
+                summary=row.get("summary"),
+                chapters=row.get("chapters"),
+                extracted_items=items,
+                tasks=tasks,
+            )
+            if derived:
+                display_title = derived
+
         meetings.append(MeetingListItem(
-            **row,
+            **{**row, "title": display_title},
             transcript_source=source,
             needs_speaker_mapping=source == "audio" and (
                 mapping_required if mapping_required is not None else row["status"] == "draft"
@@ -887,6 +922,29 @@ def _meeting_list_items(rows: list[dict], uid: str, now: datetime) -> list[Meeti
             has_summary=bool(transcript),
         ))
     return meetings
+
+
+def _resolve_display_title_for_meeting(client: Any, meeting: dict, transcript_canonical: str | None = None) -> str:
+    """Upgrade generic titles (e.g. 'Meet - xyz') using cached summary/chapters/tasks/transcript."""
+    current = meeting.get("title") or "Untitled Meeting"
+    if not is_generic_meeting_title(current):
+        return current
+    mid = str(meeting["id"])
+    tasks_data = []
+    items_data = []
+    try:
+        tasks_data = client.table("tasks").select("title").eq("meeting_id", mid).limit(3).execute().data or []
+        items_data = client.table("extracted_items").select("task, review_status").eq("meeting_id", mid).limit(3).execute().data or []
+    except Exception:
+        pass
+    upgraded = derive_deterministic_meeting_heading(
+        summary=meeting.get("summary"),
+        chapters=meeting.get("chapters"),
+        extracted_items=items_data,
+        tasks=tasks_data,
+        canonical_text=transcript_canonical,
+    )
+    return upgraded or current
 
 
 @router.get(
@@ -934,7 +992,7 @@ def get_meeting(
 
     transcript_res = (
         db.table("transcripts")
-        .select("id")
+        .select("id, canonical_text")
         .eq("meeting_id", str(meeting_id))
         .order("created_at", desc=True)
         .limit(1)
@@ -943,11 +1001,12 @@ def get_meeting(
     transcript_id = (
         UUID(transcript_res.data[0]["id"]) if transcript_res.data else None
     )
+    transcript_canonical = transcript_res.data[0].get("canonical_text") if transcript_res.data else None
 
     return MeetingDetail(
         id=UUID(meeting["id"]),
         workspace_id=UUID(meeting["workspace_id"]),
-        title=meeting["title"],
+        title=_resolve_display_title_for_meeting(db, meeting, transcript_canonical),
         starts_at=datetime.fromisoformat(meeting["starts_at"]),
         timezone=meeting["timezone"],
         visibility=meeting.get("visibility", "workspace"),
@@ -959,6 +1018,46 @@ def get_meeting(
         participants=participants,
         transcript_id=transcript_id,
     )
+
+
+@router.delete(
+    "/workspaces/{workspace_id}/meetings/{meeting_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Soft-delete a meeting (owner or admin only)",
+)
+def delete_meeting(
+    workspace_id: UUID,
+    meeting_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> None:
+    """Soft-delete an active meeting by setting lifecycle='deleted'.
+
+    Allowed roles: owner, admin. Respects private-meeting visibility.
+    """
+    require_role(workspace_id, ADMIN_ROLES, user)
+
+    db = get_supabase_client()
+    meeting_res = (
+        db.table("meetings")
+        .select("*")
+        .eq("id", str(meeting_id))
+        .eq("workspace_id", str(workspace_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    meetings_data = meeting_res.data or []
+    if not meetings_data or meetings_data[0].get("lifecycle", "active") != "active":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Meeting not found",
+        )
+
+    meeting = meetings_data[0]
+    _check_private_meeting_access(db, meeting, user)
+
+    db.table("meetings").update({"lifecycle": "deleted"}).eq("id", str(meeting_id)).eq(
+        "workspace_id", str(workspace_id)
+    ).execute()
 
 
 @router.get(
@@ -976,8 +1075,14 @@ def get_meeting_details(
     Verifies that the caller belongs to the meeting's workspace.
     """
     client = get_supabase_client()
-    m_resp = client.table("meetings").select("*").eq("id", str(meeting_id)).execute()
-    if not m_resp.data:
+    m_resp = (
+        client.table("meetings")
+        .select("*")
+        .eq("id", str(meeting_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not m_resp.data or m_resp.data[0].get("lifecycle", "active") != "active":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
     
     meeting = m_resp.data[0]
@@ -1022,9 +1127,11 @@ def get_meeting_details(
 
     # Check transcript presence
     has_transcript = False
+    transcript_canonical = None
     try:
-        t_resp = client.table("transcripts").select("id").eq("meeting_id", str(meeting_id)).limit(1).execute()
+        t_resp = client.table("transcripts").select("id, canonical_text").eq("meeting_id", str(meeting_id)).limit(1).execute()
         has_transcript = bool(t_resp.data)
+        transcript_canonical = t_resp.data[0].get("canonical_text") if t_resp.data else None
     except Exception:
         pass
 
@@ -1039,7 +1146,7 @@ def get_meeting_details(
     return MeetingDetailResponse(
         id=UUID(str(meeting["id"])),
         workspace_id=UUID(str(meeting["workspace_id"])),
-        title=meeting["title"],
+        title=_resolve_display_title_for_meeting(client, meeting, transcript_canonical),
         starts_at=meeting["starts_at"],
         timezone=meeting.get("timezone", "Asia/Kolkata"),
         organiser_id=UUID(str(meeting["organiser_id"])),
@@ -1254,8 +1361,14 @@ def get_meeting_tasks(
 ) -> list[ManualTaskResponse]:
     """Fetch all tasks associated with this meeting, including assignees."""
     client = get_supabase_client()
-    m_resp = client.table("meetings").select("*").eq("id", str(meeting_id)).execute()
-    if not m_resp.data:
+    m_resp = (
+        client.table("meetings")
+        .select("*")
+        .eq("id", str(meeting_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not m_resp.data or m_resp.data[0].get("lifecycle", "active") != "active":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
     
     meeting = m_resp.data[0]
