@@ -7,13 +7,9 @@ export interface KanbanColumnProps {
   status: TaskBoardStatus;
   title: string;
   tasks: KanbanTaskItem[];
-  allTasks?: KanbanTaskItem[];
   canMoveTask: (task: KanbanTaskItem) => boolean;
-  onStatusChange: (taskId: string, newStatus: TaskStatus) => Promise<void> | void;
   onDropTask: (taskId: string, targetStatus: TaskStatus) => Promise<void> | void;
-  onOpenDependencyModal?: (task: KanbanTaskItem) => void;
-  onOpenPrereqDialog?: (task: KanbanTaskItem) => void;
-  onRunGitHubAgent?: (task: KanbanTaskItem) => void;
+  onOpenDetails: (task: KanbanTaskItem) => void;
   updatingTaskIds?: Set<string>;
 }
 
@@ -50,13 +46,9 @@ export const KanbanColumn: React.FC<KanbanColumnProps> = ({
   status,
   title,
   tasks,
-  allTasks = [],
   canMoveTask,
-  onStatusChange,
   onDropTask,
-  onOpenDependencyModal,
-  onOpenPrereqDialog,
-  onRunGitHubAgent,
+  onOpenDetails,
   updatingTaskIds = new Set(),
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
@@ -93,7 +85,7 @@ export const KanbanColumn: React.FC<KanbanColumnProps> = ({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`flex flex-col rounded-xl border bg-slate-100/70 p-3 transition-all duration-200 min-h-[500px] h-full dark:bg-[#040404]
+      className={`flex h-full flex-col rounded-xl border bg-slate-100/70 p-3 transition-colors duration-200 lg:min-h-[400px] dark:bg-[#040404]
         ${isDragOver ? `${meta.borderGlow} ring-1 ring-indigo-500/20 dark:ring-white/10 shadow-lg` : 'border-slate-200 dark:border-[#181818]'}
       `}
     >
@@ -112,17 +104,14 @@ export const KanbanColumn: React.FC<KanbanColumnProps> = ({
         </span>
       </div>
 
-      {/* Cards Scrollable List */}
-      <div className="flex-1 flex flex-col gap-2.5 overflow-y-auto pr-0.5">
+      {/* Task cards */}
+      <div className="flex-1 flex flex-col gap-2.5">
         {tasks.map((task) => (
           <KanbanCard
             key={task.id}
             task={task}
-            allTasks={allTasks}
-            onStatusChange={canMoveTask(task) ? onStatusChange : undefined}
-            onOpenDependencyModal={onOpenDependencyModal}
-            onOpenPrereqDialog={onOpenPrereqDialog}
-            onRunGitHubAgent={onRunGitHubAgent}
+            canMove={canMoveTask(task)}
+            onOpenDetails={onOpenDetails}
             isUpdating={updatingTaskIds.has(task.id)}
           />
         ))}
