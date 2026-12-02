@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowUp,
   Calendar,
@@ -24,15 +24,18 @@ import {
   X,
 } from 'lucide-react';
 import {
+  confirmGitHubDraft,
   createChatSession,
   deleteChatSession,
   getChatSession,
   getChatSessions,
+  getGitHubChatAccess,
   getWorkspaceChatMeetings,
   sendChatMessage,
 } from '../../services/chatApi';
 import { useAuth } from '../../context/AuthContext';
-import type { ChatMessage, ChatSession, MeetingOption } from '../../types/chat';
+import type { ChatMessage, ChatMode, ChatSession, GitHubChatAccess, MeetingOption } from '../../types/chat';
+import ChatReply from './ChatReply';
 
 interface ChatInterfaceProps {
   workspaceId?: string;
@@ -66,112 +69,24 @@ const STARTER_PROMPTS = [
   },
 ];
 
-/** Clean custom markdown formatter for assistant responses */
-function FormattedContent({ content }: { content: string }) {
-  const lines = content.split('\n');
+const WORK_PROMPTS = [
+  {
+    icon: '📋',
+    title: 'Plan a sprint',
+    query: 'Help me plan a one-week sprint for a small software project.',
+  },
+  {
+    icon: '💬',
+    title: 'Draft a team update',
+    query: 'Give me a short status update template for my software project team.',
+  },
+];
 
-  return (
-    <div className="space-y-2 text-sm leading-relaxed text-neutral-200">
-      {lines.map((line, idx) => {
-        const trimmed = line.trim();
-        if (!trimmed) return <div key={idx} className="h-1" />;
-
-        // Header ###
-        if (trimmed.startsWith('### ')) {
-          return (
-            <h4 key={idx} className="mt-3 text-sm font-semibold tracking-wide text-white">
-              {trimmed.replace(/^###\s+/, '')}
-            </h4>
-          );
-        }
-        // Header ##
-        if (trimmed.startsWith('## ')) {
-          return (
-            <h3 key={idx} className="mt-3 text-base font-semibold tracking-wide text-white">
-              {trimmed.replace(/^##\s+/, '')}
-            </h3>
-          );
-        }
-
-        // Bullet point
-        if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-          const bulletText = trimmed.replace(/^[-*]\s+/, '');
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-emerald-400" />
-              <div className="min-w-0 flex-1">{renderInline(bulletText)}</div>
-            </div>
-          );
-        }
-
-        // Numbered list
-        const numMatch = trimmed.match(/^(\d+)\.\s+(.*)/);
-        if (numMatch) {
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="font-mono text-xs text-neutral-400">{numMatch[1]}.</span>
-              <div className="min-w-0 flex-1">{renderInline(numMatch[2])}</div>
-            </div>
-          );
-        }
-
-        return <p key={idx}>{renderInline(trimmed)}</p>;
-      })}
-    </div>
-  );
-}
-
-/** Render bold, code snippets, status tags, and italics */
-function renderInline(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*.*?\*\*|\*[^*\n]+?\*|`.*?`)/g);
-
-  return parts.map((part, index) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
-      const boldText = part.slice(2, -2);
-      // Highlight status badges
-      if (['TODO', 'IN_PROGRESS', 'BLOCKED', 'DONE'].includes(boldText.toUpperCase())) {
-        const colors: Record<string, string> = {
-          TODO: 'bg-neutral-800 text-neutral-300 border-neutral-700',
-          IN_PROGRESS: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/25',
-          BLOCKED: 'bg-rose-500/10 text-rose-400 border-rose-500/25',
-          DONE: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25',
-        };
-        const colorClass = colors[boldText.toUpperCase()] || 'bg-white/10 text-white';
-        return (
-          <span
-            key={index}
-            className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium uppercase ${colorClass}`}
-          >
-            {boldText}
-          </span>
-        );
-      }
-      return (
-        <strong key={index} className="font-semibold text-white">
-          {boldText}
-        </strong>
-      );
-    }
-    if (part.startsWith('*') && part.endsWith('*') && !part.startsWith('**')) {
-      return (
-        <em key={index} className="italic text-neutral-300">
-          {part.slice(1, -1)}
-        </em>
-      );
-    }
-    if (part.startsWith('`') && part.endsWith('`')) {
-      return (
-        <code
-          key={index}
-          className="rounded border border-white/10 bg-white/5 px-1 py-0.5 font-mono text-xs text-indigo-300"
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return part;
-  });
-}
+const GITHUB_PROMPTS = [
+  { action: 'read_repository', icon: '📁', title: 'Repository details', query: 'Show repository details' },
+  { action: 'read_issues', icon: '📋', title: 'Open issues', query: 'Show recent open issues' },
+  { action: 'read_pull_requests', icon: '🔀', title: 'Open pull requests', query: 'Show recent open pull requests' },
+];
 
 /** Local storage helpers scoped by authenticated user and workspace */
 const getLocalSessions = (userId: string, wsId: string): ChatSession[] => {
@@ -225,11 +140,16 @@ export default function ChatInterface({
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(!isCompact);
 
+  const [mode, setMode] = useState<ChatMode>('meetings');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [meetings, setMeetings] = useState<MeetingOption[]>([]);
   const [selectedMeetingId, setSelectedMeetingId] = useState<string>('');
+  const [githubAccess, setGitHubAccess] = useState<GitHubChatAccess | null>(null);
+  const [githubError, setGitHubError] = useState('');
+  const [accessRefresh, setAccessRefresh] = useState(0);
+  const [selectedRepositoryId, setSelectedRepositoryId] = useState<number>();
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -239,6 +159,8 @@ export default function ChatInterface({
   activeSessionIdRef.current = activeSessionId;
   const workspaceIdRef = useRef<string | undefined>(workspaceId);
   workspaceIdRef.current = workspaceId;
+  const modeRef = useRef<ChatMode>(mode);
+  modeRef.current = mode;
 
   // When reopened after being minimized, auto-focus input and scroll to bottom
   useEffect(() => {
@@ -266,6 +188,9 @@ export default function ChatInterface({
     setSessions(cached);
     setActiveSessionId(null);
     setSelectedMeetingId('');
+    setGitHubAccess(null);
+    setGitHubError('');
+    setSelectedRepositoryId(undefined);
     setMessages([]);
     setExpandedCitations({});
 
@@ -303,10 +228,27 @@ export default function ChatInterface({
     };
   }, [workspaceId, userId]);
 
+  useEffect(() => {
+    if (!workspaceId || mode !== 'github') return;
+    let active = true;
+    getGitHubChatAccess(workspaceId).then((access) => {
+      if (!active) return;
+      setGitHubAccess(access);
+      setSelectedRepositoryId((previous) => access.repositories.some((repo) => repo.repository_id === previous)
+        ? previous : access.repositories[0]?.repository_id);
+    }).catch((error: unknown) => {
+      if (active) setGitHubError(error instanceof Error ? error.message : 'Unable to load GitHub access.');
+    });
+    return () => { active = false; };
+  }, [workspaceId, mode, accessRefresh]);
+
   // Auto-scroll to bottom on new messages
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
+
+  const repository = githubAccess?.repositories.find((repo) => repo.repository_id === selectedRepositoryId);
+  const canSend = Boolean(workspaceId && !loading && (mode !== 'github' || repository));
 
   const handleNewChat = () => {
     setActiveSessionId(null);
@@ -316,16 +258,30 @@ export default function ChatInterface({
     setTimeout(() => inputRef.current?.focus(), 100);
   };
 
+  const handleModeChange = (nextMode: ChatMode) => {
+    if (nextMode === mode) return;
+    setMode(nextMode);
+    setActiveSessionId(null);
+    setMessages([]);
+    setExpandedCitations({});
+    setInput('');
+    if (nextMode === 'github') {
+      setGitHubAccess(null);
+      setGitHubError('');
+    }
+  };
+
   const handleCloseAndReset = () => {
     handleNewChat();
     onClose?.();
   };
 
   const handleSelectSession = async (session: ChatSession) => {
-    if (activeSessionId === session.id) return;
+    if (mode === 'meetings' && activeSessionId === session.id) return;
     const targetSessionId = session.id;
     const targetWorkspaceId = workspaceId;
 
+    setMode('meetings');
     setActiveSessionId(targetSessionId);
     setSelectedMeetingId(session.selected_meeting_id || '');
     setExpandedCitations({});
@@ -385,8 +341,9 @@ export default function ChatInterface({
 
   const handleSend = async (queryText?: string) => {
     const text = (queryText || input).trim();
-    if (!text || loading || !workspaceId) return;
+    if (!text || !canSend || !workspaceId) return;
 
+    const targetMode = mode;
     const userMessage: ChatMessage = {
       id: `usr-${Date.now()}`,
       role: 'user',
@@ -398,47 +355,49 @@ export default function ChatInterface({
     setInput('');
     setLoading(true);
 
-    let currentSessionId = activeSessionId;
-    if (!currentSessionId) {
-      const titleCandidate = text.length > 30 ? text.slice(0, 30) + '...' : text;
-      let createdSession: ChatSession;
-      try {
-        createdSession = await createChatSession(workspaceId, titleCandidate, selectedMeetingId);
-      } catch (err: any) {
-        console.error('Backend session creation failed:', err);
-        setLoading(false);
-        const errorMessage: ChatMessage = {
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          content: `⚠️ **Failed to create chat session:** ${err?.message || 'Server error. Please try again.'}`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    let currentSessionId = targetMode === 'meetings' ? activeSessionId : null;
+    if (targetMode === 'meetings') {
+      if (!currentSessionId) {
+        const titleCandidate = text.length > 30 ? text.slice(0, 30) + '...' : text;
+        let createdSession: ChatSession;
+        try {
+          createdSession = await createChatSession(workspaceId, titleCandidate, selectedMeetingId);
+        } catch (err: any) {
+          console.error('Backend session creation failed:', err);
+          setLoading(false);
+          const errorMessage: ChatMessage = {
+            id: `err-${Date.now()}`,
+            role: 'assistant',
+            content: `⚠️ **Failed to create chat session:** ${err?.message || 'Server error. Please try again.'}`,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          };
+          setMessages((prev) => [...prev, errorMessage]);
+          return;
+        }
+
+        currentSessionId = createdSession.id;
+        setActiveSessionId(currentSessionId);
+
+        const newSession: ChatSession = {
+          ...createdSession,
+          messages: [userMessage],
         };
-        setMessages((prev) => [...prev, errorMessage]);
-        return;
+        setSessions((prev) => {
+          const next = [newSession, ...prev.filter((s) => s.id !== currentSessionId)];
+          saveLocalSessions(userId, workspaceId, next);
+          return next;
+        });
+      } else {
+        setSessions((prev) => {
+          const next = prev.map((s) =>
+            s.id === currentSessionId
+              ? { ...s, messages: [...(s.messages || []), userMessage] }
+              : s
+          );
+          saveLocalSessions(userId, workspaceId, next);
+          return next;
+        });
       }
-
-      currentSessionId = createdSession.id;
-      setActiveSessionId(currentSessionId);
-
-      const newSession: ChatSession = {
-        ...createdSession,
-        messages: [userMessage],
-      };
-      setSessions((prev) => {
-        const next = [newSession, ...prev.filter((s) => s.id !== currentSessionId)];
-        saveLocalSessions(userId, workspaceId, next);
-        return next;
-      });
-    } else {
-      setSessions((prev) => {
-        const next = prev.map((s) =>
-          s.id === currentSessionId
-            ? { ...s, messages: [...(s.messages || []), userMessage] }
-            : s
-        );
-        saveLocalSessions(userId, workspaceId, next);
-        return next;
-      });
     }
 
     const targetSessionId = currentSessionId;
@@ -448,17 +407,20 @@ export default function ChatInterface({
       // Build history of previous turns
       const historyTurns = messages
         .filter((m) => !m.id.startsWith('err-') && !m.content.startsWith('⚠️'))
+        .slice(-6)
         .map((m) => ({
           role: m.role,
-          content: m.content,
+          content: m.content.slice(0, 2000),
         }));
 
       const res = await sendChatMessage({
         workspace_id: workspaceId,
-        meeting_id: selectedMeetingId ? selectedMeetingId : null,
+        mode: targetMode,
+        meeting_id: targetMode === 'meetings' && selectedMeetingId ? selectedMeetingId : null,
+        repository_id: targetMode === 'github' ? repository?.repository_id : undefined,
         query: text,
-        history: historyTurns,
-        session_id: targetSessionId,
+        history: targetMode === 'github' ? [] : historyTurns,
+        session_id: targetMode === 'meetings' ? targetSessionId : null,
       });
 
       const assistantMessage: ChatMessage = {
@@ -469,6 +431,8 @@ export default function ChatInterface({
         citations: res.citations || [],
         suggestedFollowups: res.suggested_followups || [],
         contextCount: res.meeting_context_count,
+        githubDraft: res.github_draft ?? undefined,
+        githubLinks: res.github_links || [],
       };
 
       // 1. Update originating thread's cache strictly by targetSessionId
@@ -490,8 +454,12 @@ export default function ChatInterface({
         });
       }
 
-      // 2. Guard visible messages: ONLY append to visible messages if the user is STILL viewing targetSessionId & targetWorkspaceId
-      if (activeSessionIdRef.current === targetSessionId && workspaceIdRef.current === targetWorkspaceId) {
+      // 2. Guard visible messages: ONLY append if user is still viewing same mode, session, and workspace
+      if (
+        modeRef.current === targetMode
+        && activeSessionIdRef.current === targetSessionId
+        && workspaceIdRef.current === targetWorkspaceId
+      ) {
         setMessages((prev) => [...prev, assistantMessage]);
         if (res.citations && res.citations.length > 0) {
           setExpandedCitations((prev) => ({ ...prev, [assistantMessage.id]: true }));
@@ -523,12 +491,47 @@ export default function ChatInterface({
         });
       }
 
-      if (activeSessionIdRef.current === targetSessionId && workspaceIdRef.current === targetWorkspaceId) {
+      if (
+        modeRef.current === targetMode
+        && activeSessionIdRef.current === targetSessionId
+        && workspaceIdRef.current === targetWorkspaceId
+      ) {
         setMessages((prev) => [...prev, errorMessage]);
       }
     } finally {
       setLoading(false);
       setTimeout(() => inputRef.current?.focus(), 100);
+    }
+  };
+
+  const handleConfirm = async (message: ChatMessage) => {
+    if (!message.githubDraft || !workspaceId || loading) return;
+    setLoading(true);
+    setMessages((prev) => prev.map((item) => item.id === message.id ? { ...item, githubDraft: undefined } : item));
+    try {
+      const res = await confirmGitHubDraft(workspaceId, message.githubDraft.id);
+      const confirmedMessage: ChatMessage = {
+        id: `asst-${Date.now()}`,
+        role: 'assistant',
+        content: res.answer,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        githubLinks: res.github_links || [],
+      };
+      if (modeRef.current === 'github' && workspaceIdRef.current === workspaceId) {
+        setMessages((prev) => [...prev, confirmedMessage]);
+      }
+    } catch (err: any) {
+      const errorMessage: ChatMessage = {
+        id: `err-${Date.now()}`,
+        role: 'assistant',
+        content: `⚠️ **Unable to confirm GitHub change:** ${err?.message || 'Server error. Please try again.'}`,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      if (modeRef.current === 'github' && workspaceIdRef.current === workspaceId) {
+        setMessages((prev) => [...prev, errorMessage]);
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -549,6 +552,21 @@ export default function ChatInterface({
   const selectedMeetingTitle =
     meetings.find((m) => m.id === selectedMeetingId)?.title || 'All Workspace Meetings';
   const { today, previous } = groupSessions(sessions);
+  const prompts = mode === 'meetings'
+    ? STARTER_PROMPTS
+    : mode === 'workspace'
+      ? WORK_PROMPTS
+      : GITHUB_PROMPTS.filter((prompt) => repository?.actions.some((action) => action.id === prompt.action));
+  const placeholder = mode === 'github'
+    ? (repository ? `Ask about ${repository.full_name}…` : 'Choose a repository to continue…')
+    : mode === 'meetings'
+      ? (selectedMeetingId ? `Ask about "${selectedMeetingTitle}"…` : 'Message Meeting Copilot…')
+      : 'Ask for help with your project…';
+  const scopeLabel = mode === 'github'
+    ? (repository?.full_name || 'GitHub')
+    : mode === 'meetings'
+      ? selectedMeetingTitle
+      : 'Workspace';
 
   return (
     <div className="flex h-full w-full dashboard-surface bg-[#08080c] text-white overflow-hidden">
@@ -727,26 +745,41 @@ export default function ChatInterface({
           </div>
 
           <div className="flex items-center gap-2">
+            <select
+              aria-label="Chat mode"
+              value={mode}
+              disabled={loading}
+              onChange={(e) => handleModeChange(e.target.value as ChatMode)}
+              className="h-8 rounded-full border border-white/10 dashboard-control bg-[#14141c] px-3 text-xs text-neutral-200 transition-colors hover:border-white/25 focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="workspace">Workspace</option>
+              <option value="meetings">Meetings</option>
+              <option value="github">GitHub</option>
+            </select>
+
             {/* Meeting Scoping Selector Pill */}
-            <div className="relative flex items-center">
-              <Filter className="pointer-events-none absolute left-2.5 size-3 text-neutral-400" />
-              <select
-                value={selectedMeetingId}
-                onChange={(e) => setSelectedMeetingId(e.target.value)}
-                title="Select meeting scope"
-                className={`h-8 appearance-none truncate rounded-full border border-white/10 dashboard-control bg-[#14141c] pl-7 pr-6 text-xs text-neutral-200 transition-colors hover:border-white/25 focus:border-indigo-500 focus:outline-none ${
-                  isCompact ? 'max-w-[125px] sm:max-w-[155px]' : 'max-w-[190px] sm:max-w-[240px]'
-                }`}
-              >
-                <option value="">🌐 All ({meetings.length})</option>
-                {meetings.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    📅 {m.title}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2 size-2.5 text-neutral-500" />
-            </div>
+            {mode === 'meetings' && (
+              <div className="relative flex items-center">
+                <Filter className="pointer-events-none absolute left-2.5 size-3 text-neutral-400" />
+                <select
+                  aria-label="Meeting scope"
+                  value={selectedMeetingId}
+                  onChange={(e) => setSelectedMeetingId(e.target.value)}
+                  title="Select meeting scope"
+                  className={`h-8 appearance-none truncate rounded-full border border-white/10 dashboard-control bg-[#14141c] pl-7 pr-6 text-xs text-neutral-200 transition-colors hover:border-white/25 focus:border-indigo-500 focus:outline-none ${
+                    isCompact ? 'max-w-[125px] sm:max-w-[155px]' : 'max-w-[190px] sm:max-w-[240px]'
+                  }`}
+                >
+                  <option value="">🌐 All ({meetings.length})</option>
+                  {meetings.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      📅 {m.title}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 size-2.5 text-neutral-500" />
+              </div>
+            )}
 
             {/* + New Chat Button in header */}
             <button
@@ -803,6 +836,60 @@ export default function ChatInterface({
           </div>
         </div>
 
+        {mode === 'github' && (
+          <div className="space-y-2 border-b border-white/[0.06] dashboard-surface bg-[#0c0c12]/80 px-4 sm:px-5 py-2.5 text-xs text-neutral-300">
+            <div className="flex flex-wrap items-center gap-2">
+              {githubAccess?.repositories.length ? (
+                <select
+                  aria-label="GitHub repository"
+                  value={repository?.repository_id ?? ''}
+                  disabled={loading}
+                  onChange={(event) => {
+                    setMessages([]);
+                    setInput('');
+                    setSelectedRepositoryId(Number(event.target.value));
+                  }}
+                  className="h-8 max-w-full truncate rounded-full border border-white/10 dashboard-control bg-[#14141c] px-3 text-xs text-neutral-200"
+                >
+                  {githubAccess.repositories.map((item) => (
+                    <option key={item.repository_id} value={item.repository_id}>{item.full_name}</option>
+                  ))}
+                </select>
+              ) : githubAccess ? (
+                <p>
+                  {githubAccess.configured
+                    ? 'No GitHub repositories are enabled for your account yet. '
+                    : 'GitHub App integration is not configured yet. '}
+                  <Link className="text-indigo-300 underline" to="/settings/github">GitHub settings</Link>
+                </p>
+              ) : !githubError && <p>Checking GitHub access…</p>}
+              <button
+                type="button"
+                className="text-neutral-400 underline hover:text-white"
+                onClick={() => {
+                  setGitHubError('');
+                  setAccessRefresh((n) => n + 1);
+                }}
+              >
+                Refresh access
+              </button>
+            </div>
+            {githubError && <p role="alert" className="text-amber-300">{githubError}</p>}
+            {repository && (
+              <details className="text-neutral-300">
+                <summary className="cursor-pointer select-none">
+                  {repository.level === 'read' ? 'Read only' : 'Read and write'} · {repository.actions.length} available {repository.actions.length === 1 ? 'action' : 'actions'}
+                </summary>
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-neutral-400">
+                  {repository.actions.map((action) => (
+                    <li key={action.id}>{action.label}{action.mode === 'write' && ' (confirm first)'}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        )}
+
       {/* Main Canvas */}
       <div className="flex-1 overflow-y-auto px-4 py-6 flex flex-col">
         <div className="max-w-3xl mx-auto w-full h-full flex flex-col justify-between flex-1">
@@ -813,10 +900,18 @@ export default function ChatInterface({
                 <Sparkles className="size-7" />
               </div>
               <h1 className="text-2xl sm:text-4xl font-semibold tracking-tight text-white mb-2">
-                How can I help with your meetings today?
+                {mode === 'workspace'
+                  ? 'What are you working on?'
+                  : mode === 'github'
+                    ? 'Work with GitHub'
+                    : 'How can I help with your meetings today?'}
               </h1>
               <p className="text-xs text-neutral-400 max-w-sm mb-8">
-                Ask about your meetings and tasks.
+                {mode === 'workspace'
+                  ? 'Plan a sprint, break down tasks, or draft a team update.'
+                  : mode === 'github'
+                    ? 'Ask about issues or pull requests, or draft a change to confirm.'
+                    : 'Ask about your meetings and tasks.'}
               </p>
 
               {/* Mid-Screen Input Capsule */}
@@ -830,7 +925,7 @@ export default function ChatInterface({
                 >
                   <span
                     className="mr-2 grid size-7 place-items-center rounded-full bg-white/5 text-neutral-400"
-                    title={`Active Scope: ${selectedMeetingTitle}`}
+                    title={`Active Scope: ${scopeLabel}`}
                   >
                     <Filter className="size-3.5" />
                   </span>
@@ -841,20 +936,16 @@ export default function ChatInterface({
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={handleKeyDown}
-                    placeholder={
-                      selectedMeetingId
-                        ? `Ask about "${selectedMeetingTitle}"…`
-                        : 'Message Meeting Copilot…'
-                    }
-                    disabled={loading || !workspaceId}
+                    placeholder={placeholder}
+                    disabled={!canSend}
                     className="flex-1 max-h-32 min-h-[38px] resize-none bg-transparent py-2 text-sm text-white placeholder-neutral-500 outline-none disabled:opacity-50"
                   />
 
                   <button
                     type="submit"
-                    disabled={!input.trim() || loading || !workspaceId}
+                    disabled={!input.trim() || !canSend}
                     className={`ml-2 grid size-8 shrink-0 place-items-center rounded-full transition-all ${
-                      input.trim() && !loading && workspaceId
+                      input.trim() && canSend
                         ? 'bg-gradient-to-r from-indigo-500 to-purple-600 dashboard-on-accent shadow-md shadow-indigo-500/25 scale-100 hover:opacity-90'
                         : 'bg-white/10 text-neutral-500 cursor-not-allowed scale-95'
                     }`}
@@ -864,20 +955,23 @@ export default function ChatInterface({
                   </button>
                 </form>
 
-                {/* 4 Minimalist Horizontal Suggestion Chips beneath input */}
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  {STARTER_PROMPTS.map((p, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => handleSend(p.query)}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-white/10 dashboard-surface bg-[#121218] px-3.5 py-1.5 text-xs text-neutral-300 transition-all hover:border-indigo-500/40 hover:bg-white/[0.04] hover:text-white"
-                    >
-                      <span>{p.icon}</span>
-                      <span>{p.title}</span>
-                    </button>
-                  ))}
-                </div>
+                {/* Suggestion Chips beneath input */}
+                {prompts.length > 0 && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {prompts.map((p, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        disabled={!canSend}
+                        onClick={() => handleSend(p.query)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-white/10 dashboard-surface bg-[#121218] px-3.5 py-1.5 text-xs text-neutral-300 transition-all hover:border-indigo-500/40 hover:bg-white/[0.04] hover:text-white disabled:opacity-50"
+                      >
+                        <span>{p.icon}</span>
+                        <span>{p.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -912,9 +1006,45 @@ export default function ChatInterface({
                         {isUser ? (
                           msg.content
                         ) : (
-                          <FormattedContent content={msg.content} />
+                          <ChatReply content={msg.content} allowLinks={mode === 'workspace'} />
                         )}
                       </div>
+
+                      {msg.githubDraft && (
+                        <div className="rounded-xl border border-indigo-500/30 dashboard-surface bg-[#0e0e14] p-3 text-xs space-y-2">
+                          <p className="font-medium text-white">
+                            {msg.githubDraft.repository} · {msg.githubDraft.action === 'comment'
+                              ? `Comment on #${msg.githubDraft.issue_number}` : 'New issue'}
+                          </p>
+                          {msg.githubDraft.title && <p className="text-neutral-200">{msg.githubDraft.title}</p>}
+                          {msg.githubDraft.body && <p className="whitespace-pre-wrap text-neutral-300">{msg.githubDraft.body}</p>}
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => void handleConfirm(msg)}
+                            className="rounded-md bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                          >
+                            Confirm
+                          </button>
+                        </div>
+                      )}
+
+                      {msg.githubLinks && msg.githubLinks.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {msg.githubLinks.map((link) => (
+                            <a
+                              key={link.url}
+                              href={link.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-indigo-300 hover:text-white"
+                            >
+                              {link.label}
+                              <ExternalLink className="size-3" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
 
                       {/* Supporting Evidence / Citations Accordion */}
                       {hasCitations && (
@@ -1063,7 +1193,7 @@ export default function ChatInterface({
               className="relative flex items-center rounded-full border border-white/15 dashboard-control bg-[#14141c] px-3.5 py-1.5 shadow-2xl transition-all focus-within:border-indigo-500/50 focus-within:ring-1 focus-within:ring-indigo-500/30"
             >
               {/* Filter icon pill */}
-              <div className="mr-2 flex items-center" title={`Active Scope: ${selectedMeetingTitle}`}>
+              <div className="mr-2 flex items-center" title={`Active Scope: ${scopeLabel}`}>
                 <span className="grid size-7 place-items-center rounded-full bg-white/5 text-neutral-400">
                   <Filter className="size-3.5" />
                 </span>
@@ -1075,21 +1205,17 @@ export default function ChatInterface({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder={
-                  selectedMeetingId
-                    ? `Ask about "${selectedMeetingTitle}"…`
-                    : 'Message Meeting Copilot…'
-                }
-                disabled={loading || !workspaceId}
+                placeholder={placeholder}
+                disabled={!canSend}
                 className="flex-1 max-h-32 min-h-[36px] resize-none bg-transparent py-2 text-sm text-white placeholder-neutral-500 outline-none disabled:opacity-50"
               />
 
               {/* Circular upward-arrow send button */}
               <button
                 type="submit"
-                disabled={!input.trim() || loading || !workspaceId}
+                disabled={!input.trim() || !canSend}
                 className={`ml-2 grid size-8 shrink-0 place-items-center rounded-full transition-all ${
-                  input.trim() && !loading && workspaceId
+                  input.trim() && canSend
                     ? 'bg-gradient-to-r from-indigo-500 to-purple-600 dashboard-on-accent shadow-md shadow-indigo-500/25 scale-100 hover:opacity-90'
                     : 'bg-white/10 text-neutral-500 cursor-not-allowed scale-95'
                 }`}
