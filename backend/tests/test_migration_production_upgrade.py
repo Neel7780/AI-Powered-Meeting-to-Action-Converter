@@ -195,3 +195,43 @@ def test_github_agent_migration_persists_expected_commit_sha():
     assert "public.github_chat_release_draft(uuid, uuid, uuid, boolean, text)" in sql_lower
     assert "from public, anon, authenticated;" in sql_lower
     assert "to service_role;" in sql_lower
+
+
+def test_slack_integration_migration_security_and_constraints():
+    mig = MIGRATIONS_DIR / "20261204000000_slack_integration.sql"
+    assert mig.exists(), f"Missing {mig}"
+
+    raw_sql = mig.read_text(encoding="utf-8")
+    sql_lower = raw_sql.lower()
+    assert "\nbegin;" not in sql_lower and not sql_lower.startswith("begin;")
+    assert "\ncommit;" not in sql_lower
+
+    for table in (
+        "slack_installations",
+        "slack_oauth_states",
+        "slack_member_mappings",
+        "slack_link_codes",
+        "slack_channel_mappings",
+        "slack_notification_settings",
+        "slack_meeting_threads",
+        "notification_outbox",
+        "slack_delivery_history",
+        "slack_chat_drafts",
+        "slack_event_receipts",
+    ):
+        assert f"'{table}'" in sql_lower or f"public.{table}" in sql_lower
+
+    assert "enable row level security" in sql_lower
+    assert "revoke all on public.%i from public, anon, authenticated" in sql_lower
+    assert "grant all on public.%i to service_role" in sql_lower
+    assert "revoke all on function %s from public, anon, authenticated" in sql_lower
+    assert "grant execute on function %s to service_role" in sql_lower
+    assert "on delete cascade" in sql_lower
+    assert "add column if not exists slack_delivery_required boolean" in sql_lower
+    assert "add column if not exists slack_delivery_status text" in sql_lower
+    assert "generation bigint not null default 1" in sql_lower
+    assert "slack_team_id text," in sql_lower
+    assert "installation_generation bigint," in sql_lower
+    assert "tasks_enqueue_slack_outbox" in sql_lower
+    assert "workspace_members_enqueue_slack_match" in sql_lower
+

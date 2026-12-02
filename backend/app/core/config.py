@@ -54,6 +54,23 @@ class Settings:
     GITHUB_WEBHOOK_SECRET: str = os.getenv("GITHUB_WEBHOOK_SECRET", "")
     GITHUB_REDIRECT_URI: str = os.getenv("GITHUB_REDIRECT_URI", "")
 
+    # Slack App Integration (multi-tenant workspace OAuth + Events/Commands/Interactions)
+    SLACK_CLIENT_ID: str = os.getenv("SLACK_CLIENT_ID", "")
+    SLACK_CLIENT_SECRET: str = os.getenv("SLACK_CLIENT_SECRET", "")
+    SLACK_SIGNING_SECRET: str = os.getenv("SLACK_SIGNING_SECRET", "")
+    SLACK_REDIRECT_URI: str = os.getenv(
+        "SLACK_REDIRECT_URI",
+        "https://ai-powered-meeting-to-action-converter-9k2z.onrender.com/api/slack/oauth/callback",
+    )
+    SLACK_BOT_SCOPES: str = os.getenv(
+        "SLACK_BOT_SCOPES",
+        "chat:write,channels:read,groups:read,users:read,users:read.email,im:write,commands,app_mentions:read",
+    )
+    SLACK_TOKEN_ENCRYPTION_KEY: str = os.getenv("SLACK_TOKEN_ENCRYPTION_KEY", "")
+    SLACK_INTEGRATION_ENABLED: bool = (
+        os.getenv("SLACK_INTEGRATION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    )
+
     # SMTP Configuration (Free tier: Gmail App Password or Brevo)
     SMTP_HOST: str = os.getenv("SMTP_HOST", "smtp.gmail.com")
     SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))

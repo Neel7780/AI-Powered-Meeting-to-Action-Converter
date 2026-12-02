@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -19,6 +19,8 @@ from app.core.supabase import get_supabase_client
 from app.schemas.chat import ChatResponse
 from app.services import github
 from app.services.github_chat import ensure_task_meeting_visible, execute_github_task
+from app.services.slack.events import enqueue_outbox_event, transition_task_status, workspace_has_active_slack
+from app.services.slack.outbox_worker import process_slack_outbox
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +57,7 @@ def update_task_dependency(
     workspace_id: UUID,
     task_id: UUID,
     payload: TaskDependencyUpdateRequest,
+    background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user),
 ) -> TaskDependencyUpdateResponse:
     """Update task dependency in the workspace.
@@ -180,6 +183,33 @@ def update_task_dependency(
             detail=f"Failed to update task dependency: {exc}"
         ) from exc
 
+    previous_status = target_task.get("status", "todo")
+    if previous_status != new_status and workspace_has_active_slack(workspace_id, db=client):
+        ts_sec = now_iso[:19] + "Z"
+        if new_status == "blocked":
+            enqueue_outbox_event(
+                workspace_id,
+                "task_blocked",
+                entity_type="task",
+                entity_id=task_id,
+                actor_user_id=user.id,
+                payload={"task_id": str(task_id), "blocked_by": str(blocked_by_id) if blocked_by_id else None},
+                idempotency_key=f"task_blocked:{task_id}:{ts_sec}",
+                db=client,
+            )
+        elif previous_status == "blocked" and new_status == "todo":
+            enqueue_outbox_event(
+                workspace_id,
+                "dependency_resolved",
+                entity_type="task",
+                entity_id=task_id,
+                actor_user_id=user.id,
+                payload={"task_id": str(task_id)},
+                idempotency_key=f"dependency_resolved:{task_id}:{ts_sec}",
+                db=client,
+            )
+        background_tasks.add_task(process_slack_outbox, workspace_id)
+
     return TaskDependencyUpdateResponse(
         id=task_id,
         workspace_id=workspace_id,
@@ -263,6 +293,7 @@ def update_task_status(
     workspace_id: UUID,
     task_id: UUID,
     payload: TaskStatusUpdateRequest,
+    background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user),
 ) -> TaskStatusUpdateResponse:
     """Update task status in workspace.
@@ -314,80 +345,26 @@ def update_task_status(
                 detail="Only workspace owners, admins, organisers or task assignees can move this task",
             )
 
-    previous_status = target_task.get("status", "todo")
-    new_status = payload.status
-
-    # Prerequisite verification: If new status is not 'blocked', prerequisite must be done
-    if new_status in ("todo", "in_progress", "done") and target_task.get("blocked_by"):
-        prereq_id = target_task.get("blocked_by")
-        prereq_resp = client.table("tasks").select("status").eq("id", str(prereq_id)).execute()
-        if prereq_resp.data and prereq_resp.data[0].get("status") != "done":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot advance task: prerequisite is not completed yet",
-            )
-
-    now_iso = datetime.now(UTC).isoformat()
-    completed_at = now_iso if new_status == "done" else None
-
-    update_payload = {
-        "status": new_status,
-        "completed_at": completed_at,
-        "updated_at": now_iso,
-    }
-
-    try:
-        updated_resp = client.table("tasks").update(update_payload).eq("id", str(task_id)).execute()
-        if not updated_resp.data:
-            raise RuntimeError("Database returned empty record on task update")
-    except Exception as exc:
-        logger.error("Failed to update task status: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update task status: {exc}",
-        ) from exc
-
-    unblocked_count = 0
-    reblocked_count = 0
-
-    # Auto-unblock downstream tasks if completed
-    if new_status == "done":
-        try:
-            unblock_resp = (
-                client.table("tasks")
-                .update({"status": "todo", "updated_at": now_iso})
-                .eq("workspace_id", str(workspace_id))
-                .eq("blocked_by", str(task_id))
-                .eq("status", "blocked")
-                .execute()
-            )
-            unblocked_count = len(unblock_resp.data) if unblock_resp.data else 0
-        except Exception as exc:
-            logger.warning("Downstream unblock warning: %s", exc)
-
-    # Re-block downstream tasks if previously done task was moved back
-    elif previous_status == "done" and new_status != "done":
-        try:
-            reblock_resp = (
-                client.table("tasks")
-                .update({"status": "blocked", "updated_at": now_iso})
-                .eq("workspace_id", str(workspace_id))
-                .eq("blocked_by", str(task_id))
-                .neq("status", "blocked")
-                .execute()
-            )
-            reblocked_count = len(reblock_resp.data) if reblock_resp.data else 0
-        except Exception as exc:
-            logger.warning("Downstream reblock warning: %s", exc)
+    result = transition_task_status(
+        workspace_id,
+        task_id,
+        payload.status,
+        actor_user_id=user.id,
+        actor_role=role,
+        require_assignee_or_organiser=False,
+        db=client,
+    )
+    if workspace_has_active_slack(workspace_id, db=client):
+        background_tasks.add_task(process_slack_outbox, workspace_id)
 
     return TaskStatusUpdateResponse(
-        id=task_id,
-        workspace_id=workspace_id,
-        status=new_status,
-        completed_at=completed_at,
-        updated_at=now_iso,
-        unblocked_tasks_count=unblocked_count,
-        reblocked_tasks_count=reblocked_count,
+        id=result["id"],
+        workspace_id=result["workspace_id"],
+        status=result["status"],
+        completed_at=result["completed_at"],
+        updated_at=result["updated_at"],
+        unblocked_tasks_count=result["unblocked_tasks_count"],
+        reblocked_tasks_count=result["reblocked_tasks_count"],
     )
 
 

@@ -100,6 +100,19 @@ class GitHubChatLink(BaseModel):
     url: str
 
 
+class SlackDraft(BaseModel):
+    id: UUID
+    action: Literal["send_message", "notify_member", "publish_report"]
+    channel_id: str | None = None
+    channel_name: str | None = None
+    target_user_id: UUID | None = None
+    target_label: str | None = None
+    title: str | None = None
+    body: str
+    repository_id: GitHubID | None = None
+    task_id: UUID | None = None
+
+
 class ChatCitation(BaseModel):
     source_type: str = Field(..., description="'meeting', 'transcript', 'decision', 'action', 'task'")
     meeting_id: str | None = Field(default=None, description="Referenced meeting UUID if applicable")
@@ -118,6 +131,7 @@ class ChatResponse(BaseModel):
     meeting_context_count: int = Field(default=0, description="Number of meetings included in context")
     session_id: UUID | None = Field(default=None, description="Active session ID if persisted")
     github_draft: GitHubDraft | None = None
+    slack_draft: SlackDraft | None = None
     github_links: list[GitHubChatLink] = Field(default_factory=list)
     conversation_summary: str | None = None
 

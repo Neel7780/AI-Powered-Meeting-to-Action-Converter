@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, status
 
 from app.core.supabase import get_supabase_client
 from app.core.deps import (
@@ -35,6 +35,8 @@ from app.schemas.workspaces import (
     WorkspaceUpdateRequest,
 )
 from app.services.email import send_invite_email
+from app.services.slack.events import workspace_has_active_slack
+from app.services.slack.identity import auto_match_workspace_members
 from app.core.config import settings
 
 router = APIRouter()
@@ -209,6 +211,7 @@ def remove_storage_paths_with_retry(
 @router.post("/join", response_model=JoinWorkspaceResponse)
 def join_workspace_by_code(
     payload: JoinWorkspaceRequest,
+    background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user),
 ):
     """Join a workspace via its invitation code using the authoritative transactional DB RPC."""
@@ -280,8 +283,12 @@ def join_workspace_by_code(
             detail=message,
         )
 
+    ws_joined = str(data["workspace_id"])
+    if workspace_has_active_slack(ws_joined, db=db):
+        background_tasks.add_task(auto_match_workspace_members, ws_joined, target_user_id=user.id)
+
     return JoinWorkspaceResponse(
-        workspace_id=str(data["workspace_id"]),
+        workspace_id=ws_joined,
         workspace_name=str(data["workspace_name"]),
         role="member",
     )

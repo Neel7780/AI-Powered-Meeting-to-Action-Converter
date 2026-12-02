@@ -59,6 +59,8 @@ from app.services.llm.title_service import (
     is_generic_meeting_title,
     resolve_meeting_heading,
 )
+from app.services.slack.events import emit_tasks_assigned, workspace_has_active_slack
+from app.services.slack.outbox_worker import process_slack_outbox
 from app.utils.dates import is_valid_timezone
 
 logger = logging.getLogger(__name__)
@@ -1279,8 +1281,11 @@ def create_manual_task(
                 detail=f"Failed to assign task: {exc}"
             ) from exc
 
-        # Dispatch email notification in background
+        # Dispatch email and Slack notifications in background
         background_tasks.add_task(notify_tasks_assigned, meeting_id, [task_id])
+        if workspace_has_active_slack(workspace_id, db=client):
+            emit_tasks_assigned(meeting_id, workspace_id, [task_id], actor_user_id=user.id, db=client)
+            background_tasks.add_task(process_slack_outbox, workspace_id)
 
     return ManualTaskResponse(
         id=task_id,

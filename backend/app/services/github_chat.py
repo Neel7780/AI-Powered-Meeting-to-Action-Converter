@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from starlette.concurrency import run_in_threadpool
 
 from app.api.meetings import _check_private_meeting_access
+from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.core.supabase import get_supabase_client
 from app.schemas.chat import (
@@ -191,7 +192,11 @@ async def answer_github_question(
     if effective_action not in allowed:
         return permission_denied_response(effective_action, fresh, effective_summary)
 
-    if intent.action in {"read_repository", "explore_repository"}:
+    if intent.action in {"read_repository", "explore_repository"} or (
+        settings.SLACK_INTEGRATION_ENABLED
+        and "slack" in query.lower()
+        and intent.action in {"read_issues", "read_pull_requests"}
+    ):
         return await run_github_agent(
             workspace_id, user_id, repository_id, fresh, query, list(history),
             summary=effective_summary,
@@ -514,6 +519,16 @@ async def run_github_agent(
     contents_enabled = github.has_contents_access(context)
     allowed = set(github.allowed_actions(context))
     tools = build_github_tools(allowed, contents_enabled, include_writes=True)
+    slack_tool_names: set[str] = set()
+    if settings.SLACK_INTEGRATION_ENABLED:
+        from app.services.slack.agent_tools import SLACK_AGENT_TOOL_NAMES, build_slack_agent_tools
+
+        slack_tools = await run_in_threadpool(
+            build_slack_agent_tools, workspace_id, user_id, is_github_context=True
+        )
+        if slack_tools:
+            tools.extend(slack_tools)
+            slack_tool_names = set(SLACK_AGENT_TOOL_NAMES)
 
     links: list[GitHubChatLink] = []
     seen_urls: set[str] = set()
@@ -537,6 +552,13 @@ async def run_github_agent(
         "own request asks to create an issue, comment on an issue, or implement a change / open a PR. Always inspect "
         "the relevant files before calling `propose_implement_issue`, and include complete file contents for upserts.\n"
         "5. Never repeat identical tool calls."
+        + (
+            "\n6. If Slack tools are available, never assume GitHub read access grants Slack disclosure permission; "
+            "always check allowed Slack channels/members via Slack tools first, "
+            "and never invent channel names or secrets."
+            if slack_tool_names
+            else ""
+        )
     )
     if summary_block:
         system += f"\n\n{summary_block}"
@@ -588,6 +610,27 @@ async def run_github_agent(
                         draft_resp.github_links = links
                     return draft_resp
                 messages.append(ToolMessage(content=wrap_github_data(draft_resp), tool_call_id=tc_id))
+                continue
+
+            if tc_name in slack_tool_names:
+                from app.services.slack.agent_tools import execute_slack_agent_tool
+
+                slack_res = await run_in_threadpool(
+                    execute_slack_agent_tool,
+                    tc_name,
+                    tc_args,
+                    workspace_id=workspace_id,
+                    user_id=user_id,
+                    repository_id=repository_id,
+                    task_id=task_id,
+                    is_github_context=True,
+                )
+                if isinstance(slack_res, ChatResponse):
+                    slack_res.conversation_summary = sanitize_summary_text(summary)
+                    if links and not slack_res.github_links:
+                        slack_res.github_links = links
+                    return slack_res
+                messages.append(ToolMessage(content=wrap_github_data(str(slack_res)), tool_call_id=tc_id))
                 continue
 
             if tc_name not in {
@@ -1218,7 +1261,19 @@ def _record_task_pr(workspace_id: str, task_id: str, repository_id: int, pr_url:
         }
         if rows[0].get("status") == "todo":
             update_data["status"] = "in_progress"
-        db.table("tasks").update(update_data).eq("id", task_id).eq("workspace_id", workspace_id).execute()
+        upd_resp = db.table("tasks").update(update_data).eq("id", task_id).eq("workspace_id", workspace_id).execute()
+        if settings.SLACK_INTEGRATION_ENABLED:
+            from app.services.slack.events import emit_ai_execution_event
+
+            upd_row = upd_resp.data[0] if isinstance(upd_resp.data, list) and upd_resp.data else {}
+            emit_ai_execution_event(
+                workspace_id,
+                task_id,
+                "ai_task_completed",
+                payload={"pr_opened": True, "github_pr_url": pr_url, "repository_id": repository_id},
+                updated_at=upd_row.get("updated_at") if isinstance(upd_row, dict) else None,
+                db=db,
+            )
     except Exception as exc:
         logger.warning("Could not link PR to task %s: %s", task_id, type(exc).__name__)
 
@@ -1329,11 +1384,23 @@ async def execute_github_task(
         resp = await run_github_agent(
             workspace_id, user_id, repository_id, context, seeded_query, (), task_id=task_id,
         )
-    except Exception:
+    except Exception as exc:
         await run_in_threadpool(
             lambda: db.table("tasks").update({"agent_run_status": "failed"})
             .eq("id", str(task_id)).eq("workspace_id", str(workspace_id)).execute()
         )
+        if settings.SLACK_INTEGRATION_ENABLED:
+            from app.services.slack.events import emit_ai_execution_event
+
+            await run_in_threadpool(
+                emit_ai_execution_event,
+                workspace_id,
+                task_id,
+                "ai_execution_failed",
+                actor_user_id=user_id,
+                payload={"error": type(exc).__name__},
+                db=db,
+            )
         raise
 
     next_status = "drafted" if resp.github_draft else "idle"

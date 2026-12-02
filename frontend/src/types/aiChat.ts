@@ -48,6 +48,19 @@ export interface GitHubChatLink {
   url: string;
 }
 
+export interface SlackDraft {
+  id: string;
+  action: 'send_message' | 'notify_member' | 'publish_report';
+  channel_id?: string | null;
+  channel_name?: string | null;
+  target_user_id?: string | null;
+  target_label?: string | null;
+  title?: string | null;
+  body: string;
+  repository_id?: number | null;
+  task_id?: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -57,6 +70,7 @@ export interface ChatMessage {
   suggestedFollowups?: string[];
   contextCount?: number;
   githubDraft?: GitHubDraft;
+  slackDraft?: SlackDraft;
   githubLinks?: GitHubChatLink[];
 }
 
@@ -81,6 +95,7 @@ export interface ChatApiResponse {
   meeting_context_count: number;
   session_id?: string | null;
   github_draft?: GitHubDraft | null;
+  slack_draft?: SlackDraft | null;
   github_links?: GitHubChatLink[];
   conversation_summary?: string | null;
 }

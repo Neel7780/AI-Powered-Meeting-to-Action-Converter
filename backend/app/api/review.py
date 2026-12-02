@@ -30,6 +30,8 @@ from app.services import github
 from app.services.email import notify_tasks_assigned
 from app.services.llm.bedrock import llm_is_configured
 from app.services.llm.refine import run_refinement
+from app.services.slack.events import emit_meeting_approved, workspace_has_active_slack
+from app.services.slack.outbox_worker import process_slack_outbox
 from app.utils.dates import to_utc
 
 logger = logging.getLogger(__name__)
@@ -273,9 +275,12 @@ def approve_items(
             except Exception as exc:
                 logger.warning("Failed to link resolved task dependency: %s", exc)
 
-    # 5. Dispatch task assignment email in background
+    # 5. Dispatch task assignment email and Slack meeting/task notifications in background
     if new_task_ids:
         background_tasks.add_task(notify_tasks_assigned, meeting_id, new_task_ids)
+    if workspace_has_active_slack(workspace_id, db=client):
+        emit_meeting_approved(meeting_id, workspace_id, user.id, new_task_ids, db=client)
+        background_tasks.add_task(process_slack_outbox, workspace_id)
 
     return ApproveResponse(
         approved=len(payload.items),

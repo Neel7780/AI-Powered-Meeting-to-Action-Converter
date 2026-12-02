@@ -15,6 +15,7 @@ from app.api import (
     meeting_automation,
     meetings,
     review,
+    slack,
     task_submissions,
     tasks,
     velocity,
@@ -47,6 +48,7 @@ api_router.include_router(velocity.router, prefix="/workspaces", tags=["Sprint V
 # Calendar integration endpoints
 api_router.include_router(calendar.router, prefix="/calendar", tags=["Calendar"])
 api_router.include_router(github.router, tags=["GitHub Integration"])
+api_router.include_router(slack.router, tags=["Slack Integration"])
 
 # AI extraction (BE-3)
 api_router.include_router(extraction.router, tags=["Extraction"])

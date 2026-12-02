@@ -1,0 +1,688 @@
+"""Tests for Slack Block Kit formatting, meeting threads, private guards, outbox retries, and reminders."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from cryptography.fernet import Fernet
+
+from app.core.config import settings
+from app.services.slack import blocks, outbox_worker
+from app.services.slack.client import SlackApiError, SlackRateLimitError
+from app.services.slack.crypto import encrypt_token
+from app.services.slack.events import (
+    emit_ai_execution_event,
+    emit_meeting_approved,
+    enqueue_outbox_event,
+    transition_task_status,
+)
+from tests.sqlite_supabase import SQLiteSupabase
+
+
+def _patch_db(monkeypatch: pytest.MonkeyPatch, db: SQLiteSupabase) -> None:
+    targets = [
+        "app.core.supabase.get_supabase_client",
+        "app.services.slack.client.get_supabase_client",
+        "app.services.slack.identity.get_supabase_client",
+        "app.services.slack.events.get_supabase_client",
+        "app.services.slack.outbox_worker.get_supabase_client",
+    ]
+    for path in targets:
+        monkeypatch.setattr(path, lambda: db)
+
+
+def _setup_workspace(monkeypatch: pytest.MonkeyPatch, db: SQLiteSupabase):
+    monkeypatch.setattr(settings, "SLACK_INTEGRATION_ENABLED", True)
+    monkeypatch.setattr(settings, "SLACK_CLIENT_ID", "111.222")
+    monkeypatch.setattr(settings, "SLACK_CLIENT_SECRET", "sec")
+    monkeypatch.setattr(settings, "SLACK_SIGNING_SECRET", "sign")
+    monkeypatch.setattr(settings, "SLACK_REDIRECT_URI", "https://app.example.com/api/slack/oauth/callback")
+    monkeypatch.setattr(settings, "SLACK_TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    monkeypatch.setattr(settings, "APP_URL", "https://app.example.com")
+
+    ws_id = str(uuid.uuid4())
+    org_id = str(uuid.uuid4())
+    dev_id = str(uuid.uuid4())
+    fe_id = str(uuid.uuid4())
+
+    for uid, name, email in [
+        (org_id, "Organiser Nia", "nia@acme.com"),
+        (dev_id, "Backend Raj", "raj@acme.com"),
+        (fe_id, "Frontend Maya", "maya@acme.com"),
+    ]:
+        db.table("profiles").insert({"id": uid, "display_name": name, "email": email}).execute()
+
+    db.table("workspaces").insert({"id": ws_id, "name": "Eng WS", "created_by": org_id}).execute()
+    for uid, role in [(org_id, "owner"), (dev_id, "member"), (fe_id, "member")]:
+        db.table("workspace_members").insert({"workspace_id": ws_id, "user_id": uid, "role": role}).execute()
+
+    db.table("slack_installations").insert({
+        "id": str(uuid.uuid4()),
+        "workspace_id": ws_id,
+        "slack_team_id": "T_ENG",
+        "slack_team_name": "Engineering",
+        "bot_user_id": "U_BOT",
+        "encrypted_bot_token": encrypt_token("xoxb-eng"),
+        "status": "active",
+        "installed_by": org_id,
+    }).execute()
+    db.table("slack_channel_mappings").insert({
+        "id": str(uuid.uuid4()),
+        "workspace_id": ws_id,
+        "slack_team_id": "T_ENG",
+        "channel_id": "C_SPRINT",
+        "channel_name": "sprint-updates",
+        "is_private": False,
+        "is_member": True,
+        "is_archived": False,
+    }).execute()
+    db.table("slack_notification_settings").insert({
+        "workspace_id": ws_id,
+        "default_channel_id": "C_SPRINT",
+        "default_channel_name": "sprint-updates",
+        "event_channels": {},
+        "enabled_events": {},
+        "event_destinations": {},
+        "use_meeting_threads": True,
+        "allow_agent_slack_posts": True,
+        "daily_digest_enabled": True,
+        "daily_digest_hour_utc": 0,
+    }).execute()
+
+    for uid, suid in [(org_id, "U_NIA"), (dev_id, "U_RAJ"), (fe_id, "U_MAYA")]:
+        db.table("slack_member_mappings").insert({
+            "id": str(uuid.uuid4()),
+            "workspace_id": ws_id,
+            "user_id": uid,
+            "slack_team_id": "T_ENG",
+            "slack_user_id": suid,
+            "status": "verified",
+            "match_source": "manual_code",
+            "verified_at": datetime.now(UTC).isoformat(),
+        }).execute()
+
+    return ws_id, org_id, dev_id, fe_id
+
+
+def test_mrkdwn_escape_blocks_broadcast_injection():
+    escaped = blocks.mrkdwn_escape("Fix <!channel> and <!here> & <script> bug")
+    assert "<!channel>" not in escaped
+    assert "<!here>" not in escaped
+    assert "&amp;" in escaped
+    assert "&lt;" in escaped
+
+
+def test_meeting_thread_dependency_chain_and_all_tasks_completed(monkeypatch: pytest.MonkeyPatch):
+    db = SQLiteSupabase()
+    _patch_db(monkeypatch, db)
+    ws_id, org_id, dev_id, fe_id = _setup_workspace(monkeypatch, db)
+
+    sent_posts: list[dict] = []
+    sent_dms: list[dict] = []
+
+    def _fake_post(_ws, channel_id, *, text, blocks=None, thread_ts=None):
+        ts = f"170000.{len(sent_posts) + 1}"
+        sent_posts.append({
+            "channel": channel_id,
+            "thread_ts": thread_ts,
+            "text": text,
+            "blocks": blocks,
+            "ts": ts,
+        })
+        return {"ok": True, "ts": ts, "channel": channel_id}
+
+    def _fake_dm(_ws, slack_user_id, *, text, blocks=None):
+        ts = f"170001.{len(sent_dms) + 1}"
+        sent_dms.append({"user": slack_user_id, "text": text, "blocks": blocks, "ts": ts})
+        return {"ok": True, "ts": ts}
+
+    monkeypatch.setattr(outbox_worker, "post_message", _fake_post)
+    monkeypatch.setattr(outbox_worker, "send_dm", _fake_dm)
+
+    meeting_id = str(uuid.uuid4())
+    db.table("meetings").insert({
+        "id": meeting_id,
+        "workspace_id": ws_id,
+        "title": "Sprint <!channel> Kickoff",
+        "starts_at": datetime.now(UTC).isoformat(),
+        "organiser_id": org_id,
+        "visibility": "workspace",
+        "ai_processing": True,
+        "status": "ready",
+    }).execute()
+    db.table("consents").insert({
+        "id": str(uuid.uuid4()),
+        "meeting_id": meeting_id,
+        "attested_by": org_id,
+        "notice_version": "v1",
+        "status": "attested",
+    }).execute()
+
+    task_a = str(uuid.uuid4())
+    task_b = str(uuid.uuid4())
+    task_c = str(uuid.uuid4())
+    db.table("tasks").insert({
+        "id": task_a,
+        "workspace_id": ws_id,
+        "meeting_id": meeting_id,
+        "title": "Implement backend auth",
+        "status": "todo",
+        "execution_type": "human",
+        "source_excerpt": "Raj will implement backend auth.",
+        "created_by": org_id,
+    }).execute()
+    db.table("tasks").insert({
+        "id": task_b,
+        "workspace_id": ws_id,
+        "meeting_id": meeting_id,
+        "title": "Integrate frontend auth",
+        "status": "blocked",
+        "blocked_by": task_a,
+        "execution_type": "human",
+        "source_excerpt": "Maya will integrate frontend auth after backend auth.",
+        "created_by": org_id,
+    }).execute()
+    db.table("tasks").insert({
+        "id": task_c,
+        "workspace_id": ws_id,
+        "meeting_id": meeting_id,
+        "title": "Add auth integration tests",
+        "status": "blocked",
+        "blocked_by": task_b,
+        "execution_type": "agent",
+        "source_excerpt": "AI agent will add integration tests.",
+        "created_by": org_id,
+    }).execute()
+    db.table("task_assignees").insert({"task_id": task_a, "user_id": dev_id, "is_primary": True}).execute()
+    db.table("task_assignees").insert({"task_id": task_b, "user_id": fe_id, "is_primary": True}).execute()
+
+    # 1. Approve meeting -> parent summary in C_SPRINT + DMs to Raj and Maya
+    emit_meeting_approved(meeting_id, ws_id, org_id, [task_a, task_b, task_c], db=db)
+    stats = outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert stats["sent"] == 3  # meeting_approved + 2 human task assignments
+    assert len(sent_posts) == 1
+    parent_ts = sent_posts[0]["ts"]
+    assert "<!channel>" not in sent_posts[0]["text"]
+    assert {dm["user"] for dm in sent_dms} == {"U_RAJ", "U_MAYA"}
+
+    # 2. Complete Task A -> thread reply + dependency_resolved DM to Maya for Task B
+    sent_posts.clear()
+    sent_dms.clear()
+    transition_task_status(ws_id, task_a, "done", actor_user_id=dev_id, db=db)
+    stats = outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert stats["sent"] >= 2
+    assert any(p["thread_ts"] == parent_ts and "Task Completed" in p["text"] for p in sent_posts)
+    assert any(d["user"] == "U_MAYA" and "Integrate frontend auth" in d["text"] for d in sent_dms)
+
+    # 3. Complete Task B -> dependency_resolved DM to Organiser Nia for AI Task C (ready on GitHub)
+    sent_posts.clear()
+    sent_dms.clear()
+    transition_task_status(ws_id, task_b, "done", actor_user_id=fe_id, db=db)
+    stats = outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert any(d["user"] == "U_NIA" and "Add auth integration tests" in d["text"] for d in sent_dms)
+
+    # 4. Complete AI Task C with PR opened -> PR event + all_meeting_tasks_completed thread summary
+    sent_posts.clear()
+    emit_ai_execution_event(
+        ws_id,
+        task_c,
+        "ai_task_completed",
+        actor_user_id=org_id,
+        payload={"pr_opened": True, "pr_url": "https://github.com/org/repo/pull/42"},
+        db=db,
+    )
+    transition_task_status(ws_id, task_c, "done", actor_user_id=org_id, db=db)
+    outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert all(p["thread_ts"] == parent_ts for p in sent_posts)
+    assert any("All tasks completed" in p["text"] for p in sent_posts)
+
+
+def test_private_meeting_never_posts_to_channel_and_missing_thread_safe(monkeypatch: pytest.MonkeyPatch):
+    db = SQLiteSupabase()
+    _patch_db(monkeypatch, db)
+    ws_id, org_id, dev_id, _ = _setup_workspace(monkeypatch, db)
+
+    posts: list[dict] = []
+    dms: list[dict] = []
+
+    def _fake_post(_ws, ch, *, text, blocks=None, thread_ts=None):
+        if thread_ts == "170000.deleted":
+            raise SlackApiError("thread_not_found", permanent=True)
+        posts.append({"ch": ch, "thread_ts": thread_ts, "text": text})
+        return {"ok": True, "ts": "170000.99"}
+
+    monkeypatch.setattr(outbox_worker, "post_message", _fake_post)
+    monkeypatch.setattr(
+        outbox_worker,
+        "send_dm",
+        lambda _ws, suid, *, text, blocks=None: dms.append({"u": suid, "text": text}) or {"ok": True, "ts": "1"},
+    )
+
+    priv_meeting = str(uuid.uuid4())
+    db.table("meetings").insert({
+        "id": priv_meeting,
+        "workspace_id": ws_id,
+        "title": "Confidential 1:1",
+        "starts_at": datetime.now(UTC).isoformat(),
+        "organiser_id": org_id,
+        "visibility": "private",
+        "ai_processing": False,
+        "status": "ready",
+    }).execute()
+    priv_task = str(uuid.uuid4())
+    db.table("tasks").insert({
+        "id": priv_task,
+        "workspace_id": ws_id,
+        "meeting_id": priv_meeting,
+        "title": "Secret Comp Review",
+        "status": "todo",
+        "source_excerpt": "Review compensation privately.",
+        "created_by": org_id,
+    }).execute()
+    db.table("task_assignees").insert({"task_id": priv_task, "user_id": dev_id, "is_primary": True}).execute()
+
+    emit_meeting_approved(priv_meeting, ws_id, org_id, [priv_task], db=db)
+    transition_task_status(ws_id, priv_task, "done", actor_user_id=dev_id, db=db)
+    outbox_worker.process_slack_outbox(workspace_id=ws_id)
+
+    # Zero channel posts for private meeting; DM assignment still delivered to Raj
+    assert posts == []
+    assert len(dms) == 1
+    assert dms[0]["u"] == "U_RAJ"
+
+    # Public meeting whose parent thread was deleted in Slack -> gracefully skipped without unconfigured fallback
+    pub_meeting = str(uuid.uuid4())
+    db.table("meetings").insert({
+        "id": pub_meeting,
+        "workspace_id": ws_id,
+        "title": "Public Thread Test",
+        "starts_at": datetime.now(UTC).isoformat(),
+        "organiser_id": org_id,
+        "visibility": "workspace",
+        "status": "ready",
+    }).execute()
+    db.table("slack_meeting_threads").insert({
+        "meeting_id": pub_meeting,
+        "workspace_id": ws_id,
+        "slack_team_id": "T_ENG",
+        "channel_id": "C_SPRINT",
+        "thread_ts": "170000.deleted",
+    }).execute()
+    pub_task = str(uuid.uuid4())
+    db.table("tasks").insert({
+        "id": pub_task,
+        "workspace_id": ws_id,
+        "meeting_id": pub_meeting,
+        "title": "Deploy v2",
+        "status": "todo",
+        "source_excerpt": "Deploy v2 today.",
+        "created_by": org_id,
+    }).execute()
+    transition_task_status(ws_id, pub_task, "in_progress", actor_user_id=org_id, db=db)
+    outbox_worker.process_slack_outbox(workspace_id=ws_id)
+
+    assert posts == []
+    hist = db.table("slack_delivery_history").select("*").eq("status", "skipped").execute().data
+    assert any(h.get("error_code") == "thread_not_found" for h in hist)
+
+
+def test_outbox_rate_limit_retry_idempotency_reminders_and_digest(monkeypatch: pytest.MonkeyPatch):
+    db = SQLiteSupabase()
+    _patch_db(monkeypatch, db)
+    ws_id, org_id, dev_id, _ = _setup_workspace(monkeypatch, db)
+
+    meeting_id = str(uuid.uuid4())
+    db.table("meetings").insert({
+        "id": meeting_id,
+        "workspace_id": ws_id,
+        "title": "Ops Sync",
+        "starts_at": datetime.now(UTC).isoformat(),
+        "organiser_id": org_id,
+        "visibility": "workspace",
+        "status": "ready",
+    }).execute()
+
+    soon = (datetime.now(UTC) + timedelta(hours=6)).isoformat()
+    overdue = (datetime.now(UTC) - timedelta(hours=6)).isoformat()
+    t_soon = str(uuid.uuid4())
+    t_over = str(uuid.uuid4())
+    db.table("tasks").insert({
+        "id": t_soon,
+        "workspace_id": ws_id,
+        "meeting_id": meeting_id,
+        "title": "Rotate Staging Keys",
+        "status": "todo",
+        "deadline_utc": soon,
+        "source_excerpt": "Rotate staging keys soon.",
+        "created_by": org_id,
+    }).execute()
+    db.table("tasks").insert({
+        "id": t_over,
+        "workspace_id": ws_id,
+        "meeting_id": meeting_id,
+        "title": "Patch Nginx",
+        "status": "in_progress",
+        "deadline_utc": overdue,
+        "source_excerpt": "Patch nginx urgently.",
+        "created_by": org_id,
+    }).execute()
+    db.table("task_assignees").insert({"task_id": t_soon, "user_id": dev_id, "is_primary": True}).execute()
+    db.table("task_assignees").insert({"task_id": t_over, "user_id": dev_id, "is_primary": True}).execute()
+
+    # Duplicate idempotency key only enqueues once
+    assert enqueue_outbox_event(ws_id, "slack_test", entity_type="workspace", idempotency_key="dup-key-1", db=db)
+    assert not enqueue_outbox_event(ws_id, "slack_test", entity_type="workspace", idempotency_key="dup-key-1", db=db)
+
+    attempts = {"count": 0}
+    posts: list[dict] = []
+    dms: list[dict] = []
+
+    def _flaky_post(_ws, ch, *, text, blocks=None, thread_ts=None):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise SlackRateLimitError(retry_after=15)
+        posts.append({"ch": ch, "text": text})
+        return {"ok": True, "ts": "170000.55"}
+
+    monkeypatch.setattr(outbox_worker, "post_message", _flaky_post)
+    monkeypatch.setattr(
+        outbox_worker,
+        "send_dm",
+        lambda _ws, suid, *, text, blocks=None: dms.append({"u": suid, "text": text}) or {"ok": True, "ts": "2"},
+    )
+
+    first = outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert first["failed"] == 1
+    row = db.table("notification_outbox").select("*").eq("idempotency_key", "dup-key-1").execute().data[0]
+    assert row["status"] == "failed"
+    assert row["attempts"] == 1
+
+    # Simulate Retry-After elapsing and re-run worker
+    past = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
+    db.table("notification_outbox").update({"next_attempt_at": past}).eq("id", row["id"]).execute()
+    second = outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert second["sent"] == 1
+
+    # Reminders + daily digest
+    rem = outbox_worker.process_slack_reminders()
+    assert rem == {"deadline_approaching": 1, "task_overdue": 1}
+    assert len(dms) == 2
+
+    digests = outbox_worker.process_slack_daily_digests()
+    assert digests == 1
+    assert any("Daily ActionPulse Digest" in p["text"] for p in posts)
+
+
+def test_event_override_disabled_and_reopened_prereq_skips(monkeypatch: pytest.MonkeyPatch):
+    db = SQLiteSupabase()
+    _patch_db(monkeypatch, db)
+    ws_id, org_id, dev_id, fe_id = _setup_workspace(monkeypatch, db)
+
+    db.table("slack_channel_mappings").insert({
+        "id": str(uuid.uuid4()),
+        "workspace_id": ws_id,
+        "slack_team_id": "T_ENG",
+        "channel_id": "C_OVERRIDE",
+        "channel_name": "ai-releases",
+        "is_private": False,
+        "is_member": True,
+        "is_archived": False,
+    }).execute()
+    db.table("slack_notification_settings").update({
+        "use_meeting_threads": False,
+        "event_channels": {"ai_task_completed": "C_OVERRIDE"},
+        "event_destinations": {"ai_task_completed": "channel"},
+        "enabled_events": {"task_started": False},
+    }).eq("workspace_id", ws_id).execute()
+
+    posts: list[dict] = []
+    dms: list[dict] = []
+    monkeypatch.setattr(
+        outbox_worker,
+        "post_message",
+        lambda _ws, ch, *, text, blocks=None, thread_ts=None: posts.append({"ch": ch, "text": text})
+        or {"ok": True, "ts": "170003.1"},
+    )
+    monkeypatch.setattr(
+        outbox_worker,
+        "send_dm",
+        lambda _ws, suid, *, text, blocks=None: dms.append({"u": suid, "text": text}) or {"ok": True, "ts": "170003.2"},
+    )
+
+    meeting_id = str(uuid.uuid4())
+    db.table("meetings").insert({
+        "id": meeting_id,
+        "workspace_id": ws_id,
+        "title": "Override Sync",
+        "starts_at": datetime.now(UTC).isoformat(),
+        "organiser_id": org_id,
+        "visibility": "workspace",
+        "status": "ready",
+    }).execute()
+
+    t_prereq = str(uuid.uuid4())
+    t_dep = str(uuid.uuid4())
+    t_ai = str(uuid.uuid4())
+    db.table("tasks").insert({
+        "id": t_prereq,
+        "workspace_id": ws_id,
+        "meeting_id": meeting_id,
+        "title": "Prereq Task",
+        "status": "todo",
+        "source_excerpt": "Complete prereq.",
+        "created_by": org_id,
+    }).execute()
+    db.table("tasks").insert({
+        "id": t_dep,
+        "workspace_id": ws_id,
+        "meeting_id": meeting_id,
+        "title": "Dependent Task",
+        "status": "todo",
+        "blocked_by": t_prereq,
+        "source_excerpt": "Complete dep.",
+        "created_by": org_id,
+    }).execute()
+    db.table("tasks").insert({
+        "id": t_ai,
+        "workspace_id": ws_id,
+        "meeting_id": meeting_id,
+        "title": "AI Override Task",
+        "status": "todo",
+        "execution_type": "agent",
+        "source_excerpt": "AI runs task.",
+        "created_by": org_id,
+    }).execute()
+
+    # Disabled task_started is skipped cleanly; override channel C_OVERRIDE receives ai_task_completed
+    transition_task_status(ws_id, t_prereq, "in_progress", actor_user_id=dev_id, db=db)
+    emit_ai_execution_event(ws_id, t_ai, "ai_task_completed", actor_user_id=org_id, payload={"pr_opened": True}, db=db)
+
+    # Queue dependency_resolved for t_dep while prereq is still todo (stale) -> worker skips safely
+    enqueue_outbox_event(
+        ws_id,
+        "dependency_resolved",
+        entity_type="task",
+        entity_id=t_dep,
+        target_user_id=fe_id,
+        payload={"task_id": t_dep, "prerequisite_title": "Prereq Task"},
+        idempotency_key=f"stale-dep:{t_dep}",
+        db=db,
+    )
+
+    stats = outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert stats["sent"] == 1
+    assert stats["skipped"] == 2
+    assert len(posts) == 1 and posts[0]["ch"] == "C_OVERRIDE"
+    assert dms == []
+
+
+def test_outbox_delivery_refuses_stale_team_switch_and_claimed_jobs(monkeypatch: pytest.MonkeyPatch):
+    db = SQLiteSupabase()
+    _patch_db(monkeypatch, db)
+    ws_id, org_id, _, _ = _setup_workspace(monkeypatch, db)
+
+    posts: list[dict] = []
+    dms: list[dict] = []
+    monkeypatch.setattr(
+        outbox_worker,
+        "post_message",
+        lambda _ws, ch, *, text, blocks=None, thread_ts=None: posts.append({"ch": ch, "text": text})
+        or {"ok": True, "ts": "170004.1"},
+    )
+    monkeypatch.setattr(
+        outbox_worker,
+        "send_dm",
+        lambda _ws, suid, *, text, blocks=None: dms.append({"u": suid, "text": text}) or {"ok": True, "ts": "170004.2"},
+    )
+
+    # 1. Queue delivery for Team A (T_ENG, gen 1), including a retry-failed item
+    assert enqueue_outbox_event(
+        ws_id,
+        "slack_test",
+        entity_type="workspace",
+        target_channel_id="C_SPRINT",
+        idempotency_key="team-a-queued-1",
+        db=db,
+    )
+    row_a = db.table("notification_outbox").select("*").eq("idempotency_key", "team-a-queued-1").execute().data[0]
+    assert row_a["slack_team_id"] == "T_ENG"
+    assert row_a["installation_generation"] == 1
+    db.table("notification_outbox").update({
+        "status": "failed",
+        "attempts": 1,
+        "next_attempt_at": (datetime.now(UTC) - timedelta(seconds=10)).isoformat(),
+    }).eq("id", row_a["id"]).execute()
+
+    # Switch workspace Slack connection to Team B (T_NEW_TEAM) and configure Team B's channel
+    db.rpc("slack_complete_installation", {
+        "p_workspace_id": ws_id,
+        "p_actor_id": org_id,
+        "p_slack_team_id": "T_NEW_TEAM",
+        "p_slack_team_name": "New Team Slack",
+        "p_slack_enterprise_id": None,
+        "p_bot_user_id": "U_BOT_B",
+        "p_app_id": "A_B",
+        "p_scopes": "chat:write",
+        "p_encrypted_bot_token": encrypt_token("xoxb-team-b"),
+        "p_encrypted_refresh_token": None,
+        "p_token_expires_at": None,
+        "p_authed_slack_user_id": "U_NIA",
+    }).execute()
+    db.table("slack_channel_mappings").insert({
+        "id": str(uuid.uuid4()),
+        "workspace_id": ws_id,
+        "slack_team_id": "T_NEW_TEAM",
+        "channel_id": "C_NEW_TEAM",
+        "channel_name": "new-general",
+        "is_private": False,
+        "is_member": True,
+        "is_archived": False,
+    }).execute()
+    db.table("slack_notification_settings").update({
+        "default_channel_id": "C_NEW_TEAM",
+        "default_channel_name": "new-general",
+    }).eq("workspace_id", ws_id).execute()
+
+    outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert posts == [] and dms == []
+
+    # 2. Queue and CLAIM a delivery for Team B (gen 2), then switch to Team C BEFORE send executes
+    assert enqueue_outbox_event(
+        ws_id,
+        "slack_test",
+        entity_type="workspace",
+        idempotency_key="team-b-claimed-1",
+        db=db,
+    )
+    claimed = db.rpc("slack_claim_outbox_batch", {
+        "p_worker_id": "worker-race",
+        "p_limit": 10,
+        "p_workspace_id": ws_id,
+    }).execute().data
+    assert len(claimed) == 1
+    assert claimed[0]["slack_team_id"] == "T_NEW_TEAM"
+    assert claimed[0]["installation_generation"] == 2
+
+    # Switch installation to Team C while claimed[0] is in-flight & configure Team C's default channel
+    db.rpc("slack_complete_installation", {
+        "p_workspace_id": ws_id,
+        "p_actor_id": org_id,
+        "p_slack_team_id": "T_THIRD_TEAM",
+        "p_slack_team_name": "Third Team",
+        "p_slack_enterprise_id": None,
+        "p_bot_user_id": "U_BOT_C",
+        "p_app_id": "A_C",
+        "p_scopes": "chat:write",
+        "p_encrypted_bot_token": encrypt_token("xoxb-team-c"),
+        "p_encrypted_refresh_token": None,
+        "p_token_expires_at": None,
+        "p_authed_slack_user_id": "U_NIA",
+    }).execute()
+    db.table("slack_channel_mappings").insert({
+        "id": str(uuid.uuid4()),
+        "workspace_id": ws_id,
+        "slack_team_id": "T_THIRD_TEAM",
+        "channel_id": "C_THIRD_TEAM",
+        "channel_name": "third-general",
+        "is_private": False,
+        "is_member": True,
+        "is_archived": False,
+    }).execute()
+    db.table("slack_notification_settings").update({
+        "default_channel_id": "C_THIRD_TEAM",
+        "default_channel_name": "third-general",
+    }).eq("workspace_id", ws_id).execute()
+
+    # Refuses already-claimed Team B job directly at send time and via stale-lock worker reclaim
+    outcome = outbox_worker._deliver_outbox_item(db, claimed[0])
+    assert outcome == "skipped"
+    assert claimed[0].get("_skip_reason") == "stale_slack_installation"
+    assert posts == [] and dms == []
+
+    # Even if reclaimed as stale lock by process_slack_outbox, refuses delivery to Team C
+    stale_time = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+    db.table("notification_outbox").update({"locked_at": stale_time}).eq("id", claimed[0]["id"]).execute()
+    worker_stats = outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert worker_stats["sent"] == 0
+    assert worker_stats["skipped"] == 1
+    assert posts == [] and dms == []
+
+    refused_row = db.table("notification_outbox").select("*").eq("id", claimed[0]["id"]).execute().data[0]
+    assert refused_row["status"] == "skipped"
+    assert refused_row["last_error"] == "stale_slack_installation"
+    hist = db.table("slack_delivery_history").select("*").eq("outbox_id", claimed[0]["id"]).execute().data
+    assert any(h["error_code"] == "stale_slack_installation" for h in hist)
+
+    # 3. Queue for Team C (gen 3), reconnect SAME team T_THIRD_TEAM (gen 4), claimed gen-3 job also refused
+    assert enqueue_outbox_event(
+        ws_id,
+        "slack_test",
+        entity_type="workspace",
+        idempotency_key="team-c-gen3-1",
+        db=db,
+    )
+    gen3_claimed = db.rpc("slack_claim_outbox_batch", {
+        "p_worker_id": "worker-gen",
+        "p_limit": 10,
+        "p_workspace_id": ws_id,
+    }).execute().data[0]
+    assert gen3_claimed["installation_generation"] == 3
+
+    db.rpc("slack_complete_installation", {
+        "p_workspace_id": ws_id,
+        "p_actor_id": org_id,
+        "p_slack_team_id": "T_THIRD_TEAM",
+        "p_slack_team_name": "Third Team Reconnected",
+        "p_slack_enterprise_id": None,
+        "p_bot_user_id": "U_BOT_C",
+        "p_app_id": "A_C",
+        "p_scopes": "chat:write",
+        "p_encrypted_bot_token": encrypt_token("xoxb-team-c-2"),
+        "p_encrypted_refresh_token": None,
+        "p_token_expires_at": None,
+        "p_authed_slack_user_id": "U_NIA",
+    }).execute()
+    assert outbox_worker._deliver_outbox_item(db, gen3_claimed) == "skipped"
+    assert posts == [] and dms == []
+
+
