@@ -71,6 +71,7 @@ function App() {
         <Route path="/settings/account" element={<ProtectedRoute requireWorkspace={false}><Dashboard /></ProtectedRoute>} />
         <Route path="/settings/workspace" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/settings/github" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+        <Route path="/settings/slack" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/meetings/:id/review" element={<MeetingTabRedirect tab="review" />} />
         <Route path="/meetings/:id/speakers" element={<MeetingTabRedirect tab="speakers" />} />
         <Route path="/meetings/:id" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />

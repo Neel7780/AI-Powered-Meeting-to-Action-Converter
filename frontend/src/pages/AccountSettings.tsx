@@ -17,6 +17,7 @@ import { useWorkspace } from "../context/WorkspaceContext";
 import { supabase } from "../lib/supabase";
 import { Button } from "../components/ui/button";
 import { Notice } from "../components/ui/notice";
+import PersonalSlackLinkCard from "../components/slack/PersonalSlackLinkCard";
 import { requestApi } from "../lib/api";
 
 const inputClass =
@@ -616,6 +617,12 @@ export default function AccountSettings() {
           </Link>
         </div>
       </section>
+
+      {/* Section 5: Personal Linked Accounts */}
+      <PersonalSlackLinkCard
+        workspaceId={currentWorkspace?.id}
+        workspaceName={currentWorkspace?.name}
+      />
     </div>
   );
 }

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   confirmGitHubDraft,
+  confirmSlackDraft,
   createChatSession,
   deleteChatSession,
   getChatSession,
@@ -502,6 +503,7 @@ function ScopedChatInterface({
         suggestedFollowups: res.suggested_followups || [],
         contextCount: res.meeting_context_count,
         githubDraft: res.github_draft ?? undefined,
+        slackDraft: res.slack_draft ?? undefined,
         githubLinks: res.github_links || [],
       };
 
@@ -618,6 +620,37 @@ function ScopedChatInterface({
           ),
           errorMessage,
         ]);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConfirmSlack = async (message: ChatMessage) => {
+    if (!message.slackDraft || !workspaceId || loading) return;
+    setLoading(true);
+    const savedDraft = message.slackDraft;
+    setMessages((prev) => prev.map((item) => item.id === message.id ? { ...item, slackDraft: undefined } : item));
+    try {
+      const res = await confirmSlackDraft(workspaceId, savedDraft.id);
+      const confirmedMessage: ChatMessage = {
+        id: `asst-${Date.now()}`,
+        role: 'assistant',
+        content: res.answer,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      if (workspaceIdRef.current === workspaceId) {
+        setMessages((prev) => [...prev, confirmedMessage]);
+      }
+    } catch (err: any) {
+      const errorMessage: ChatMessage = {
+        id: `err-${Date.now()}`,
+        role: 'assistant',
+        content: `⚠️ **Unable to send Slack message:** ${err?.message || 'Server error. Please try again.'}`,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      if (workspaceIdRef.current === workspaceId) {
+        setMessages((prev) => [...prev, errorMessage]);
       }
     } finally {
       setLoading(false);
@@ -1166,6 +1199,34 @@ function ScopedChatInterface({
                             className="rounded-md bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
                           >
                             {msg.githubDraft.action === 'implement_issue' ? 'Confirm & Open PR' : 'Confirm'}
+                          </button>
+                        </div>
+                      )}
+
+                      {msg.slackDraft && (
+                        <div className="rounded-xl border border-emerald-500/30 dashboard-surface bg-[#0e0e14] p-3 text-xs space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-medium text-white">
+                              Slack ·{' '}
+                              {msg.slackDraft.action === 'notify_member'
+                                ? `DM to ${msg.slackDraft.target_label || 'member'}`
+                                : `#${msg.slackDraft.channel_name || msg.slackDraft.channel_id || 'channel'}`}
+                            </p>
+                            <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] uppercase text-emerald-300">
+                              Confirm Slack Send
+                            </span>
+                          </div>
+                          {msg.slackDraft.title && (
+                            <p className="font-medium text-neutral-200">{msg.slackDraft.title}</p>
+                          )}
+                          <p className="whitespace-pre-wrap text-neutral-300">{msg.slackDraft.body}</p>
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => void handleConfirmSlack(msg)}
+                            className="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            Confirm &amp; Send to Slack
                           </button>
                         </div>
                       )}

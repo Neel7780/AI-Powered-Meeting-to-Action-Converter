@@ -43,6 +43,7 @@ from app.schemas.chat import (
 from app.services.github_chat import answer_github_question, chat_access, confirm_draft
 from app.services.llm.chat_assistant import answer_workspace_chat, stream_workspace_chat
 from app.services.llm.workspace_chat import answer_work_question
+from app.services.slack.agent_tools import confirm_slack_draft
 
 logger = logging.getLogger(__name__)
 
@@ -429,6 +430,18 @@ async def confirm_github_draft(
 ) -> ChatResponse:
     await run_in_threadpool(require_role, workspace_id, WORKSPACE_ROLES, user)
     return await confirm_draft(workspace_id, user.id, draft_id)
+
+
+@router.post(
+    "/workspaces/{workspace_id}/slack/drafts/{draft_id}/confirm",
+    response_model=ChatResponse,
+    dependencies=[Depends(private_response)],
+)
+def confirm_slack_agent_draft(
+    workspace_id: UUID, draft_id: UUID, user: CurrentUser = Depends(get_current_user)
+) -> ChatResponse:
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    return confirm_slack_draft(workspace_id, user.id, draft_id)
 
 
 @router.get(

@@ -21,6 +21,11 @@ from app.core.config import settings
 from app.core.supabase import get_supabase_client
 from app.schemas.workspaces import StorageCleanupItem
 from app.services.email import process_all_meeting_notifications, process_deadline_24h_reminders
+from app.services.slack.outbox_worker import (
+    process_slack_daily_digests,
+    process_slack_outbox,
+    process_slack_reminders,
+)
 from app.services.task_submissions import process_task_submissions
 
 logger = logging.getLogger(__name__)
@@ -68,12 +73,23 @@ def internal_tick(x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secr
     # Process background meeting notifications
     notification_stats = process_all_meeting_notifications()
 
+    slack_stats: dict[str, object] = {}
+    if settings.SLACK_INTEGRATION_ENABLED:
+        try:
+            slack_stats["outbox"] = process_slack_outbox(limit=50)
+            slack_stats["reminders"] = process_slack_reminders()
+            slack_stats["digests_queued"] = process_slack_daily_digests()
+        except Exception as exc:
+            logger.warning("internal_tick: Slack background processing error: %s", exc)
+            slack_stats["error"] = type(exc).__name__
+
     return {
         "status": "active",
         "tick": "ok",
         "db": db_status,
         "notifications": notification_stats,
         "task_submission_emails_sent": process_task_submissions(db) if db_status == "connected" else 0,
+        "slack": slack_stats,
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
@@ -117,9 +133,15 @@ def trigger_deadline_reminders(x_tick_secret: Optional[str] = Header(None, alias
         )
 
     sent = process_deadline_24h_reminders()
+    slack_reminders = {}
+    if settings.SLACK_INTEGRATION_ENABLED:
+        try:
+            slack_reminders = process_slack_reminders()
+        except Exception as exc:
+            logger.warning("trigger_deadline_reminders: Slack reminder error: %s", exc)
     return {
         "status": "ok",
-        "processed": {"deadline_24h_reminders_sent": sent},
+        "processed": {"deadline_24h_reminders_sent": sent, "slack_reminders": slack_reminders},
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
