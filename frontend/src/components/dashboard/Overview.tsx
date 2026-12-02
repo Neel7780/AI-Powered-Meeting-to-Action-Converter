@@ -135,7 +135,9 @@ export default function Overview({
 
   const quickActions = [
     { title: "Ask AI Assistant", detail: "Search meetings and tasks", icon: Sparkles, run: () => navigate("/chat") },
-    { title: "Draft follow-up", detail: latestMeetingTitle || "Choose a meeting", icon: Mail, run: onFollowUp },
+    ...(canCreate
+      ? [{ title: "Draft follow-up", detail: latestMeetingTitle || "Choose a meeting", icon: Mail, run: onFollowUp }]
+      : []),
     { title: "View analytics", detail: "Track team progress", icon: BarChart3, run: () => navigate("/analytics") },
   ];
 

@@ -11,6 +11,7 @@ import Dashboard from "./pages/Dashboard";
 import AcceptInvite from "./pages/AcceptInvite";
 import CalendarCallback from "./pages/CalendarCallback";
 import GitHubCallback from "./pages/GitHubCallback";
+import SelectWorkspace from "./pages/SelectWorkspace";
 import WorkspaceChatPage from "./pages/WorkspaceChatPage";
 
 /**
@@ -51,11 +52,13 @@ function App() {
         <Route path={signupConfirmationPath} element={<ConfirmSignup />} />
         <Route path="/create-meeting" element={<Navigate to="/meetings?create=1" replace />} />
         <Route path="/meeting-review" element={<Navigate to="/meetings" replace />} />
-        <Route path="/invite/:token" element={<ProtectedRoute><AcceptInvite /></ProtectedRoute>} />
-        <Route path="/calendar/callback" element={<ProtectedRoute><CalendarCallback /></ProtectedRoute>} />
-        <Route path="/github/callback" element={<ProtectedRoute><GitHubCallback /></ProtectedRoute>} />
-        <Route path="/settings" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-        <Route path="/settings/account" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+        <Route path="/workspaces" element={<ProtectedRoute requireWorkspace={false}><SelectWorkspace /></ProtectedRoute>} />
+        <Route path="/invite/:token" element={<ProtectedRoute requireWorkspace={false}><AcceptInvite /></ProtectedRoute>} />
+        <Route path="/calendar/callback" element={<ProtectedRoute requireWorkspace={false}><CalendarCallback /></ProtectedRoute>} />
+        <Route path="/github/callback" element={<ProtectedRoute requireWorkspace={false}><GitHubCallback /></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute requireWorkspace={false}><Dashboard /></ProtectedRoute>} />
+        <Route path="/settings/account" element={<ProtectedRoute requireWorkspace={false}><Dashboard /></ProtectedRoute>} />
+        <Route path="/settings/workspace" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/settings/github" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/meetings/:id/review" element={<MeetingTabRedirect tab="review" />} />
         <Route path="/meetings/:id/speakers" element={<MeetingTabRedirect tab="speakers" />} />

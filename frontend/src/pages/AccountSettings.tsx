@@ -606,10 +606,10 @@ export default function AccountSettings() {
         <div className="mt-4 flex items-center justify-between rounded-lg border border-white/5 bg-neutral-950/40 p-3.5">
           <div className="flex items-center gap-2 text-xs text-neutral-400">
             <Building2 className="size-4 text-neutral-400" />
-            <span>Looking for GitHub &amp; Workspace Integrations?</span>
+            <span>Looking for Workspace Name, Retention, Deletion &amp; GitHub Settings?</span>
           </div>
           <Link
-            to="/settings/github"
+            to="/settings/workspace"
             className="text-xs font-medium text-white hover:underline"
           >
             Go to Workspace Settings &rarr;

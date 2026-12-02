@@ -9,6 +9,34 @@ export interface ChatCitation {
   excerpt: string;
 }
 
+export type ChatMode = 'workspace' | 'meetings' | 'github';
+
+export interface GitHubChatRepository {
+  repository_id: number;
+  full_name: string;
+  level: 'read' | 'write';
+  actions: Array<{ id: string; label: string; mode: 'read' | 'write' }>;
+}
+
+export interface GitHubChatAccess {
+  configured: boolean;
+  repositories: GitHubChatRepository[];
+}
+
+export interface GitHubDraft {
+  id: string;
+  repository: string;
+  action: 'create_issues' | 'comment';
+  title: string | null;
+  issue_number: number | null;
+  body: string;
+}
+
+export interface GitHubChatLink {
+  label: string;
+  url: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -17,13 +45,17 @@ export interface ChatMessage {
   citations?: ChatCitation[];
   suggestedFollowups?: string[];
   contextCount?: number;
+  githubDraft?: GitHubDraft;
+  githubLinks?: GitHubChatLink[];
 }
 
 export type AiChatMessage = ChatMessage;
 
 export interface ChatRequestPayload {
   workspace_id: string;
+  mode?: ChatMode;
   meeting_id?: string | null;
+  repository_id?: number;
   query: string;
   history?: Array<{ role: string; content: string }>;
   session_id?: string | null;
@@ -35,6 +67,8 @@ export interface ChatApiResponse {
   suggested_followups: string[];
   meeting_context_count: number;
   session_id?: string | null;
+  github_draft?: GitHubDraft | null;
+  github_links?: GitHubChatLink[];
 }
 
 export interface MeetingOption {

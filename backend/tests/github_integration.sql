@@ -5,12 +5,14 @@ begin;
 insert into auth.users(id) values
   ('10000000-0000-0000-0000-000000000001'),
   ('10000000-0000-0000-0000-000000000002'),
-  ('10000000-0000-0000-0000-000000000003');
+  ('10000000-0000-0000-0000-000000000003'),
+  ('10000000-0000-0000-0000-000000000004');
 insert into public.workspaces(id, name) values
   ('20000000-0000-0000-0000-000000000001', 'GitHub test A'),
   ('20000000-0000-0000-0000-000000000002', 'GitHub test B');
 insert into public.workspace_members(workspace_id, user_id, role) values
   ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'admin'),
+  ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000004', 'owner'),
   ('20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000002', 'admin'),
   ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000003', 'member');
 
@@ -25,6 +27,8 @@ declare
     "permissions":{"metadata":"read"},"status":"active","observed_at":"2030-01-01T00:00:00Z"}';
   repos jsonb := '[{"repository_id":501,"full_name":"example-org/project","private":true}]';
   delivery uuid := '30000000-0000-0000-0000-000000000001';
+  draft_id uuid;
+  pending_id uuid;
 begin
   -- Single-use state is bound to the initiating member, workspace, phase and expiry.
   perform public.github_begin_state(a, admin_a, repeat('a', 64), 'install', null);
@@ -64,7 +68,33 @@ begin
   assert public.github_repository_context(b, member, 501) is null, 'Repository grant crossed workspaces';
   perform public.github_set_access(a, admin_a, 501, member, 'write', array['read_repository']);
   assert public.github_repository_context(a, member, 501)->'denied_actions' = '["read_repository"]'::jsonb;
+  perform public.github_set_access(a, admin_a, 501, member, 'write', array['read_pull_requests']);
+  assert (select denied_actions from public.github_chat_repositories(a, member)) = array['read_pull_requests'];
+  assert not exists (select 1 from public.github_chat_repositories(b, member)), 'GitHub chat listed another workspace';
+  assert not exists (select 1 from public.github_chat_repositories(a, admin_a)), 'Admin bypassed chat access';
+
+  assert public.chat_reserve_turn(a, member, 2, 2, 1) = 'ok';
+  assert public.chat_reserve_turn(a, member, 2, 2, 1) = 'user_minute';
+  assert public.chat_reserve_turn(b, member, 1, 2, 2) = 'denied';
+  insert into public.workspace_members(workspace_id, user_id, role) values (b, member, 'member');
+  assert public.chat_reserve_turn(b, member, 1, 2, 2) = 'user_day', 'Per-user cap reset across workspaces';
+  assert public.chat_reserve_turn(b, admin_b, 2, 2, 2) = 'ok';
+  assert public.chat_reserve_turn(a, admin_a, 2, 2, 2) = 'global_day';
+  delete from public.workspace_members where workspace_id = b and user_id = member;
+
+  insert into public.github_chat_drafts(workspace_id, user_id, repository_id, installation_id, repository_name,
+    action, title, body) values (a, member, 501, 101, 'example-org/project', 'create_issues', 'Test issue', 'Test body')
+    returning id into draft_id;
+  assert public.github_chat_claim_draft(b, member, draft_id) is null, 'Draft crossed workspaces';
+  assert public.github_chat_claim_draft(a, admin_a, draft_id) is null, 'Wrong actor claimed draft';
+  assert public.github_chat_claim_draft(a, member, draft_id)->>'title' = 'Test issue';
+  assert public.github_chat_claim_draft(a, member, draft_id) is null, 'Draft replay succeeded';
+  insert into public.github_chat_drafts(workspace_id, user_id, repository_id, installation_id, repository_name,
+    action, title, body, expires_at) values (a, member, 501, 101, 'example-org/project', 'create_issues',
+    'Expired issue', '', now() - interval '1 second') returning id into pending_id;
+  assert public.github_chat_claim_draft(a, member, pending_id) is null, 'Expired draft claimed';
   perform public.github_set_access(a, admin_a, 501, member, 'none', '{}');
+  assert not exists (select 1 from public.github_chat_drafts where id = pending_id), 'Revocation left drafts';
   assert public.github_repository_context(a, member, 501) is null, 'Explicit revocation failed';
 
   perform public.github_set_access(a, admin_a, 501, member, 'read', '{}');
@@ -134,12 +164,14 @@ do $$
 declare t text; f record;
 begin
   foreach t in array array['github_installations', 'github_workspace_installations', 'github_repositories',
-    'github_repository_permissions', 'github_installation_states', 'github_webhook_deliveries'] loop
+    'github_repository_permissions', 'github_installation_states', 'github_webhook_deliveries',
+    'github_chat_drafts', 'chat_usage_windows'] loop
     assert not has_table_privilege('anon', 'public.' || t, 'select,insert,update,delete');
     assert not has_table_privilege('authenticated', 'public.' || t, 'select,insert,update,delete');
     assert (select relrowsecurity from pg_class where oid = ('public.' || t)::regclass);
   end loop;
-  for f in select oid from pg_proc where pronamespace = 'public'::regnamespace and left(proname, 7) = 'github_' loop
+  for f in select oid from pg_proc where pronamespace = 'public'::regnamespace
+    and (left(proname, 7) = 'github_' or proname = 'chat_reserve_turn') loop
     assert not has_function_privilege('authenticated', f.oid, 'execute');
     assert not has_function_privilege('anon', f.oid, 'execute');
     assert has_function_privilege('service_role', f.oid, 'execute');
