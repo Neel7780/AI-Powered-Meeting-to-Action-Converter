@@ -21,7 +21,7 @@ export default function AcceptInvite() {
     supabase.rpc("accept_invite", { p_token: token }).then(async ({ error }) => {
       if (error) return setError(error.message);
       await refreshWorkspaces();
-      navigate("/dashboard", { replace: true });
+      navigate("/workspaces", { replace: true });
     });
   }, [token, navigate, refreshWorkspaces]);
 

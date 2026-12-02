@@ -24,6 +24,7 @@ import AnalyticsPage from "../pages/AnalyticsPage";
 import SprintVelocityPage from "../pages/SprintVelocityPage";
 import GitHubSettings from "./GitHubSettings";
 import AccountSettings from "./AccountSettings";
+import WorkspaceSettings from "./WorkspaceSettings";
 import MeetingsPage from "../pages/MeetingsPage";
 import MeetingDetailsPage from "./MeetingDetailsPage";
 import CalendarPage from "./CalendarPage";
@@ -84,6 +85,7 @@ export default function Dashboard() {
   const isAnalyticsPage = location.pathname === "/analytics";
   const isVelocityPage = location.pathname === "/velocity";
   const isGitHubPage = location.pathname === "/settings/github";
+  const isWorkspaceSettingsPage = location.pathname === "/settings/workspace";
   const isAccountSettingsPage = location.pathname === "/settings" || location.pathname === "/settings/account";
 
   const [showAddMember, setShowAddMember] = useState(false);
@@ -97,7 +99,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const displayName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || "there";
 
-  // Query latest meeting in workspace to avoid hardcoded dummy IDs
+  // Query latest AI-enabled meeting in workspace for 1-click follow-up
   useEffect(() => {
     if (!workspaceId) {
       setLatestMeeting(null);
@@ -108,6 +110,7 @@ export default function Dashboard() {
       .select("id, title")
       .eq("workspace_id", workspaceId)
       .eq("lifecycle", "active")
+      .eq("ai_processing", true)
       .order("starts_at", { ascending: false })
       .limit(1)
       .then(({ data }) => {
@@ -162,6 +165,8 @@ export default function Dashboard() {
             <ActivityPage />
           ) : isAccountSettingsPage ? (
             <AccountSettings />
+          ) : isWorkspaceSettingsPage ? (
+            <WorkspaceSettings key={currentWorkspace?.id} />
           ) : isGitHubPage ? (
             <GitHubSettings key={currentWorkspace?.id} />
           ) : isChatPage ? (
@@ -231,7 +236,7 @@ export default function Dashboard() {
           />
 
           {/* 1-Click Meeting Follow-Up Modal (dynamically loaded with real meeting UUID) */}
-          {latestMeeting && (
+          {canOrganise(currentRole) && latestMeeting && (
             <FollowUpModal
               isOpen={showFollowUp}
               onClose={() => setShowFollowUp(false)}

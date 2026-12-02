@@ -111,12 +111,11 @@ Webhook audit events use a null actor. Do not expose these RPCs to browser roles
   not bypass repository grants. GitHub repository `admin: true` verification is separate from the workspace role.
 - **Read Only** and **Read & Write** are permission ceilings. Advanced denials can only reduce them; GitHub App
   permissions and the implemented-action registry apply as additional ceilings.
-- The only implemented workspace operation is reading repository details. Issue reads/writes, comments, branches
-  and pull requests are visibly unavailable. No issue automation, agents, task execution or GitHub content writes exist.
-- Workspace operations use fresh, single-repository installation tokens with only `metadata: read`. Installation
-  synchronization requires an installation-wide token restricted to metadata for repository enumeration. Tokens
-  stay in process memory and are not cached. GitHub governs token expiry; each request mints a fresh token, with
-  no fallback to user tokens. See [installation token scoping](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app).
+- GitHub chat reads repository details, issues and pull requests. It can create issues and comment on issues
+  after the requesting member confirms the exact change. Branch and pull-request writes are unavailable.
+- Operations use a fresh, single-repository installation token scoped to the specific action. Installation
+  synchronization uses installation-wide metadata access for enumeration. Tokens stay in process memory.
+  See [installation token scoping](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app).
 - Authorization is checked before token creation, again after that wait, and after fetching repository data before
   returning it. Do not retain a previous authorization decision across a future queue, wait or resumed operation.
 - Disconnecting a repository clears that workspace's member grants. Disconnecting an account removes all of its
@@ -127,6 +126,24 @@ Webhook audit events use a null actor. Do not expose these RPCs to browser roles
   GitHub repository administrator. **Sync access** refreshes existing mappings and revokes unavailable repositories.
 - Shared installations remain independent at the workspace boundary. One workspace's repository catalog and grants
   are never used to authorize another workspace.
+
+## Workspace copilot
+
+Open **Chat** and choose **Workspace** to plan work, break down tasks or draft updates without a meeting.
+Choose **Meetings** to use the meeting records you can access. In **GitHub**, select a repository to see
+the actions currently available to your account. Try “Show issue #12” or “List open pull requests”.
+
+For a write, try “Create an issue to document our release checklist” or “Comment on issue #12 with
+‘The checklist is ready for review.’” Review the exact repository and text, then select **Confirm**.
+Approved writes appear under the GitHub App identity. Drafts belong to the requesting workspace member,
+expire after five minutes, and can be claimed once. A permission change can still block confirmation.
+If GitHub fails to confirm a write, check the repository before retrying.
+
+Chat uses Bedrock with one model call per turn, up to 900 output tokens, 2,000 characters per message,
+and six prior messages. Greetings and GitHub permission explanations use no model calls. By default,
+the backend allows 5 model calls per account per minute, 20 per account per UTC day, and 300 per
+deployment per UTC day. Configure these with the `CHAT_USER_MINUTE_LIMIT`, `CHAT_USER_DAILY_LIMIT`,
+and `CHAT_GLOBAL_DAILY_LIMIT` backend environment variables.
 
 ## Webhooks and recovery
 
