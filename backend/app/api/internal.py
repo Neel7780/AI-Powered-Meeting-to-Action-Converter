@@ -21,6 +21,7 @@ from app.core.config import settings
 from app.core.supabase import get_supabase_client
 from app.schemas.workspaces import StorageCleanupItem
 from app.services.email import process_all_meeting_notifications, process_deadline_24h_reminders
+from app.services.task_submissions import process_task_submissions
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +56,11 @@ def internal_tick(x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secr
 
     # Perform trivial DB ping so Supabase marks database as active
     db_status = "connected"
+    db = None
     try:
-        supabase = get_supabase_client()
+        db = get_supabase_client()
         # Query 1 row from profiles
-        supabase.table("profiles").select("id").limit(1).execute()
+        db.table("profiles").select("id").limit(1).execute()
     except Exception as exc:
         logger.warning("internal_tick: Database ping degraded: %s", exc)
         db_status = "degraded"
@@ -71,6 +73,7 @@ def internal_tick(x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secr
         "tick": "ok",
         "db": db_status,
         "notifications": notification_stats,
+        "task_submission_emails_sent": process_task_submissions(db) if db_status == "connected" else 0,
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 

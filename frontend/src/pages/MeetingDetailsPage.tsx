@@ -193,7 +193,8 @@ function MeetingWorkspace({ data, reload, userId }: { data: MeetingData; reload:
         onBackToReview={sourceSuggestion && availableTabs.some(([id]) => id === 'review') ? () => setTab('review') : undefined}
         onRefresh={reload} onTab={setTab} />}
       {tab === 'tasks' && (
-        <MeetingTasks tasks={tasks} onRefresh={reload}
+        <MeetingTasks key={searchParams.get('submission_task') ?? 'tasks'} tasks={tasks} onRefresh={reload}
+          initialSubmissionTaskId={searchParams.get('submission_task') ?? undefined}
           canMoveTask={(task) => canMoveTask(role, userId, task.task_assignees)}
           onAssignTask={canManage ? () => setTab('review') : undefined} />
       )}
