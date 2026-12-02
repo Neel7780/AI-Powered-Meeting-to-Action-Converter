@@ -1,4 +1,9 @@
-import type { LinkPreviewData, WorkspaceMessage } from '../types/workspaceChat';
+import type {
+  Conversation,
+  LinkPreviewData,
+  UserProfile,
+  WorkspaceMessage,
+} from '../types/workspaceChat';
 
 export const SIGNED_URL_TTL_SECONDS = 900;
 
@@ -296,5 +301,147 @@ export function extractErrorMessage(err: unknown, fallback: string): string {
     }
   }
   return fallback;
+}
+
+export interface WorkspaceLoadAdapters {
+  fetchWorkspaceMembers: (workspaceId: string) => Promise<UserProfile[]>;
+  fetchWorkspaceConversations: (workspaceId: string, currentUserId: string) => Promise<Conversation[]>;
+  fetchInitialUnreadCounts: (
+    workspaceId: string,
+    currentUserId: string,
+    conversationIds: string[]
+  ) => Promise<Record<string, number>>;
+  getActiveConversationId: () => string | null;
+  isDocumentHidden: () => boolean;
+  resolveActiveConversationId?: typeof resolveActiveConversationId;
+  reconcileUnreadCounts?: typeof reconcileUnreadCounts;
+}
+
+export interface WorkspaceStateSink {
+  resetWorkspaceState: () => void;
+  setWorkspaceMembers: (members: UserProfile[]) => void;
+  setConversations: (conversations: Conversation[]) => void;
+  selectActiveConversation: (id: string | null) => void;
+  updateUnreadCounts: (
+    updater: (prev: Record<string, number>) => Record<string, number>
+  ) => void;
+  setLoadingConversations: (loading: boolean) => void;
+  setConversationsError: (error: string | null) => void;
+  onMembersError?: (err: unknown) => void;
+  onWorkspaceLoadError?: (err: unknown) => void;
+}
+
+/**
+ * Coordinates workspace-scoped async loads with request generation IDs and immediate
+ * workspace-switch resets so stale responses or member failures never leak across workspaces.
+ */
+export function createWorkspaceLoadController(
+  adapters: WorkspaceLoadAdapters,
+  sink: WorkspaceStateSink
+) {
+  let hasInitialized = false;
+  let activeKey = '';
+  let currentGen = 0;
+
+  const toKey = (wsId?: string | null, userId?: string | null) =>
+    wsId && userId ? `${wsId}:${userId}` : '';
+
+  const syncWorkspace = (wsId?: string | null, userId?: string | null): boolean => {
+    const nextKey = toKey(wsId, userId);
+    if (hasInitialized && nextKey === activeKey) {
+      return false;
+    }
+    hasInitialized = true;
+    activeKey = nextKey;
+    currentGen += 1;
+    sink.resetWorkspaceState();
+    return true;
+  };
+
+  const invalidatePending = () => {
+    currentGen += 1;
+  };
+
+  const load = async (wsId?: string | null, userId?: string | null): Promise<void> => {
+    const nextKey = toKey(wsId, userId);
+    if (!hasInitialized || nextKey !== activeKey) {
+      syncWorkspace(wsId, userId);
+    }
+
+    const requestGen = ++currentGen;
+    const isStale = () => currentGen !== requestGen || activeKey !== nextKey;
+
+    if (!wsId || !userId) {
+      sink.setLoadingConversations(false);
+      return;
+    }
+
+    sink.setLoadingConversations(true);
+    sink.setConversationsError(null);
+
+    // Fetch workspace members independently so a member-fetch failure or slow response
+    // never blocks conversations and never retains members from a previous workspace.
+    void adapters.fetchWorkspaceMembers(wsId).then(
+      (members) => {
+        if (isStale()) return;
+        sink.setWorkspaceMembers(members);
+      },
+      (memberErr) => {
+        if (isStale()) return;
+        sink.setWorkspaceMembers([]);
+        sink.onMembersError?.(memberErr);
+      }
+    );
+
+    try {
+      const convList = await adapters.fetchWorkspaceConversations(wsId, userId);
+      if (isStale()) return;
+
+      sink.setConversations(convList);
+
+      const resolveActive = adapters.resolveActiveConversationId ?? resolveActiveConversationId;
+      const reconcileUnreads = adapters.reconcileUnreadCounts ?? reconcileUnreadCounts;
+
+      const currentActiveConvId = adapters.getActiveConversationId();
+      const resolvedActiveId = resolveActive(currentActiveConvId, convList);
+      if (resolvedActiveId !== currentActiveConvId) {
+        sink.selectActiveConversation(resolvedActiveId);
+      }
+
+      const initialUnreads = await adapters.fetchInitialUnreadCounts(
+        wsId,
+        userId,
+        convList.map((c) => c.id)
+      );
+      if (isStale()) return;
+
+      const latestActiveId = adapters.getActiveConversationId() ?? resolvedActiveId;
+      const isDocumentHidden = adapters.isDocumentHidden();
+      sink.updateUnreadCounts((prev) =>
+        reconcileUnreads({
+          initialUnreads,
+          activeConversationId: latestActiveId,
+          isDocumentHidden,
+          previousUnreads: prev,
+        })
+      );
+    } catch (err: unknown) {
+      if (isStale()) return;
+      sink.onWorkspaceLoadError?.(err);
+      sink.setConversationsError(
+        extractErrorMessage(err, 'Unable to load workspace channels and messages.')
+      );
+    } finally {
+      if (!isStale()) {
+        sink.setLoadingConversations(false);
+      }
+    }
+  };
+
+  return {
+    syncWorkspace,
+    invalidatePending,
+    load,
+  };
 }
 

@@ -9,6 +9,7 @@ import {
   buildParentPreview,
   computeInitialUnreadCounts,
   createLinkPreviewLoader,
+  createWorkspaceLoadController,
   extractErrorMessage,
   extractFirstUrl,
   extractSafeHostname,
@@ -497,8 +498,12 @@ test('Production fix regression: fetchWorkspaceMembers avoids PGRST200 embedded 
   assert.equal(fetchMembersBody.includes(".from('profiles')"), true);
 
   const contextSrc = readFileSync(resolve(FRONTEND_ROOT, 'src/context/ChatContext.tsx'), 'utf8');
-  assert.equal(contextSrc.includes('Promise.allSettled(['), true);
-  assert.equal(contextSrc.includes('extractErrorMessage('), true);
+  assert.equal(contextSrc.includes('createWorkspaceLoadController('), true);
+  assert.equal(contextSrc.includes('resetWorkspaceScopedState'), true);
+  assert.equal(contextSrc.includes('invalidatePending'), true);
+
+  const helpersSrc = readFileSync(resolve(FRONTEND_ROOT, 'src/utils/chatHelpers.ts'), 'utf8');
+  assert.equal(helpersSrc.includes('extractErrorMessage('), true);
 
   const messageListSrc = readFileSync(
     resolve(FRONTEND_ROOT, 'src/components/chat/MessageList.tsx'),
@@ -506,5 +511,288 @@ test('Production fix regression: fetchWorkspaceMembers avoids PGRST200 embedded 
   );
   assert.equal(messageListSrc.includes('!activeConversation && conversationsError'), true);
   assert.equal(messageListSrc.includes('No conversation selected'), true);
+});
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function createMockWorkspaceHarness(adapters: {
+  fetchWorkspaceMembers: Parameters<typeof createWorkspaceLoadController>[0]['fetchWorkspaceMembers'];
+  fetchWorkspaceConversations: Parameters<typeof createWorkspaceLoadController>[0]['fetchWorkspaceConversations'];
+  fetchInitialUnreadCounts: Parameters<typeof createWorkspaceLoadController>[0]['fetchInitialUnreadCounts'];
+}) {
+  const state = {
+    workspaceMembers: [] as Array<{ id: string; display_name: string; email: string; avatar_url: string | null }>,
+    conversations: [] as Array<{ id: string; workspace_id: string; type: 'channel' | 'dm'; name: string | null; is_private: boolean; created_by: string; created_at: string; updated_at: string }>,
+    activeConversationId: null as string | null,
+    unreadCounts: {} as Record<string, number>,
+    loadingConversations: false,
+    conversationsError: null as string | null,
+    resetCount: 0,
+    memberErrors: [] as unknown[],
+  };
+
+  const controller = createWorkspaceLoadController(
+    {
+      ...adapters,
+      getActiveConversationId: () => state.activeConversationId,
+      isDocumentHidden: () => false,
+    },
+    {
+      resetWorkspaceState: () => {
+        state.resetCount += 1;
+        state.workspaceMembers = [];
+        state.conversations = [];
+        state.activeConversationId = null;
+        state.unreadCounts = {};
+        state.conversationsError = null;
+      },
+      setWorkspaceMembers: (members) => {
+        state.workspaceMembers = members;
+      },
+      setConversations: (convs) => {
+        state.conversations = convs;
+      },
+      selectActiveConversation: (id) => {
+        state.activeConversationId = id;
+      },
+      updateUnreadCounts: (updater) => {
+        state.unreadCounts = updater(state.unreadCounts);
+      },
+      setLoadingConversations: (loading) => {
+        state.loadingConversations = loading;
+      },
+      setConversationsError: (err) => {
+        state.conversationsError = err;
+      },
+      onMembersError: (err) => {
+        state.memberErrors.push(err);
+      },
+    }
+  );
+
+  return { state, controller };
+}
+
+test('Workspace switch clears A members immediately and keeps B conversations usable if B member lookup fails', async () => {
+  const membersA = [
+    { id: 'u-a1', display_name: 'Alice A', email: 'a1@example.com', avatar_url: null },
+  ];
+  const convA = [
+    {
+      id: 'conv-a-gen',
+      workspace_id: 'ws-a',
+      type: 'channel' as const,
+      name: 'general',
+      is_private: false,
+      created_by: 'u-a1',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+  ];
+  const convB = [
+    {
+      id: 'conv-b-gen',
+      workspace_id: 'ws-b',
+      type: 'channel' as const,
+      name: 'general',
+      is_private: false,
+      created_by: 'u-b1',
+      created_at: '2026-12-01T01:00:00Z',
+      updated_at: '2026-12-01T01:00:00Z',
+    },
+    {
+      id: 'conv-b-eng',
+      workspace_id: 'ws-b',
+      type: 'channel' as const,
+      name: 'engineering',
+      is_private: false,
+      created_by: 'u-b1',
+      created_at: '2026-12-01T01:05:00Z',
+      updated_at: '2026-12-01T01:05:00Z',
+    },
+  ];
+
+  const deferredMembersB = createDeferred<typeof membersA>();
+  const deferredConvB = createDeferred<typeof convB>();
+  const deferredUnreadB = createDeferred<Record<string, number>>();
+
+  const { state, controller } = createMockWorkspaceHarness({
+    fetchWorkspaceMembers: async (wsId) => {
+      if (wsId === 'ws-a') return membersA;
+      return deferredMembersB.promise;
+    },
+    fetchWorkspaceConversations: async (wsId) => {
+      if (wsId === 'ws-a') return convA;
+      return deferredConvB.promise;
+    },
+    fetchInitialUnreadCounts: async (wsId) => {
+      if (wsId === 'ws-a') return { 'conv-a-gen': 3 };
+      return deferredUnreadB.promise;
+    },
+  });
+
+  // 1. Load Workspace A completely
+  await controller.load('ws-a', 'u-me');
+  assert.deepEqual(state.workspaceMembers.map((m) => m.id), ['u-a1']);
+  assert.equal(state.activeConversationId, 'conv-a-gen');
+
+  // 2. Switch to Workspace B: previous members, conversations, active conv, unreads cleared immediately
+  controller.syncWorkspace('ws-b', 'u-me');
+  assert.deepEqual(state.workspaceMembers, []);
+  assert.deepEqual(state.conversations, []);
+  assert.equal(state.activeConversationId, null);
+  assert.deepEqual(state.unreadCounts, {});
+
+  // 3. Start loading Workspace B; reject B's member lookup while B's conversations succeed
+  const loadBPromise = controller.load('ws-b', 'u-me');
+  deferredMembersB.reject(new Error('Workspace B members failed'));
+  deferredConvB.resolve(convB);
+  deferredUnreadB.resolve({ 'conv-b-gen': 0, 'conv-b-eng': 4 });
+  await loadBPromise;
+
+  // B must NOT retain A's members and conversations must remain usable with zero conversation error
+  assert.deepEqual(state.workspaceMembers, []);
+  assert.equal(state.conversationsError, null);
+  assert.equal(state.loadingConversations, false);
+  assert.deepEqual(state.conversations.map((c) => c.id), ['conv-b-gen', 'conv-b-eng']);
+  assert.equal(state.activeConversationId, 'conv-b-gen');
+  assert.deepEqual(state.unreadCounts, { 'conv-b-gen': 0, 'conv-b-eng': 4 });
+  assert.equal(state.memberErrors.length, 1);
+});
+
+test('Race condition: stale A member, conversation, and unread responses finishing after B are discarded', async () => {
+  const membersA = createDeferred<Array<{ id: string; display_name: string; email: string; avatar_url: string | null }>>();
+  const convA = createDeferred<Array<{ id: string; workspace_id: string; type: 'channel'; name: string | null; is_private: boolean; created_by: string; created_at: string; updated_at: string }>>();
+  const unreadA = createDeferred<Record<string, number>>();
+
+  const membersBData = [
+    { id: 'u-b1', display_name: 'Bob B', email: 'b1@example.com', avatar_url: null },
+  ];
+  const convBData = [
+    {
+      id: 'conv-b-general',
+      workspace_id: 'ws-b',
+      type: 'channel' as const,
+      name: 'general',
+      is_private: false,
+      created_by: 'u-b1',
+      created_at: '2026-12-01T02:00:00Z',
+      updated_at: '2026-12-01T02:00:00Z',
+    },
+    {
+      id: 'conv-b-alerts',
+      workspace_id: 'ws-b',
+      type: 'channel' as const,
+      name: 'alerts',
+      is_private: false,
+      created_by: 'u-b1',
+      created_at: '2026-12-01T02:01:00Z',
+      updated_at: '2026-12-01T02:01:00Z',
+    },
+  ];
+
+  const { state, controller } = createMockWorkspaceHarness({
+    fetchWorkspaceMembers: (wsId) =>
+      wsId === 'ws-a' ? membersA.promise : Promise.resolve(membersBData),
+    fetchWorkspaceConversations: (wsId) =>
+      wsId === 'ws-a' ? convA.promise : Promise.resolve(convBData),
+    fetchInitialUnreadCounts: (wsId) =>
+      wsId === 'ws-a' ? unreadA.promise : Promise.resolve({ 'conv-b-general': 0, 'conv-b-alerts': 2 }),
+  });
+
+  // Start Workspace A load (slow)
+  const loadAPromise = controller.load('ws-a', 'u-me');
+
+  // Switch immediately to Workspace B and let B complete first
+  controller.invalidatePending();
+  controller.syncWorkspace('ws-b', 'u-me');
+  await controller.load('ws-b', 'u-me');
+
+  assert.deepEqual(state.workspaceMembers.map((m) => m.id), ['u-b1']);
+  assert.deepEqual(state.conversations.map((c) => c.id), ['conv-b-general', 'conv-b-alerts']);
+  assert.equal(state.activeConversationId, 'conv-b-general');
+  assert.deepEqual(state.unreadCounts, { 'conv-b-general': 0, 'conv-b-alerts': 2 });
+
+  // Now resolve ALL delayed Workspace A responses AFTER B has finished
+  membersA.resolve([
+    { id: 'u-a-stale', display_name: 'Stale A', email: 'stale@example.com', avatar_url: null },
+  ]);
+  convA.resolve([
+    {
+      id: 'conv-a-stale',
+      workspace_id: 'ws-a',
+      type: 'channel',
+      name: 'general',
+      is_private: false,
+      created_by: 'u-a-stale',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+  ]);
+  unreadA.resolve({ 'conv-a-stale': 99 });
+  await loadAPromise;
+
+  // B's state must be 100% intact with zero contamination from A
+  assert.deepEqual(state.workspaceMembers.map((m) => m.id), ['u-b1']);
+  assert.deepEqual(state.conversations.map((c) => c.id), ['conv-b-general', 'conv-b-alerts']);
+  assert.equal(state.activeConversationId, 'conv-b-general');
+  assert.deepEqual(state.unreadCounts, { 'conv-b-general': 0, 'conv-b-alerts': 2 });
+  assert.equal(state.conversationsError, null);
+  assert.equal(state.loadingConversations, false);
+});
+
+test('Race condition: stale A failure or completion does not reset B loading state or set error in B', async () => {
+  const convA = createDeferred<never>();
+  const convB = createDeferred<Array<{ id: string; workspace_id: string; type: 'channel'; name: string | null; is_private: boolean; created_by: string; created_at: string; updated_at: string }>>();
+  const unreadB = createDeferred<Record<string, number>>();
+
+  const { state, controller } = createMockWorkspaceHarness({
+    fetchWorkspaceMembers: async () => [],
+    fetchWorkspaceConversations: (wsId) => (wsId === 'ws-a' ? convA.promise : convB.promise),
+    fetchInitialUnreadCounts: (wsId) =>
+      wsId === 'ws-b' ? unreadB.promise : Promise.resolve({}),
+  });
+
+  const loadAPromise = controller.load('ws-a', 'u-me');
+
+  // Switch to B while B's requests are still in flight
+  controller.syncWorkspace('ws-b', 'u-me');
+  const loadBPromise = controller.load('ws-b', 'u-me');
+  assert.equal(state.loadingConversations, true);
+
+  // Stale A fails while B is still loading: must NOT clear B's loading flag or set error in B
+  convA.reject(new Error('Workspace A failed late'));
+  await loadAPromise;
+
+  assert.equal(state.loadingConversations, true);
+  assert.equal(state.conversationsError, null);
+
+  // Finish B cleanly
+  convB.resolve([
+    {
+      id: 'conv-b-only',
+      workspace_id: 'ws-b',
+      type: 'channel',
+      name: 'general',
+      is_private: false,
+      created_by: 'u-b1',
+      created_at: '2026-12-01T03:00:00Z',
+      updated_at: '2026-12-01T03:00:00Z',
+    },
+  ]);
+  unreadB.resolve({ 'conv-b-only': 0 });
+  await loadBPromise;
+
+  assert.equal(state.loadingConversations, false);
+  assert.equal(state.conversationsError, null);
+  assert.deepEqual(state.conversations.map((c) => c.id), ['conv-b-only']);
 });
 
