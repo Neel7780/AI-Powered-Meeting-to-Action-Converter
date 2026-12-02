@@ -116,7 +116,8 @@ alter table public.tasks
 
 ### Personal Member Identity Linking (All Workspace Members)
 - `GET /api/workspaces/{workspace_id}/slack/me`: Returns personal linking status (opportunistically checks verified-email auto-match once if not unlinked).
-- `POST /api/workspaces/{workspace_id}/slack/link/start`: Issues an 8-char single-use code (10-minute TTL) for `/actionpulse link <CODE>`.
+- `POST /api/workspaces/{workspace_id}/slack/link/start`: Issues an 8-char single-use code (10-minute TTL) for `/actionpulse link <CODE>` or `@ActionPulse link <CODE>`.
+- `POST /api/workspaces/{workspace_id}/slack/link/send-dm`: Sends a one-click Block Kit confirmation DM button (`confirm_personal_link`) to an admin-suggested Slack account.
 - `POST /api/workspaces/{workspace_id}/slack/me/auto-match`: Re-runs verified-email matching for the caller.
 - `DELETE /api/workspaces/{workspace_id}/slack/me`: Unlinks Slack identity (`status='unlinked'`), preventing future automatic relinking until the user relinks manually.
 

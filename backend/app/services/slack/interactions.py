@@ -27,7 +27,8 @@ from app.services.slack.outbox_worker import process_slack_outbox
 
 logger = logging.getLogger(__name__)
 
-BOT_MENTION_RE = re.compile(r"<@[A-Z0-9]+>")
+BOT_MENTION_RE = re.compile(r"<@[A-Za-z0-9_]+(?:\|[^>]+)?>")
+LINK_MENTION_RE = re.compile(r"^(?:@actionpulse\s+|/)?(?:actionpulse\s+)?link\s+([A-Za-z0-9]{6,12})$", re.IGNORECASE)
 
 
 def _ephemeral(text: str, kit: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -264,6 +265,19 @@ def process_interaction_background(payload: dict[str, Any]) -> None:
     channel_id = str((payload.get("channel") or {}).get("id") or "")
     response_url = payload.get("response_url")
 
+    if ptype == "block_actions":
+        actions = payload.get("actions") or []
+        first = (actions[0] or {}) if actions else {}
+        if first.get("action_id") == "confirm_personal_link":
+            res = complete_manual_link(team_id, slack_user_id, str(first.get("value") or ""))
+            msg = (
+                ":white_check_mark: Your Slack account is now verified and linked to ActionPulse!"
+                if res.get("ok")
+                else f":warning: {res.get('message') or 'Could not link Slack account.'}"
+            )
+            _send_ephemeral_feedback(None, channel_id, slack_user_id, response_url, msg)
+            return
+
     resolved = resolve_actionpulse_user(team_id, slack_user_id)
     if not resolved:
         _send_ephemeral_feedback(
@@ -492,6 +506,23 @@ def process_slack_event_background(payload: dict[str, Any]) -> None:
     query = BOT_MENTION_RE.sub("", str(event.get("text") or "")).strip()
 
     if not slack_user_id or not channel_id:
+        return
+
+    link_match = LINK_MENTION_RE.fullmatch(query)
+    if link_match:
+        result = complete_manual_link(team_id, slack_user_id, link_match.group(1))
+        reply = (
+            ":white_check_mark: Your Slack account is now verified and linked to ActionPulse!"
+            if result.get("ok")
+            else f":warning: {result.get('message') or 'Could not link Slack account.'}"
+        )
+        try:
+            if channel_type == "im":
+                post_message(ws_id, channel_id, text=reply, thread_ts=thread_ts or None)
+            else:
+                post_ephemeral(ws_id, channel_id, slack_user_id, text=reply, thread_ts=thread_ts or None)
+        except Exception as exc:
+            logger.debug("Slack link mention reply failed cleanly: %s", exc)
         return
 
     resolved = resolve_actionpulse_user(team_id, slack_user_id)
