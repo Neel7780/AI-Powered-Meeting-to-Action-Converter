@@ -26,6 +26,7 @@ const titles: Record<string, string> = {
   "/team": "Team",
   "/settings": "Account settings",
   "/settings/account": "Account settings",
+  "/settings/workspace": "Workspace settings",
   "/settings/github": "GitHub settings",
 };
 

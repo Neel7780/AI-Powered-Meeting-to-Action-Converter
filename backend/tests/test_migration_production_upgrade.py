@@ -131,6 +131,7 @@ def test_simulate_production_migration_runner_upgrade():
     assert "20261121000000" in schema_migrations_table
     assert "20261122000000" in schema_migrations_table
     assert "20261201000000" in schema_migrations_table
+    assert "20261202120000" in schema_migrations_table
 
 
 def test_workspace_management_migration_reconciles_multi_owners_before_unique_index():
@@ -157,3 +158,27 @@ def test_workspace_management_migration_reconciles_multi_owners_before_unique_in
     assert "revoke delete on public.workspaces from public, anon, authenticated;" in sql_lower
     assert "grant execute on function public.delete_workspace(uuid, uuid) to service_role;" in sql_lower
     assert "grant execute on function public.transfer_workspace_ownership(uuid, uuid, uuid) to service_role;" in sql_lower
+
+
+def test_workspace_invite_codes_migration_security():
+    """Verify 20261202120000_workspace_invite_codes.sql has no explicit begin/commit, locks rows, rate-limits, and shares one DB path."""
+    mig = MIGRATIONS_DIR / "20261202120000_workspace_invite_codes.sql"
+    assert mig.exists(), f"Missing {mig}"
+
+    sql = mig.read_text(encoding="utf-8")
+    sql_lower = sql.lower()
+
+    assert "begin;" not in sql_lower
+    assert "commit;" not in sql_lower
+    assert "private.workspace_join_attempts" in sql_lower
+    assert "private.join_workspace_by_code_for_user" in sql_lower
+    assert "private.regenerate_workspace_invite_code_for_user" in sql_lower
+    assert "private.get_workspace_invite_code_for_user" in sql_lower
+    assert "for share" in sql_lower
+    assert "for update" in sql_lower
+    assert "pg_advisory_xact_lock" in sql_lower
+    assert "revoke execute on function public.join_workspace_by_code(text) from public, anon;" in sql_lower
+    assert "grant execute on function public.join_workspace_by_code(text) to authenticated;" in sql_lower
+    assert "grant execute on function public.service_join_workspace_by_code(uuid, text) to service_role;" in sql_lower
+    assert "grant execute on function public.service_get_workspace_invite_code(uuid, uuid) to service_role;" in sql_lower
+    assert "grant execute on function public.service_regenerate_workspace_invite_code(uuid, uuid) to service_role;" in sql_lower

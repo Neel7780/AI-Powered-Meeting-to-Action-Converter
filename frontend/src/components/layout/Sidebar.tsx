@@ -6,6 +6,7 @@ import {
   CalendarDays,
   CalendarPlus,
   ChevronsUpDown,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   MessageSquare,
@@ -22,6 +23,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useWorkspace } from "../../context/WorkspaceContext";
 import { Button } from "../ui/button";
 import CreateWorkspaceModal from "../workspace/CreateWorkspaceModal";
+import JoinWorkspaceModal from "../workspace/JoinWorkspaceModal";
 import Brand from "./Brand";
 import { workspaceGradient } from "../../lib/workspaceGradient";
 
@@ -64,6 +66,7 @@ export default function Sidebar({ onClose }: SidebarProps) {
   const { user, signOut } = useAuth();
   const { workspaces, currentWorkspace, currentRole, switchWorkspace } = useWorkspace();
   const [showCreate, setShowCreate] = useState(false);
+  const [showJoin, setShowJoin] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
   const displayName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || "User";
@@ -109,7 +112,18 @@ export default function Sidebar({ onClose }: SidebarProps) {
           <select
             aria-label="Switch workspace"
             value={currentWorkspace?.id ?? ""}
-            onChange={(e) => e.target.value && switchWorkspace(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "__join__") {
+                setShowJoin(true);
+                return;
+              }
+              if (val === "__create__") {
+                setShowCreate(true);
+                return;
+              }
+              if (val) switchWorkspace(val);
+            }}
             className="absolute inset-0 cursor-pointer opacity-0"
           >
             {workspaces.length === 0 ? (
@@ -121,15 +135,29 @@ export default function Sidebar({ onClose }: SidebarProps) {
                 </option>
               ))
             )}
+            <option disabled value="">
+              ──────────
+            </option>
+            <option value="__join__">+ Join workspace with code…</option>
+            <option value="__create__">+ Create new workspace…</option>
           </select>
         </div>
         <div className="mt-1.5 flex items-center gap-1">
           <button
             type="button"
             onClick={() => setShowCreate(true)}
-            className="dashboard-nav-link flex flex-1 items-center gap-2 rounded-lg px-3 py-2 text-sm"
+            className="dashboard-nav-link flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs"
+            title="Create a new workspace"
           >
-            <Plus className="size-3.5" /> New workspace
+            <Plus className="size-3.5" /> New
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowJoin(true)}
+            className="dashboard-nav-link flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs"
+            title="Join workspace with invitation code"
+          >
+            <KeyRound className="size-3.5" /> Join
           </button>
           <Link
             to="/workspaces"
@@ -191,6 +219,7 @@ export default function Sidebar({ onClose }: SidebarProps) {
       </div>
 
       <CreateWorkspaceModal isOpen={showCreate} onClose={() => setShowCreate(false)} />
+      <JoinWorkspaceModal isOpen={showJoin} onClose={() => setShowJoin(false)} />
     </div>
   );
 }

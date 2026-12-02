@@ -14,6 +14,7 @@ import {
 import { Button } from "../components/ui/button";
 import { Notice } from "../components/ui/notice";
 import DeleteWorkspaceModal from "../components/workspace/DeleteWorkspaceModal";
+import WorkspaceInviteCodeCard from "../components/workspace/WorkspaceInviteCodeCard";
 import WorkspaceSettingsTabs from "../components/workspace/WorkspaceSettingsTabs";
 import { useAuth } from "../context/AuthContext";
 import { useWorkspace, type AppRole, type RetentionDays } from "../context/WorkspaceContext";
@@ -488,6 +489,13 @@ export default function WorkspaceSettings() {
           </div>
         </form>
       </section>
+
+      {/* Workspace Invitation Code Card */}
+      <WorkspaceInviteCodeCard
+        workspaceId={workspaceId}
+        workspaceName={currentWorkspace.name}
+        isAdmin={isAdmin}
+      />
 
       {/* Danger Zone Card */}
       <section className="panel border-rose-500/30 p-6">

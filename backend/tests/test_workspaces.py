@@ -774,3 +774,214 @@ def test_delete_workspace_non_owner_forbidden():
         assert response.status_code == 403
 
     app.dependency_overrides.clear()
+
+
+def test_workspace_invite_code_lifecycle_with_sqlite(monkeypatch):
+    """Test invite code fetch, join (default member role), duplicate rejection, regeneration invalidating old code, non-admin denial, and rate limiting."""
+    from sqlite_supabase import SQLiteSupabase
+    import app.core.supabase as supabase_module
+
+    db = SQLiteSupabase()
+    monkeypatch.setattr(supabase_module, "get_supabase_client", lambda: db)
+    monkeypatch.setattr("app.api.workspaces.get_supabase_client", lambda: db)
+    monkeypatch.setattr("app.core.deps.get_supabase_client", lambda: db)
+
+    owner_id = str(uuid4())
+    joiner_id = str(uuid4())
+    ws1_id = str(uuid4())
+    ws2_id = str(uuid4())
+
+    db.table("profiles").insert([
+        {"id": owner_id, "display_name": "Owner", "email": "owner@example.com"},
+        {"id": joiner_id, "display_name": "Joiner", "email": "joiner@example.com"},
+    ]).execute()
+    db.table("workspaces").insert([
+        {"id": ws1_id, "name": "Alpha Team", "invite_code": "ACTION-7K9P2X", "created_by": owner_id},
+        {"id": ws2_id, "name": "Beta Team", "invite_code": "ACTION-8M4Q5Z", "created_by": owner_id},
+    ]).execute()
+    db.table("workspace_members").insert([
+        {"workspace_id": ws1_id, "user_id": owner_id, "role": "owner"},
+        {"workspace_id": ws2_id, "user_id": owner_id, "role": "owner"},
+    ]).execute()
+
+    # 1. Owner fetches invite code via service_get_workspace_invite_code RPC
+    res = client.get(f"/api/workspaces/{ws1_id}/invite-code", headers={"Authorization": f"Bearer {owner_id}"})
+    assert res.status_code == 200
+    assert res.json()["invite_code"] == "ACTION-7K9P2X"
+
+    # 2. Invalid code is rejected (counts 1 failed attempt, still within limit)
+    bad_res = client.post(
+        "/api/workspaces/join",
+        json={"invite_code": "ACTION-INVALID"},
+        headers={"Authorization": f"Bearer {joiner_id}"},
+    )
+    assert bad_res.status_code == 404
+
+    # 3. Joiner joins ws1 with lowercase/whitespace code within rate limit -> gets role 'member'
+    join_res = client.post(
+        "/api/workspaces/join",
+        json={"invite_code": "  action-7k9p2x  "},
+        headers={"Authorization": f"Bearer {joiner_id}"},
+    )
+    assert join_res.status_code == 200
+    assert join_res.json() == {
+        "workspace_id": ws1_id,
+        "workspace_name": "Alpha Team",
+        "role": "member",
+    }
+
+    # 4. Duplicate join is rejected with 409
+    dup_res = client.post(
+        "/api/workspaces/join",
+        json={"invite_code": "ACTION-7K9P2X"},
+        headers={"Authorization": f"Bearer {joiner_id}"},
+    )
+    assert dup_res.status_code == 409
+
+    # 5. Regular member cannot view or regenerate invite code
+    mem_view = client.get(f"/api/workspaces/{ws1_id}/invite-code", headers={"Authorization": f"Bearer {joiner_id}"})
+    assert mem_view.status_code == 403
+    mem_regen = client.post(
+        f"/api/workspaces/{ws1_id}/invite-code/regenerate",
+        headers={"Authorization": f"Bearer {joiner_id}"},
+    )
+    assert mem_regen.status_code == 403
+
+    # 6. Owner regenerates code -> new code has no O/0/I/1 and old code immediately stops working
+    regen_res = client.post(
+        f"/api/workspaces/{ws1_id}/invite-code/regenerate",
+        headers={"Authorization": f"Bearer {owner_id}"},
+    )
+    assert regen_res.status_code == 200
+    new_code = regen_res.json()["invite_code"]
+    assert new_code != "ACTION-7K9P2X"
+    assert new_code.startswith("ACTION-")
+    suffix = new_code.split("-", 1)[1]
+    assert len(suffix) == 6
+    assert not any(ch in suffix for ch in "O0I1")
+
+    third_user_id = str(uuid4())
+    db.table("profiles").insert({"id": third_user_id, "display_name": "Third", "email": "third@example.com"}).execute()
+
+    old_code_res = client.post(
+        "/api/workspaces/join",
+        json={"invite_code": "ACTION-7K9P2X"},
+        headers={"Authorization": f"Bearer {third_user_id}"},
+    )
+    assert old_code_res.status_code == 404
+
+    new_code_res = client.post(
+        "/api/workspaces/join",
+        json={"invite_code": new_code},
+        headers={"Authorization": f"Bearer {third_user_id}"},
+    )
+    assert new_code_res.status_code == 200
+    assert new_code_res.json()["role"] == "member"
+
+    # 7. Joiner can join multiple workspaces (ws2)
+    ws2_join = client.post(
+        "/api/workspaces/join",
+        json={"invite_code": "ACTION-8M4Q5Z"},
+        headers={"Authorization": f"Bearer {joiner_id}"},
+    )
+    assert ws2_join.status_code == 200
+    memberships = db.rows("workspace_members", user_id=joiner_id)
+    assert {m["workspace_id"] for m in memberships} == {ws1_id, ws2_id}
+    assert all(m["role"] == "member" for m in memberships)
+
+
+def test_workspace_join_rate_limit_enforced_with_sqlite(monkeypatch):
+    """Verify excessive invalid join attempts are throttled while normal joins within limit succeed."""
+    from sqlite_supabase import SQLiteSupabase
+    import app.core.supabase as supabase_module
+
+    db = SQLiteSupabase()
+    monkeypatch.setattr(supabase_module, "get_supabase_client", lambda: db)
+    monkeypatch.setattr("app.api.workspaces.get_supabase_client", lambda: db)
+    monkeypatch.setattr("app.core.deps.get_supabase_client", lambda: db)
+
+    owner_id = str(uuid4())
+    attacker_id = str(uuid4())
+    normal_user_id = str(uuid4())
+    ws_id = str(uuid4())
+
+    db.table("profiles").insert([
+        {"id": owner_id, "display_name": "Owner", "email": "owner@example.com"},
+        {"id": attacker_id, "display_name": "Attacker", "email": "attacker@example.com"},
+        {"id": normal_user_id, "display_name": "Normal", "email": "normal@example.com"},
+    ]).execute()
+    db.table("workspaces").insert({
+        "id": ws_id,
+        "name": "Target WS",
+        "invite_code": "ACTION-9X4M2K",
+        "created_by": owner_id,
+    }).execute()
+    db.table("workspace_members").insert({
+        "workspace_id": ws_id,
+        "user_id": owner_id,
+        "role": "owner",
+    }).execute()
+
+    # 5 invalid attempts are rejected with 404
+    for i in range(5):
+        r = client.post(
+            "/api/workspaces/join",
+            json={"invite_code": f"ACTION-BAD{i:03d}"},
+            headers={"Authorization": f"Bearer {attacker_id}"},
+        )
+        assert r.status_code == 404
+
+    # 6th attempt (even with the REAL code!) is throttled with 429 and Retry-After
+    throttled = client.post(
+        "/api/workspaces/join",
+        json={"invite_code": "ACTION-9X4M2K"},
+        headers={"Authorization": f"Bearer {attacker_id}"},
+    )
+    assert throttled.status_code == 429
+    assert "retry-after" in {k.lower() for k in throttled.headers.keys()}
+
+    # Another user within the limit still joins normally (even after 2 typos)
+    for i in range(2):
+        typo = client.post(
+            "/api/workspaces/join",
+            json={"invite_code": f"ACTION-TYPO{i}"},
+            headers={"Authorization": f"Bearer {normal_user_id}"},
+        )
+        assert typo.status_code == 404
+
+    ok = client.post(
+        "/api/workspaces/join",
+        json={"invite_code": "ACTION-9X4M2K"},
+        headers={"Authorization": f"Bearer {normal_user_id}"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["role"] == "member"
+
+
+def test_fastapi_join_uses_single_authoritative_rpc():
+    """Verify FastAPI /api/workspaces/join delegates to service_join_workspace_by_code rather than separate table queries."""
+    user = CurrentUser(id=uuid4(), email="joiner@example.com")
+    app.dependency_overrides[get_current_user] = lambda: user
+
+    with patch("app.api.workspaces.get_supabase_client") as mock_get_db:
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_db.rpc.return_value.execute.return_value = MagicMock(
+            data={
+                "ok": True,
+                "workspace_id": str(uuid4()),
+                "workspace_name": "Unified RPC WS",
+                "role": "member",
+            }
+        )
+
+        res = client.post("/api/workspaces/join", json={"invite_code": "  action-7k9p2x  "})
+        assert res.status_code == 200
+        assert res.json()["role"] == "member"
+        mock_db.rpc.assert_called_once_with(
+            "service_join_workspace_by_code",
+            {"p_user_id": str(user.id), "p_invite_code": "ACTION-7K9P2X"},
+        )
+        mock_db.table.assert_not_called()
+
+    app.dependency_overrides.clear()

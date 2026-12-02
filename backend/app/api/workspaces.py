@@ -20,12 +20,15 @@ from app.core.deps import (
 from app.schemas.workspaces import (
     InviteCreateRequest,
     InviteCreateResponse,
+    JoinWorkspaceRequest,
+    JoinWorkspaceResponse,
     MemberRoleUpdateRequest,
     MemberRoleUpdateResponse,
     StorageCleanupItem,
     WorkspaceDeleteRequest,
     WorkspaceDeleteResponse,
     WorkspaceDetailResponse,
+    WorkspaceInviteCodeResponse,
     WorkspaceTransferOwnershipRequest,
     WorkspaceTransferOwnershipResponse,
     WorkspaceUpdateRequest,
@@ -200,6 +203,197 @@ def remove_storage_paths_with_retry(
                 pending.append(StorageCleanupItem(bucket=bucket, path=path))
 
     return pending
+
+
+@router.post("/join", response_model=JoinWorkspaceResponse)
+def join_workspace_by_code(
+    payload: JoinWorkspaceRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Join a workspace via its invitation code using the authoritative transactional DB RPC."""
+    code = (payload.invite_code or "").strip().upper()
+    if not code:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a workspace invitation code",
+        )
+
+    db = get_supabase_client()
+    try:
+        res = db.rpc(
+            "service_join_workspace_by_code",
+            {
+                "p_user_id": str(user.id),
+                "p_invite_code": code,
+            },
+        ).execute()
+    except Exception as exc:
+        if _is_missing_rpc_error(exc, "service_join_workspace_by_code"):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Workspace invitation codes require the latest database migration to be applied.",
+            ) from exc
+
+        msg = str(exc).lower()
+        if "authentication required" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required",
+            ) from exc
+
+        logger.error("Join workspace RPC failed for user %s: %s", user.id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to join workspace",
+        ) from exc
+
+    data = res.data if isinstance(res.data, dict) else {}
+    if not data.get("ok"):
+        error_code = data.get("error_code")
+        message = data.get("message") or "Unable to join workspace"
+
+        if error_code == "rate_limited":
+            retry_after = int(data.get("retry_after_seconds") or 60)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=message,
+                headers={"Retry-After": str(retry_after)},
+            )
+        if error_code == "already_member":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=message,
+            )
+        if error_code == "invalid_code":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=message,
+            )
+        if error_code == "validation":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=message,
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=message,
+        )
+
+    return JoinWorkspaceResponse(
+        workspace_id=str(data["workspace_id"]),
+        workspace_name=str(data["workspace_name"]),
+        role="member",
+    )
+
+
+@router.get("/{workspace_id}/invite-code", response_model=WorkspaceInviteCodeResponse)
+def get_workspace_invite_code(
+    workspace_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Retrieve the active workspace invitation code (owner/admin only)."""
+    require_role(workspace_id, ADMIN_ROLES, user)
+
+    db = get_supabase_client()
+    try:
+        res = db.rpc(
+            "service_get_workspace_invite_code",
+            {
+                "p_workspace_id": str(workspace_id),
+                "p_actor_id": str(user.id),
+            },
+        ).execute()
+    except Exception as exc:
+        if _is_missing_rpc_error(exc, "service_get_workspace_invite_code"):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Workspace invitation codes require the latest database migration to be applied.",
+            ) from exc
+
+        msg = str(exc).lower()
+        if "only workspace administrators" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only workspace administrators can view the invitation code",
+            ) from exc
+        if "workspace not found" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workspace not found",
+            ) from exc
+
+        logger.error("Get invite code RPC failed for workspace %s: %s", workspace_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load invitation code",
+        ) from exc
+
+    invite_code = res.data if isinstance(res.data, str) else None
+    if not invite_code:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+
+    return WorkspaceInviteCodeResponse(
+        workspace_id=str(workspace_id),
+        invite_code=invite_code,
+    )
+
+
+@router.post("/{workspace_id}/invite-code/regenerate", response_model=WorkspaceInviteCodeResponse)
+def regenerate_workspace_invite_code(
+    workspace_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Rotate the workspace invitation code in a single locked transaction (owner/admin only)."""
+    require_role(workspace_id, ADMIN_ROLES, user)
+
+    db = get_supabase_client()
+    try:
+        res = db.rpc(
+            "service_regenerate_workspace_invite_code",
+            {
+                "p_workspace_id": str(workspace_id),
+                "p_actor_id": str(user.id),
+            },
+        ).execute()
+    except Exception as exc:
+        if _is_missing_rpc_error(exc, "service_regenerate_workspace_invite_code"):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Workspace invitation codes require the latest database migration to be applied.",
+            ) from exc
+
+        msg = str(exc).lower()
+        if "only workspace administrators" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only workspace administrators can regenerate the invitation code",
+            ) from exc
+        if "workspace not found" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workspace not found",
+            ) from exc
+
+        logger.error("Regenerate invite code RPC failed for workspace %s: %s", workspace_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to regenerate invitation code",
+        ) from exc
+
+    new_code = res.data if isinstance(res.data, str) else None
+    if not new_code:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to regenerate invitation code",
+        )
+
+    return WorkspaceInviteCodeResponse(
+        workspace_id=str(workspace_id),
+        invite_code=new_code,
+    )
 
 
 @router.get("/{workspace_id}", response_model=WorkspaceDetailResponse)
@@ -484,6 +678,7 @@ def delete_workspace(
         storage_cleanup_ok=len(pending_paths) == 0,
         pending_storage_paths=pending_paths,
     )
+
 
 @router.post("/{workspace_id}/invites", response_model=InviteCreateResponse, status_code=status.HTTP_201_CREATED)
 def create_invite(
