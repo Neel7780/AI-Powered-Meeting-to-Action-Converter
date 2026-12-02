@@ -75,7 +75,7 @@ def parse_srt(data: bytes | str) -> list[Segment]:
             # If current line is next timing line or next index followed by timing line, break
             if SRT_TIMING_PATTERN.match(curr):
                 break
-            if i + 1 < n and SRT_TIMING_PATTERN.match(lines[i + 1].strip()):
+            if curr.isdigit() and i + 1 < n and SRT_TIMING_PATTERN.match(lines[i + 1].strip()):
                 break
             block_text_lines.append(curr)
             i += 1

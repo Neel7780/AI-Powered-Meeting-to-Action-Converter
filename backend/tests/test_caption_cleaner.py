@@ -1,10 +1,128 @@
 """Unit tests for caption toolbar filtering and non-destructive deduplication."""
 
+import pytest
+
 from app.services.caption_cleaner import (
     deduplicate_caption_segments,
     is_caption_ui_noise,
     prepare_transcript_for_llm,
 )
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ("We will ship the beta", "We will ship the release", ["We will ship the release"]),
+        ("We should publish the release notes", "We can share the release notes", ["We can share the release notes"]),
+        ("We should publish the release notes", "We will share a status update", [
+            "We should publish the release notes", "We will share a status update",
+        ]),
+        ("Today we share plan", "share plan tomorrow", ["Today we share plan", "tomorrow"]),
+        ("Today we release plan release plan", "release plan release plan needs review", [
+            "Today we release plan release plan", "needs review",
+        ]),
+        ("Today we ship plan", "ship plan tomorrow", ["Today we ship plan", "ship plan tomorrow"]),
+        ("Please review action items", "action items", ["Please review action items"]),
+        ("Please review action items", "action items X", ["Please review action items"]),
+        ("Please review action items", "action items)]", ["Please review action items"]),
+        ("Please review action items", "Please review", ["Please review action items"]),
+        ("Please review action items", "...", ["Please review action items"]),
+        ("Follow up!", "Follow up", ["Follow up!"]),
+        ("Follow up.", "FOLLOW UP!", ["FOLLOW UP!"]),
+        ("Ship the build", "Test the build", ["Ship the build", "Test the build"]),
+        ("We should publish the release notes", "We the release notes", ["We the release notes"]),
+        ("We should publish a release plan", "We can fund the release plan", [
+            "We should publish a release plan", "We can fund the release plan",
+        ]),
+        (
+            "We should publish the release notes after the final approval tomorrow",
+            "We should publish the release notes after the review",
+            ["We should publish the release notes after the review"],
+        ),
+        (
+            "We will send the updated sprint review notes to team after manager approves draft",
+            "We will send the updated sprint review notes to team tomorrow",
+            [
+                "We will send the updated sprint review notes to team after manager approves draft",
+                "We will send the updated sprint review notes to team tomorrow",
+            ],
+        ),
+    ],
+    ids=[
+        "prefix revision", "suffix revision", "distinct turns", "long overlap", "longest repeated overlap",
+        "short overlap", "entire cue overlaps", "one-character remainder", "punctuation at end of overlap",
+        "stale prefix", "punctuation-only cue", "shorter re-render", "equal length re-render", "different first word",
+        "short suffix revision", "insufficient suffix overlap", "short prefix revision", "excessive shortening",
+    ],
+)
+def test_merges_only_matching_caption_revisions(before, after, expected):
+    segments = deduplicate_caption_segments([
+        {"speaker": "Madhav", "text": before},
+        {"speaker": "madhav", "text": after},
+    ])
+    assert [segment["text"] for segment in segments] == expected
+    assert segments[0]["speaker"] == "Madhav"
+    assert segments[0]["start_ms"] == 0
+    if len(expected) == 2:
+        assert segments[1]["start_ms"] == 5000
+        assert segments[1]["end_ms"] == 10_000
+
+
+@pytest.mark.parametrize(("elapsed_ms", "merged"), [(30_000, True), (30_001, False)])
+def test_revision_window_with_an_intervening_speaker(elapsed_ms, merged):
+    earlier = {"speaker": "Manali", "text": "Share the release", "start_ms": 10_000, "end_ms": 13_500}
+    other = {"speaker": "Neel", "text": "Focus on onboarding", "start_ms": 14_000, "end_ms": 14_500}
+    later = {
+        "speaker": "Manali", "text": "Share the release notes",
+        "start_ms": 10_000 + elapsed_ms, "end_ms": 11_000 + elapsed_ms,
+    }
+    expected = [{**earlier, "text": later["text"], "end_ms": later["end_ms"]}, other] if merged else [
+        earlier, other, later,
+    ]
+    assert deduplicate_caption_segments([earlier, other, later]) == expected
+
+
+def test_caption_noise_and_short_transcript_fallback():
+    assert is_caption_ui_noise("Speaker", "X")
+    assert not is_caption_ui_noise("Speaker", "Go")
+    assert prepare_transcript_for_llm(" \n") == ""
+    assert prepare_transcript_for_llm("Alice: Hi\nsettings: font size") == "Alice: Hi"
+    assert prepare_transcript_for_llm("Alice: Hi\nsettings: Hi") == "Alice: Hi"
+    assert prepare_transcript_for_llm("Note: Please retain this") == "Note: Please retain this"
+
+
+def test_caption_revision_updates_only_the_latest_matching_turn():
+    segments = deduplicate_caption_segments([
+        {"speaker": "Alice", "text": "The release is ready"},
+        {"speaker": "Alice", "text": "The onboarding guide needs review"},
+        {"speaker": "Alice", "text": "The onboarding guide needs review tomorrow"},
+        {"speaker": "Bob", "text": "Send the revised estimate"},
+        {"speaker": "Carol", "text": "Review the test plan"},
+        {"speaker": "Alice", "text": "The onboarding guide needs review tomorrow morning"},
+    ])
+    assert [segment["text"] for segment in segments] == [
+        "The release is ready",
+        "The onboarding guide needs review tomorrow",
+        "Send the revised estimate",
+        "Review the test plan",
+        "The onboarding guide needs review tomorrow morning",
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["Alice: ", ""])
+def test_prepare_keeps_speaker_label_only_if_originally_present_after_trimming(prefix):
+    transcript = f"{prefix}Today we share plan\n{prefix}share plan Go"
+    assert prepare_transcript_for_llm(transcript) == f"{prefix}Today we share plan\n{prefix}Go"
+
+
+@pytest.mark.parametrize("intervening_greetings", [5, 6])
+def test_filtered_greetings_do_not_compress_caption_revision_time(intervening_greetings):
+    first = "Alice: Share the release"
+    latest = "Alice: Share the release notes"
+    transcript = "\n".join([first, *(["Bob: Hi"] * intervening_greetings), latest])
+    assert prepare_transcript_for_llm(transcript) == (
+        latest if intervening_greetings == 5 else f"{first}\n{latest}"
+    )
 
 
 def test_drops_meet_caption_settings_toolbar_noise():
