@@ -47,7 +47,7 @@ export interface KanbanTaskItem {
 export interface KanbanCardProps {
   task: KanbanTaskItem;
   allTasks?: KanbanTaskItem[];
-  onStatusChange: (taskId: string, newStatus: TaskStatus) => Promise<void> | void;
+  onStatusChange?: (taskId: string, newStatus: TaskStatus) => Promise<void> | void;
   onOpenDependencyModal?: (task: KanbanTaskItem) => void;
   onOpenPrereqDialog?: (task: KanbanTaskItem) => void;
   onDragStart?: (taskId: string) => void;
@@ -150,18 +150,18 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
   const handleStatusSelect = async (newStatus: TaskStatus) => {
     setIsMenuOpen(false);
     if (newStatus !== task.status) {
-      await onStatusChange(task.id, newStatus);
+      await onStatusChange?.(task.id, newStatus);
     }
   };
 
   return (
     <div
-      draggable={!isUpdating}
+      draggable={Boolean(onStatusChange) && !isUpdating}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
       className={`group relative rounded-lg border bg-white p-4 text-slate-900 shadow-sm transition-all duration-200 select-none dark:bg-[#080808] dark:text-white dark:shadow-md
         ${isDragging ? 'opacity-40 scale-[0.98] border-indigo-400 dark:border-white/40 ring-2 ring-indigo-400/20 dark:ring-white/20' : 'border-slate-200 hover:border-slate-300 hover:shadow dark:border-[#202020] dark:hover:border-white/25 dark:hover:bg-[#0c0c0c]'}
-        ${isUpdating ? 'pointer-events-none opacity-60' : 'cursor-grab active:cursor-grabbing'}
+        ${isUpdating ? 'pointer-events-none opacity-60' : onStatusChange ? 'cursor-grab active:cursor-grabbing' : ''}
       `}
     >
       {/* Top row: Priority, Agent Badge, Dependency & WhatsApp Share */}
@@ -327,7 +327,7 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
           )}
 
           {/* Quick Status Selector Dropdown */}
-          <div className="relative">
+          {onStatusChange && <div className="relative">
             <button
               type="button"
               onClick={(e) => {
@@ -376,7 +376,7 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
                 </div>
               </>
             )}
-          </div>
+          </div>}
         </div>
       </div>
     </div>
