@@ -148,8 +148,59 @@ def get_workspace_analytics(
             tasks_query = tasks_query.gte("created_at", timeframe_start.isoformat())
         tasks_data.extend(_paged_rows(tasks_query.order("id")))
 
-    # Index the filtered tasks and their persisted assignments.
-    task_map: dict[str, dict] = {t["id"]: t for t in tasks_data}
+    blocked_tasks = [task for task in tasks_data if task.get("status") == "blocked"]
+    primary_assignees = {}
+    for task in blocked_tasks:
+        assignees = task.get("task_assignees") or []
+        if assignees:
+            assignee = min(assignees, key=lambda row: (not row["is_primary"], row["user_id"]))
+            primary_assignees[task["id"]] = assignee["user_id"]
+
+    # Only resolve identities visible to current members of this workspace.
+    members_data = []
+    if can_view_employee_scorecards or primary_assignees:
+        members_query = (
+            client.table("workspace_members")
+            .select("user_id, role")
+            .eq("workspace_id", str(workspace_id))
+            .order("user_id")
+        )
+        members_data = _paged_rows(members_query)
+
+    profile_ids = {member["user_id"] for member in members_data}
+    if not can_view_employee_scorecards:
+        profile_ids.intersection_update(primary_assignees.values())
+    profile_ids = sorted(profile_ids)
+    profile_columns = "id, display_name, email, avatar_url" if can_view_employee_scorecards else "id, display_name"
+    profiles_map = {}
+    for offset in range(0, len(profile_ids), PAGE_SIZE):
+        profiles = (
+            client.table("profiles")
+            .select(profile_columns)
+            .in_("id", profile_ids[offset:offset + PAGE_SIZE])
+            .execute().data or []
+        )
+        profiles_map.update((profile["id"], profile) for profile in profiles)
+
+    # A prerequisite can predate the selected timeframe. Keep its lookup workspace-scoped.
+    visible_meeting_ids = set(visible_ids)
+    task_titles = {task["id"]: task.get("title") for task in tasks_data}
+    missing_prerequisites = sorted({
+        task["blocked_by"] for task in blocked_tasks
+        if task.get("blocked_by") and task["blocked_by"] not in task_titles
+    })
+    for offset in range(0, len(missing_prerequisites), PAGE_SIZE):
+        prerequisites = (
+            client.table("tasks")
+            .select("id, title, meeting_id")
+            .eq("workspace_id", str(workspace_id))
+            .in_("id", missing_prerequisites[offset:offset + PAGE_SIZE])
+            .execute().data or []
+        )
+        task_titles.update(
+            (task["id"], task["title"]) for task in prerequisites
+            if task["meeting_id"] in visible_meeting_ids
+        )
 
     # 4. Compute High-Level Workspace KPIs
     total_tasks = len(tasks_data)
@@ -158,7 +209,6 @@ def get_workspace_analytics(
 
     completed_tasks = 0
     currently_overdue = 0
-    currently_blocked = 0
     on_time_completions = 0
     late_completions = 0
     cycle_time_durations_sec: list[float] = []
@@ -180,8 +230,6 @@ def get_workspace_analytics(
         if st != "done":
             if deadline_utc and deadline_utc < now:
                 currently_overdue += 1
-            if st == "blocked" or t.get("blocked_by"):
-                currently_blocked += 1
 
         # Completed tasks analytics
         if st == "done":
@@ -199,21 +247,14 @@ def get_workspace_analytics(
                 # No deadline or completed without deadline set
                 on_time_completions += 1
 
-        # Bottleneck detection
-        if t.get("blocked_by") or st == "blocked":
+        if st == "blocked":
             blocked_by_id = t.get("blocked_by")
-            blocked_by_title = None
-            if blocked_by_id and str(blocked_by_id) in task_map:
-                blocked_by_title = task_map[str(blocked_by_id)].get("title")
-
-            # Determine primary assignee name if available
-            t_assignees = t.get("task_assignees") or []
-            assignee = next((a for a in t_assignees if a["is_primary"]), None)
-            assignee = assignee or (t_assignees[0] if t_assignees else None)
-            assignee_user_id = assignee["user_id"] if assignee else None
-            assignee_display = t.get("external_owner_label") or (
-                f"User {assignee_user_id[:8]}" if assignee_user_id else "Unassigned"
-            )
+            assignee_user_id = primary_assignees.get(t["id"])
+            if assignee_user_id:
+                profile = profiles_map.get(assignee_user_id, {})
+                assignee_display = profile.get("display_name") or "Name unavailable"
+            else:
+                assignee_display = t.get("external_owner_label") or "Unassigned"
 
             days_open = max(0, (now - created_at).days) if created_at else 0
 
@@ -225,7 +266,7 @@ def get_workspace_analytics(
                     priority=pr,
                     deadline_utc=deadline_utc,
                     blocked_by_id=str(blocked_by_id) if blocked_by_id else None,
-                    blocked_by_title=blocked_by_title,
+                    blocked_by_title=task_titles.get(blocked_by_id),
                     assignee_name=assignee_display,
                     days_open=days_open,
                 )
@@ -248,7 +289,7 @@ def get_workspace_analytics(
         completed_tasks=completed_tasks,
         completion_rate=completion_rate,
         currently_overdue=currently_overdue,
-        currently_blocked=currently_blocked,
+        currently_blocked=len(blocked_tasks),
         on_time_completions=on_time_completions,
         late_completions=late_completions,
         on_time_completion_rate=on_time_rate,
@@ -296,32 +337,11 @@ def get_workspace_analytics(
     member_evaluations: list[MemberPerformanceItem] | None = None
 
     if can_view_employee_scorecards:
-        # Load workspace members with profiles
-        members_resp = (
-            client.table("workspace_members")
-            .select("user_id, role")
-            .eq("workspace_id", str(workspace_id))
-            .execute()
-        )
-        members_data = members_resp.data or []
-        user_ids = [m["user_id"] for m in members_data]
-
-        profiles_map: dict[str, dict] = {}
-        if user_ids:
-            profiles_resp = (
-                client.table("profiles")
-                .select("id, display_name, email, avatar_url")
-                .in_("id", user_ids)
-                .execute()
-            )
-            for p in (profiles_resp.data or []):
-                profiles_map[p["id"]] = p
-
         member_evaluations = []
         for m in members_data:
             uid = m["user_id"]
             prof = profiles_map.get(uid, {})
-            name = prof.get("display_name") or prof.get("email") or f"Member {uid[:8]}"
+            name = prof.get("display_name") or prof.get("email") or "Name unavailable"
             email = prof.get("email") or ""
             avatar = prof.get("avatar_url")
 
