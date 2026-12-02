@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export const DASHBOARD_THEME_KEY = "actionpulse.dashboard-theme";
 const DASHBOARD_THEME_EVENT = "actionpulse:dashboard-theme";
@@ -23,6 +23,8 @@ export function readDashboardLight(): boolean {
  */
 export function useDashboardTheme() {
   const [light, setLight] = useState(readDashboardLight);
+  const lightRef = useRef(light);
+  lightRef.current = light;
 
   // Synchronize Tailwind `.dark` class removal while active in Light Mode and restore on exit.
   useLayoutEffect(() => {
@@ -59,18 +61,17 @@ export function useDashboardTheme() {
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setLight((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(DASHBOARD_THEME_KEY, next ? "light" : "dark");
-      } catch {
-        // Session preference still applies when storage is unavailable.
-      }
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent(DASHBOARD_THEME_EVENT, { detail: { light: next } }));
-      }
-      return next;
-    });
+    const next = !lightRef.current;
+    lightRef.current = next;
+    setLight(next);
+    try {
+      localStorage.setItem(DASHBOARD_THEME_KEY, next ? "light" : "dark");
+    } catch {
+      // Session preference still applies when storage is unavailable.
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(DASHBOARD_THEME_EVENT, { detail: { light: next } }));
+    }
   }, []);
 
   return { light, toggleTheme };

@@ -71,6 +71,17 @@
   --dashboard-danger: #8d3b50;
   --ring: 318 20% 49%;
   --border: 313 15% 88%;
+  --background: 40 20% 97%;
+  --foreground: 285 14% 11%;
+  --card: 0 0% 100%;
+  --card-foreground: 285 14% 11%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 285 14% 11%;
+  --muted: 315 16% 94%;
+  --muted-foreground: 295 9% 35%;
+  --accent: 314 31% 92%;
+  --accent-foreground: 324 29% 36%;
+  --input: 313 15% 88%;
   --chat-stage: var(--dashboard-canvas);
   --chat-sidebar: var(--dashboard-sidebar);
   --chat-header: var(--dashboard-paper);
@@ -222,9 +233,9 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
 
 /* Keep small labels legible on their tinted backgrounds. */
 [data-dashboard-theme="light"] :is(.text-indigo-200, .text-indigo-300, .text-indigo-400) { color: var(--dashboard-accent); }
-[data-dashboard-theme="light"] :is(.text-amber-200, .text-amber-300, .text-amber-400, [class~="text-amber-400/90"]) { color: #824806; }
+[data-dashboard-theme="light"] :is(.text-amber-200, .text-amber-300, .text-amber-400, [class~="text-amber-300/90"], [class~="text-amber-400/90"]) { color: #824806; }
 [data-dashboard-theme="light"] :is(.text-emerald-200, .text-emerald-300, .text-emerald-400) { color: #08644a; }
-[data-dashboard-theme="light"] :is(.text-red-300, .text-red-400, .text-rose-200, .text-rose-300, .text-rose-400) { color: #a92642; }
+[data-dashboard-theme="light"] :is(.text-red-300, .text-red-400, .text-rose-200, .text-rose-300, .text-rose-400, [class~="text-red-200/80"], [class~="text-red-300/90"]) { color: #a92642; }
 [data-dashboard-theme="light"] :is(.text-sky-200, .text-sky-300, .text-sky-400, .text-cyan-100, .text-cyan-200, .text-cyan-300, .text-cyan-400) { color: #075778; }
 [data-dashboard-theme="light"] :is(.text-blue-300, .text-blue-400) { color: #244ba1; }
 [data-dashboard-theme="light"] :is(.text-teal-200, .text-teal-300, .text-teal-400) { color: #095c57; }
@@ -237,12 +248,23 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
   color: var(--dashboard-action-ink);
 }
 
+[data-dashboard-theme] :is(button, a).bg-white.text-black:disabled {
+  background-color: var(--chat-chip-bg);
+  border-color: var(--chat-line);
+  color: var(--dashboard-muted);
+  opacity: 0.65;
+}
+
 [data-dashboard-theme] :is(.bg-indigo-500, .bg-indigo-600).text-white:hover,
-[data-dashboard-theme] :is(button, a).bg-white.text-black:hover {
+[data-dashboard-theme] :is(button, a).bg-white.text-black:not(:disabled):hover {
   background-color: var(--dashboard-action-hover);
 }
 [data-dashboard-theme="light"] .bg-cyan-600.text-white { background-color: #07627a; color: #fff; }
 [data-dashboard-theme="light"] .bg-amber-600.text-white { background-color: #8a4a12; color: #fff; }
+[data-dashboard-theme="light"] :is(.bg-red-500, .bg-red-600, [class~="bg-red-500/80"]).text-white {
+  background-color: #b42343;
+  color: #fff;
+}
 [data-dashboard-theme] .dashboard-on-accent { color: #fff; }
 
 
@@ -536,18 +558,53 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
 
 [data-dashboard-theme="light"] :is(
   [class~="bg-white/[0.06]"],
+  [class~="bg-white/[0.07]"],
   [class~="bg-white/[0.08]"],
-  [class~="bg-white/[0.09]"]
+  [class~="bg-white/[0.09]"],
+  [class~="bg-white/[0.12]"],
+  [class~="bg-white/20"]
 ) {
   background-color: var(--dashboard-subtle);
 }
 
 [data-dashboard-theme="light"] :is(
+  [class~="hover:bg-white/[0.025]"]:hover,
   [class~="hover:bg-white/[0.05]"]:hover,
   [class~="hover:bg-white/[0.06]"]:hover,
-  [class~="hover:bg-white/[0.08]"]:hover
+  [class~="hover:bg-white/[0.08]"]:hover,
+  [class~="hover:bg-white/[0.09]"]:hover,
+  [class~="hover:bg-white/[0.1]"]:hover,
+  [class~="hover:bg-white/[0.12]"]:hover
 ) {
   background-color: var(--dashboard-hover);
+}
+
+[data-dashboard-theme="light"] :is(
+  [class~="border-white/30"],
+  [class~="hover:border-white/10"]:hover,
+  [class~="hover:border-white/15"]:hover,
+  [class~="hover:border-white/20"]:hover,
+  [class~="hover:border-white/25"]:hover,
+  [class~="hover:border-white/30"]:hover,
+  [class~="focus-within:border-white/25"]:focus-within,
+  [class~="focus-within:border-white/30"]:focus-within
+) {
+  border-color: var(--chat-line-strong);
+}
+
+[data-dashboard-theme="light"] :is(
+  [class~="divide-white/[0.05]"]
+) > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--dashboard-line);
+}
+
+[data-dashboard-theme="light"] [class~="hover:bg-white"]:hover {
+  background-color: var(--dashboard-action);
+  color: var(--dashboard-action-ink);
+}
+
+[data-dashboard-theme="light"] [class~="decoration-white/30"] {
+  text-decoration-color: currentColor;
 }
 
 [data-dashboard-theme="light"] :is(.text-red-200, .text-amber-100) {
