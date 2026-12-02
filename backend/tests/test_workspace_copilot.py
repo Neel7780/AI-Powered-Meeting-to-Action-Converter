@@ -1,19 +1,29 @@
 """Regression checks for standalone chat and GitHub action boundaries."""
 
 import asyncio
+import base64
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, ToolMessage
 
 from app.api import chat
 from app.core.deps import CurrentUser, get_current_user
-from app.schemas.chat import ChatResponse
+from app.schemas.chat import ChatMessage, ChatResponse
 from app.services import github, github_chat
 from app.services.llm import bedrock, workspace_chat
-from app.services.llm.workspace_chat import GitHubIntent, WorkReply
+from app.services.llm.prompt import LLMItem
+from app.services.llm.validate import validate_items
+from app.services.llm.workspace_chat import (
+    ConversationSummaryOutput,
+    GitHubIntent,
+    GitHubToolRequest,
+    WorkReply,
+)
 from main import app
 
 WORKSPACE, ACTOR, DRAFT = uuid4(), uuid4(), uuid4()
@@ -393,3 +403,477 @@ def test_comments_require_a_github_issue(github_context, monkeypatch, is_pr):
         reply = asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
         assert reply.github_links[0].url == "https://github.com/team/project/issues/42#issuecomment-1234"
         request.assert_awaited_with("POST", "/repos/team/project/issues/42/comments", "scoped", json={"body": "Update"})
+
+
+def test_github_agent_reads_readme_and_files_across_steps(github_context, monkeypatch):
+    github_context["permissions"]["contents"] = "read"
+    monkeypatch.setattr(github_chat, "parse_github_request", Mock(return_value=GitHubIntent(action="explore_repository")))
+    monkeypatch.setattr(github, "read_installation_token", AsyncMock(return_value="scoped-read"))
+
+    readme_b64 = base64.b64encode(b"# Project Title\nBackend API service.").decode()
+    main_py_b64 = base64.b64encode(b"from fastapi import FastAPI\napp = FastAPI()\n").decode()
+
+    async def fake_request(method, path, token, **kwargs):
+        assert method == "GET" and token == "scoped-read"
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project", "default_branch": "main", "private": True}
+        if path == "/repos/team/project/languages":
+            return {"Python": 1200}
+        if path == "/repos/team/project/readme":
+            return {"type": "file", "path": "README.md", "size": 36, "encoding": "base64", "content": readme_b64}
+        if path == "/repos/team/project/contents":
+            return [{"type": "file", "name": "README.md", "path": "README.md", "size": 36}]
+        if path == "/repos/team/project/commits":
+            return [{"sha": "abc1234567", "commit": {"message": "Initial commit", "author": {"name": "Dev", "date": "2026-11-20T00:00:00Z"}}}]
+        if path == "/repos/team/project/git/trees/main?recursive=1":
+            return {"tree": [{"type": "blob", "path": "app/main.py"}], "truncated": False}
+        if path == "/repos/team/project/contents/app/main.py":
+            return {"type": "file", "path": "app/main.py", "size": 43, "encoding": "base64", "content": main_py_b64}
+        raise AssertionError(f"Unexpected path {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+    seen_tools = []
+
+    def fake_agent(messages, tools=()):
+        seen_tools.append([t.name for t in tools])
+        if len(seen_tools) == 1:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "tc1", "name": "list_files", "args": {"recursive": True}},
+                    {"id": "tc2", "name": "read_file", "args": {"path": "app/main.py"}},
+                    {"id": "tc3", "name": "read_file", "args": {"path": "app/main.py"}},
+                ],
+            )
+        tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
+        assert len(tool_msgs) == 3
+        assert "<github_repository_data>" in tool_msgs[1].content
+        assert "app/main.py" in tool_msgs[1].content
+        assert "Already inspected" in tool_msgs[2].content
+        return AIMessage(content="This repository runs a **FastAPI** backend defined in `app/main.py`.")
+
+    monkeypatch.setattr(github_chat, "invoke_github_agent_step", fake_agent)
+
+    reply = asyncio.run(github_chat.answer_github_question(WORKSPACE, ACTOR, REPO, "Explain what this repo does"))
+    assert "FastAPI" in reply.answer
+    assert [link.label for link in reply.github_links] == ["Open repository", "Open app/main.py"]
+    assert "read_file" in seen_tools[0] and "propose_create_issue" in seen_tools[0]
+
+
+def test_github_agent_rejects_traversal_paths_and_respects_denied_issues(monkeypatch):
+    req_mock = AsyncMock()
+    monkeypatch.setattr(github, "request", req_mock)
+    links, seen, audited = [], set(), set()
+
+    bad = asyncio.run(github_chat.execute_github_tool(
+        GitHubToolRequest(tool="read_file", path="../secrets.env"),
+        name="team/project", details={"default_branch": "main"}, token="t", contents_enabled=True,
+        allowed={"read_repository"}, links=links, seen_urls=seen, audited_actions=audited,
+    ))
+    assert "Invalid repository path" in bad
+
+    denied_issues = asyncio.run(github_chat.execute_github_tool(
+        GitHubToolRequest(tool="list_issues"),
+        name="team/project", details={"default_branch": "main"}, token="t", contents_enabled=True,
+        allowed={"read_repository"}, links=links, seen_urls=seen, audited_actions=audited,
+    ))
+    assert "does not have permission" in denied_issues
+    req_mock.assert_not_called()
+
+
+def test_implement_issue_draft_and_atomic_pr_confirmation(workspace_client, github_context, monkeypatch):
+    client, _ = workspace_client
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    monkeypatch.setattr(github_chat, "parse_github_request", Mock(return_value=GitHubIntent(action="implement_issue")))
+    monkeypatch.setattr(github, "read_installation_token", AsyncMock(return_value="read-only"))
+
+    db = MagicMock()
+    db.table.return_value.insert.return_value.execute.return_value.data = [{"id": str(DRAFT)}]
+    monkeypatch.setattr(github_chat, "get_supabase_client", lambda: db)
+
+    async def fake_read_request(method, path, token, **kwargs):
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project", "default_branch": "main"}
+        if path in {"/repos/team/project/languages", "/repos/team/project/readme", "/repos/team/project/contents", "/repos/team/project/commits"}:
+            return {}
+        raise AssertionError(f"Unexpected read path {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_read_request))
+    monkeypatch.setattr(github_chat, "invoke_github_agent_step", Mock(return_value=AIMessage(
+        content="",
+        tool_calls=[{
+            "id": "tc_impl",
+            "name": "propose_implement_issue",
+            "args": {
+                "branch_name": "feat/issue-12",
+                "base_branch": "main",
+                "pr_title": "Fix greeting in app/main.py",
+                "body": "Implements greeting fix.",
+                "issue_number": 12,
+                "changes": [
+                    {"path": "app/main.py", "operation": "upsert", "content": "print('hi')\n"},
+                    {"path": "old.txt", "operation": "delete"},
+                ],
+            },
+        }],
+    )))
+
+    draft_resp = client.post("/api/chat/message", json={
+        "workspace_id": str(WORKSPACE), "mode": "github", "repository_id": REPO, "query": "Implement issue #12",
+    })
+    assert draft_resp.status_code == 200
+    draft = draft_resp.json()["github_draft"]
+    assert draft["action"] == "implement_issue"
+    assert draft["branch_name"] == "feat/issue-12"
+    assert len(draft["changes"]) == 2
+
+    write_calls = []
+
+    async def fake_write_request(method, path, token, **kwargs):
+        write_calls.append((method, path, token, kwargs.get("json")))
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if path == "/repos/team/project/git/ref/heads/main":
+            return {"object": {"sha": "base-sha"}}
+        if path == "/repos/team/project/git/commits/base-sha":
+            return {"tree": {"sha": "base-tree"}}
+        if path == "/repos/team/project/git/blobs":
+            return {"sha": "blob-1"}
+        if path == "/repos/team/project/git/trees":
+            return {"sha": "tree-2"}
+        if path == "/repos/team/project/git/commits":
+            return {"sha": "commit-2"}
+        if path == "/repos/team/project/git/refs":
+            return {"ref": "refs/heads/feat/issue-12"}
+        if path == "/repos/team/project/pulls":
+            return {"number": 99, "html_url": "https://github.com/team/project/pull/99"}
+        raise AssertionError(f"Unexpected write path {path}")
+
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_write_request))
+    inserted_row = db.table.return_value.insert.call_args.args[0]
+    monkeypatch.setattr(github, "rpc", Mock(side_effect=[inserted_row, None, None]))
+
+    confirm_resp = client.post(f"/api/chat/workspaces/{WORKSPACE}/github/drafts/{DRAFT}/confirm")
+    assert confirm_resp.status_code == 200
+    assert github.rpc.call_args_list[0].args[0] == "github_chat_acquire_draft"
+    assert github.rpc.call_args_list[1].args[0] == "github_chat_complete_draft"
+    urls = [lnk["url"] for lnk in confirm_resp.json()["github_links"]]
+    assert "https://github.com/team/project/pull/99" in urls
+    assert "https://github.com/team/project/tree/feat/issue-12" in urls
+    tree_call = next(c for c in write_calls if c[1] == "/repos/team/project/git/trees")
+    assert tree_call[3]["tree"] == [
+        {"path": "app/main.py", "mode": "100644", "type": "blob", "sha": "blob-1"},
+        {"path": "old.txt", "mode": "100644", "type": "blob", "sha": None},
+    ]
+    pr_call = next(c for c in write_calls if c[1] == "/repos/team/project/pulls")
+    assert "Closes #12" in pr_call[3]["body"]
+
+
+def test_implement_issue_partial_failure_preserves_draft_and_recovers_pr(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = {
+        "id": str(DRAFT),
+        "workspace_id": str(WORKSPACE),
+        "user_id": str(ACTOR),
+        "repository_id": REPO,
+        "installation_id": 123,
+        "repository_name": "team/project",
+        "action": "implement_issue",
+        "issue_number": 12,
+        "branch_name": "feat/issue-12",
+        "base_branch": "main",
+        "pr_title": "Implement #12",
+        "body": "Adds helper.",
+        "changes": [{"path": "app/main.py", "operation": "upsert", "content": "x = 1\n"}],
+        "branch_created": False,
+        "in_flight_until": None,
+        "deleted": False,
+    }
+    rpc_calls = []
+
+    def fake_rpc(name, **kwargs):
+        rpc_calls.append((name, kwargs))
+        if name == "github_chat_acquire_draft":
+            if draft_state["deleted"] or draft_state["in_flight_until"] is not None:
+                return None
+            draft_state["in_flight_until"] = "locked"
+            return dict(draft_state)
+        if name == "github_chat_release_draft":
+            draft_state["in_flight_until"] = None
+            draft_state["branch_created"] = draft_state["branch_created"] or bool(kwargs.get("p_branch_created"))
+            return None
+        if name == "github_chat_complete_draft":
+            draft_state["deleted"] = True
+            draft_state["in_flight_until"] = None
+            return None
+        raise AssertionError(f"Unexpected RPC {name}")
+
+    monkeypatch.setattr(github, "rpc", fake_rpc)
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    attempt = {"step": 1, "paths": []}
+
+    async def fake_request(method, path, token, **kwargs):
+        attempt["paths"].append((attempt["step"], method, path))
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if attempt["step"] == 1:
+            if path == "/repos/team/project/git/ref/heads/main":
+                return {"object": {"sha": "base-sha"}}
+            if path == "/repos/team/project/git/commits/base-sha":
+                return {"tree": {"sha": "base-tree"}}
+            if path == "/repos/team/project/git/blobs":
+                return {"sha": "blob-1"}
+            if path == "/repos/team/project/git/trees":
+                return {"sha": "tree-2"}
+            if path == "/repos/team/project/git/commits":
+                return {"sha": "commit-2"}
+            if path == "/repos/team/project/git/refs":
+                return {"ref": "refs/heads/feat/issue-12"}
+            if path == "/repos/team/project/pulls":
+                raise HTTPException(502, "GitHub error")
+        else:
+            if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+                return {"object": {"sha": "commit-2"}}
+            if method == "GET" and path.startswith("/repos/team/project/pulls?"):
+                return []
+            if method == "POST" and path == "/repos/team/project/pulls":
+                return {"number": 99, "html_url": "https://github.com/team/project/pull/99"}
+        raise AssertionError(f"Unexpected call {attempt['step']} {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert err.value.status_code == 502
+    assert "feat/issue-12" in err.value.detail
+    assert draft_state["deleted"] is False
+    assert draft_state["branch_created"] is True
+    assert draft_state["in_flight_until"] is None
+
+    attempt["step"] = 2
+    reply = asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert reply.github_links[0].url == "https://github.com/team/project/pull/99"
+    assert draft_state["deleted"] is True
+    retry_paths = [p for s, _m, p in attempt["paths"] if s == 2]
+    assert "/repos/team/project/git/blobs" not in retry_paths
+    assert "/repos/team/project/git/refs" not in retry_paths
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_release_draft",
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
+
+    with pytest.raises(HTTPException) as replay_err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert replay_err.value.status_code == 409
+
+
+def test_rolling_summarization_skips_short_history_and_folds_overflow(monkeypatch):
+    monkeypatch.setattr(workspace_chat, "bedrock_is_configured", lambda: True)
+    summary_model = MagicMock()
+    summary_model.invoke.return_value = ConversationSummaryOutput(summary="User asked about issue #5.")
+    copilot_factory = Mock(return_value=summary_model)
+    monkeypatch.setattr(workspace_chat, "create_copilot_model", copilot_factory)
+
+    assert workspace_chat.update_conversation_summary("Existing summary", []) == "Existing summary"
+    copilot_factory.assert_not_called()
+
+    overflow = [ChatMessage(role="user", content="Check issue #5"), ChatMessage(role="assistant", content="Checked #5")]
+    updated = workspace_chat.update_conversation_summary("Prior goal", overflow)
+    assert updated == "User asked about issue #5."
+    copilot_factory.assert_called_once()
+
+
+def test_ai_agent_extraction_validation_and_task_execution_endpoint(workspace_client, github_context, monkeypatch):
+    client, _ = workspace_client
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+
+    rows = validate_items(
+        [LLMItem(
+            type="action",
+            task="Fix auth bug on GitHub",
+            owner_name="AI Agent",
+            owner_ref=None,
+            owner_confidence=0.95,
+            deadline_date="2026-12-10",
+            deadline_confidence=0.9,
+            source_excerpt="Let the AI agent fix the auth bug.",
+            confidence=0.95,
+        )],
+        canonical_text="Let the AI agent fix the auth bug.",
+        segments=[],
+        roster_refs={},
+        timezone="UTC",
+        meeting_starts_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    assert len(rows) == 1
+    assert rows[0]["owner_name"] == "AI Agent"
+    assert rows[0]["owner_user_id"] is None
+    assert rows[0]["uncertainty_flag"] is False
+
+    task_id = uuid4()
+    meeting_id = uuid4()
+    task_row = {
+        "id": str(task_id),
+        "workspace_id": str(WORKSPACE),
+        "meeting_id": str(meeting_id),
+        "title": "Fix auth bug",
+        "description": "Handle missing header",
+        "source_excerpt": "Let the AI agent fix the auth bug.",
+        "execution_type": "agent",
+        "github_repository_id": REPO,
+    }
+    meeting_row = {"id": str(meeting_id), "title": "Sprint Planning", "ai_processing": True}
+    consent_rows = [{"id": str(uuid4())}]
+
+    def make_table(name):
+        tbl = MagicMock()
+        if name == "tasks":
+            tbl.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [task_row]
+        elif name == "meetings":
+            tbl.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [meeting_row]
+        elif name == "consents":
+            tbl.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = consent_rows
+        elif name == "github_chat_drafts":
+            tbl.insert.return_value.execute.return_value.data = [{"id": str(DRAFT)}]
+        return tbl
+
+    db = MagicMock()
+    db.table.side_effect = make_table
+    monkeypatch.setattr("app.api.tasks.require_role", Mock(return_value="owner"))
+    monkeypatch.setattr("app.api.tasks.get_supabase_client", lambda: db)
+    monkeypatch.setattr(github_chat, "get_supabase_client", lambda: db)
+    monkeypatch.setattr("app.api.tasks.github.authorize_repository", Mock(return_value=github_context))
+    monkeypatch.setattr(github, "authorize_repository", Mock(return_value=github_context))
+    monkeypatch.setattr(github, "repository_context", Mock(return_value=github_context))
+    monkeypatch.setattr(github, "read_installation_token", AsyncMock(return_value="read-only"))
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=[
+        {"id": REPO, "full_name": "team/project", "default_branch": "main"},
+        {}, {}, {}, {},
+    ]))
+    monkeypatch.setattr(github_chat, "invoke_github_agent_step", Mock(return_value=AIMessage(
+        content="",
+        tool_calls=[{
+            "id": "tc_task",
+            "name": "propose_implement_issue",
+            "args": {
+                "branch_name": "feat/fix-auth",
+                "base_branch": "main",
+                "pr_title": "Fix auth bug",
+                "body": "Fixes auth bug.",
+                "changes": [{"path": "auth.py", "operation": "upsert", "content": "ok = True\n"}],
+            },
+        }],
+    )))
+
+    dep_resp = client.patch(
+        f"/api/workspaces/{WORKSPACE}/tasks/{task_id}/dependency",
+        json={"blocked_by": None, "execution_type": "agent", "github_repository_id": REPO},
+    )
+    assert dep_resp.status_code == 200, dep_resp.text
+    assert dep_resp.json()["execution_type"] == "agent"
+
+    resp = client.post(f"/api/workspaces/{WORKSPACE}/tasks/{task_id}/run-github-agent", json={"repository_id": REPO})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["github_draft"]["task_id"] == str(task_id)
+
+
+def test_execute_github_task_refuses_human_assigned_task(workspace_client, github_context, monkeypatch):
+    client, _ = workspace_client
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    task_id = uuid4()
+    meeting_id = uuid4()
+
+    def make_table(name):
+        tbl = MagicMock()
+        if name == "tasks":
+            tbl.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [{
+                "id": str(task_id),
+                "workspace_id": str(WORKSPACE),
+                "meeting_id": str(meeting_id),
+                "title": "Human task",
+                "description": "Private notes",
+                "source_excerpt": "Alice will handle this manually.",
+                "execution_type": "human",
+                "github_repository_id": REPO,
+            }]
+        return tbl
+
+    db = MagicMock()
+    db.table.side_effect = make_table
+    agent_spy = Mock()
+    reserve_spy = Mock()
+    monkeypatch.setattr("app.api.tasks.require_role", Mock(return_value="owner"))
+    monkeypatch.setattr("app.api.tasks.get_supabase_client", lambda: db)
+    monkeypatch.setattr(github_chat, "get_supabase_client", lambda: db)
+    monkeypatch.setattr(github_chat, "invoke_github_agent_step", agent_spy)
+    monkeypatch.setattr(github_chat, "reserve_chat_turn", reserve_spy)
+    monkeypatch.setattr(github, "authorize_repository", Mock(return_value=github_context))
+
+    resp = client.post(f"/api/workspaces/{WORKSPACE}/tasks/{task_id}/run-github-agent", json={"repository_id": REPO})
+    assert resp.status_code == 422
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(github_chat.execute_github_task(WORKSPACE, ACTOR, task_id, REPO))
+    assert exc.value.status_code == 422
+    agent_spy.assert_not_called()
+    reserve_spy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("meeting_row", "consent_rows"),
+    [
+        ({"id": "m1", "title": "Confidential Sync", "ai_processing": False}, [{"id": "c1"}]),
+        ({"id": "m1", "title": "Consent Pending", "ai_processing": True}, []),
+        (None, []),
+    ],
+)
+def test_execute_github_task_refuses_no_ai_or_unconsented_meeting(
+    workspace_client, github_context, monkeypatch, meeting_row, consent_rows,
+):
+    client, _ = workspace_client
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    task_id = uuid4()
+
+    def make_table(name):
+        tbl = MagicMock()
+        if name == "tasks":
+            tbl.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [{
+                "id": str(task_id),
+                "workspace_id": str(WORKSPACE),
+                "meeting_id": meeting_row["id"] if meeting_row else None,
+                "title": "Sensitive task",
+                "description": "Confidential plan",
+                "source_excerpt": "Verbatim private transcript excerpt.",
+                "execution_type": "agent",
+                "github_repository_id": REPO,
+            }]
+        elif name == "meetings":
+            tbl.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [meeting_row] if meeting_row else []
+        elif name == "consents":
+            tbl.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = consent_rows
+        return tbl
+
+    db = MagicMock()
+    db.table.side_effect = make_table
+    agent_spy = Mock()
+    reserve_spy = Mock()
+    monkeypatch.setattr("app.api.tasks.require_role", Mock(return_value="owner"))
+    monkeypatch.setattr("app.api.tasks.get_supabase_client", lambda: db)
+    monkeypatch.setattr(github_chat, "get_supabase_client", lambda: db)
+    monkeypatch.setattr("app.api.tasks.github.authorize_repository", Mock(return_value=github_context))
+    monkeypatch.setattr(github, "authorize_repository", Mock(return_value=github_context))
+    monkeypatch.setattr(github_chat, "invoke_github_agent_step", agent_spy)
+    monkeypatch.setattr(github_chat, "reserve_chat_turn", reserve_spy)
+
+    resp = client.post(f"/api/workspaces/{WORKSPACE}/tasks/{task_id}/run-github-agent", json={"repository_id": REPO})
+    assert resp.status_code == 409
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(github_chat.execute_github_task(WORKSPACE, ACTOR, task_id, REPO))
+    assert exc.value.status_code == 409
+    agent_spy.assert_not_called()
+    reserve_spy.assert_not_called()

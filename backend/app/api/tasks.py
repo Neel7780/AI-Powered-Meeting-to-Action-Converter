@@ -14,6 +14,9 @@ from pydantic import BaseModel, Field
 
 from app.core.deps import ORGANISER_ROLES, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
 from app.core.supabase import get_supabase_client
+from app.schemas.chat import ChatResponse
+from app.services import github
+from app.services.github_chat import execute_github_task
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +28,9 @@ class TaskDependencyUpdateRequest(BaseModel):
     execution_type: Literal["human", "agent"] | None = Field(
         default=None, description="Execution routing: human team member or automated AI agent"
     )
+    github_repository_id: int | None = Field(
+        default=None, gt=0, le=2**53 - 1, description="Optional connected GitHub repository ID for AI agent tasks"
+    )
 
 
 class TaskDependencyUpdateResponse(BaseModel):
@@ -33,6 +39,7 @@ class TaskDependencyUpdateResponse(BaseModel):
     blocked_by: UUID | None
     status: str
     execution_type: str | None = None
+    github_repository_id: int | None = None
     updated_at: str
 
 
@@ -61,7 +68,7 @@ def update_task_dependency(
     # 1. Fetch target task
     target_resp = (
         client.table("tasks")
-        .select("id, workspace_id, status, blocked_by, external_owner_label")
+        .select("id, workspace_id, status, blocked_by, external_owner_label, execution_type, github_repository_id")
         .eq("id", str(task_id))
         .eq("workspace_id", str(workspace_id))
         .execute()
@@ -138,10 +145,27 @@ def update_task_dependency(
         "updated_at": now_iso,
     }
 
+    effective_execution_type = payload.execution_type or target_task.get("execution_type")
+    effective_repo_id = target_task.get("github_repository_id")
     if payload.execution_type == "agent":
+        update_payload["execution_type"] = "agent"
         update_payload["external_owner_label"] = "AI Agent"
-    elif payload.execution_type == "human" and target_task.get("external_owner_label") == "AI Agent":
-        update_payload["external_owner_label"] = None
+        if payload.github_repository_id is not None:
+            github.repository_context(workspace_id, user.id, payload.github_repository_id)
+            update_payload["github_repository_id"] = payload.github_repository_id
+            effective_repo_id = payload.github_repository_id
+    elif payload.execution_type == "human":
+        update_payload["execution_type"] = "human"
+        update_payload["github_repository_id"] = None
+        effective_repo_id = None
+        if target_task.get("external_owner_label") == "AI Agent":
+            update_payload["external_owner_label"] = None
+    elif payload.github_repository_id is not None:
+        if effective_execution_type != "agent":
+            raise HTTPException(422, "Only AI agent tasks can bind a GitHub repository.")
+        github.repository_context(workspace_id, user.id, payload.github_repository_id)
+        update_payload["github_repository_id"] = payload.github_repository_id
+        effective_repo_id = payload.github_repository_id
 
     try:
         updated_resp = client.table("tasks").update(update_payload).eq("id", str(task_id)).execute()
@@ -159,9 +183,48 @@ def update_task_dependency(
         workspace_id=workspace_id,
         blocked_by=blocked_by_id,
         status=new_status,
-        execution_type=payload.execution_type,
+        execution_type=effective_execution_type,
+        github_repository_id=effective_repo_id,
         updated_at=now_iso,
     )
+
+
+class RunGitHubAgentRequest(BaseModel):
+    repository_id: int | None = Field(default=None, gt=0, le=2**53 - 1)
+
+
+@router.post(
+    "/{workspace_id}/tasks/{task_id}/run-github-agent",
+    response_model=ChatResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Run the LangChain GitHub agent for an AI-assigned task",
+)
+async def run_task_github_agent(
+    workspace_id: UUID,
+    task_id: UUID,
+    payload: RunGitHubAgentRequest | None = None,
+    user: CurrentUser = Depends(get_current_user),
+) -> ChatResponse:
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    client = get_supabase_client()
+    rows = (
+        client.table("tasks")
+        .select("id, workspace_id, meeting_id, execution_type, github_repository_id")
+        .eq("id", str(task_id))
+        .eq("workspace_id", str(workspace_id))
+        .execute()
+        .data
+        or []
+    )
+    if not rows:
+        raise HTTPException(404, "Task not found in this workspace")
+    if rows[0].get("execution_type") != "agent":
+        raise HTTPException(422, "Only tasks assigned to the AI agent can be run on GitHub.")
+    repo_id = (payload.repository_id if payload else None) or rows[0].get("github_repository_id")
+    if not repo_id:
+        raise HTTPException(422, "Select a connected GitHub repository for this task.")
+    github.authorize_repository(workspace_id, user.id, int(repo_id), "open_pull_request")
+    return await execute_github_task(workspace_id, user.id, task_id, int(repo_id))
 
 
 class TaskStatusUpdateRequest(BaseModel):

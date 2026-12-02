@@ -37,8 +37,10 @@ Rules:
 - source_excerpt: copy the exact sentence(s) from the transcript, word for word, without the speaker name.
 - owner_ref: the member ref (e.g. "M2") only if the transcript clearly names that member as responsible.
   A first-person commitment ("I'll do X") names the speaker. Merely speaking about or asking for a task
-  does not make someone the owner. If it is unclear, the person is not in the member list, or several
-  members match, set owner_ref to null and put the name you saw in owner_name.
+  does not make someone the owner. If the transcript explicitly assigns a task to an AI / AI agent / Copilot
+  / automated coding bot (e.g. "let the AI agent fix...", "assign the AI to..."), set owner_ref to null and
+  set owner_name to "AI Agent". If it is unclear, the person is not in the member list, or several members
+  match, set owner_ref to null and put the name you saw in owner_name.
 - deadline_raw: the original phrase ("by Friday"). deadline_date: YYYY-MM-DD only if the transcript
   supports it, resolved from the meeting date in the meeting timezone; otherwise null.
 - depends_on_task_index: if an action item explicitly depends on or must happen after another preceding action item from this meeting (e.g. 'after X is done', 'once Y is ready, then do Z'), set this to the 0-based index of that preceding action item in the items list; otherwise null. It must only point to an earlier item (lower index) to prevent cycles.
