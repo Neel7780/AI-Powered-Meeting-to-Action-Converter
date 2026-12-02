@@ -4,6 +4,7 @@ import { Loader2, MessageSquare } from 'lucide-react';
 import Navbar from '../components/layout/Navbar';
 import Sidebar from '../components/layout/Sidebar';
 import { ChatProvider, useChat } from '../context/ChatContext';
+import { useAuth } from '../context/AuthContext';
 import { useWorkspace } from '../context/WorkspaceContext';
 import ChatSidebar from '../components/chat/ChatSidebar';
 import ConversationHeader from '../components/chat/ConversationHeader';
@@ -216,6 +217,9 @@ function WorkspaceChatInner() {
 }
 
 export default function WorkspaceChatPage() {
+  const { user } = useAuth();
+  const { currentWorkspace } = useWorkspace();
+  const chatScope = `${user?.id ?? ''}/${currentWorkspace?.id ?? ''}`;
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
 
   return (
@@ -245,7 +249,7 @@ export default function WorkspaceChatPage() {
 
         {/* Workspace Chat Main Content Area */}
         <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <ChatProvider>
+          <ChatProvider key={chatScope}>
             <WorkspaceChatInner />
           </ChatProvider>
         </main>

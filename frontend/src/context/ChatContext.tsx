@@ -239,8 +239,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
 
+  const workspaceLoadSequence = useRef(0);
+
   // 1. Load workspace members, conversations, and initial unread counts when workspace changes
   const loadWorkspaceData = useCallback(async () => {
+    const sequence = ++workspaceLoadSequence.current;
     const wsId = currentWorkspace?.id;
     const userId = user?.id;
     if (!wsId || !userId) {
@@ -259,6 +262,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         chatService.fetchWorkspaceMembers(wsId),
         chatService.fetchWorkspaceConversations(wsId, userId),
       ]);
+
+      if (sequence !== workspaceLoadSequence.current) return;
 
       if (membersResult.status === 'fulfilled') {
         setWorkspaceMembers(membersResult.value);
@@ -286,6 +291,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         userId,
         convList.map((c) => c.id)
       );
+      if (sequence !== workspaceLoadSequence.current) return;
+
       const latestActiveId = activeConversationIdRef.current ?? resolvedActiveId;
       const isDocumentHidden = typeof document !== 'undefined' && document.hidden;
       setUnreadCounts((prev) =>
@@ -297,12 +304,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         })
       );
     } catch (err: unknown) {
+      if (sequence !== workspaceLoadSequence.current) return;
       console.error('Error loading chat workspace data:', err);
       setConversationsError(
         extractErrorMessage(err, 'Unable to load workspace channels and messages.')
       );
     } finally {
-      setLoadingConversations(false);
+      if (sequence === workspaceLoadSequence.current) setLoadingConversations(false);
     }
   }, [currentWorkspace?.id, user?.id, selectActiveConversation]);
 

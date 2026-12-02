@@ -508,3 +508,9 @@ test('Production fix regression: fetchWorkspaceMembers avoids PGRST200 embedded 
   assert.equal(messageListSrc.includes('No conversation selected'), true);
 });
 
+
+test('workspace chat remounts when the signed-in user or active workspace changes', () => {
+  const page = readFileSync(resolve(FRONTEND_ROOT, 'src/pages/WorkspaceChatPage.tsx'), 'utf8');
+  assert.match(page, /const chatScope = .*user\?\.id.*currentWorkspace\?\.id/);
+  assert.match(page, /<ChatProvider key=\{chatScope\}>/);
+});
