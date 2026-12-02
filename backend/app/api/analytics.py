@@ -26,6 +26,59 @@ from app.schemas.analytics import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+PAGE_SIZE = 200
+
+
+def _paged_rows(query) -> list[dict]:
+    rows = []
+    while True:
+        offset = len(rows)
+        page = query.range(offset, offset + PAGE_SIZE - 1).execute().data or []
+        rows.extend(page)
+        if len(page) < PAGE_SIZE:
+            return rows
+
+
+def _visible_meetings(client, workspace_id: str, user_id: str, meeting_id: UUID | None) -> list[dict]:
+    """Apply the meeting SELECT policy before reading report data with service-role access."""
+    query = (
+        client.table("meetings")
+        .select("id, title, starts_at, lifecycle, visibility, organiser_id")
+        .eq("workspace_id", workspace_id)
+    )
+    if meeting_id:
+        query = query.eq("id", str(meeting_id))
+    meetings = _paged_rows(query.order("id"))
+    visible_ids = {
+        m["id"] for m in meetings
+        if m["visibility"] == "workspace"
+        or (m["visibility"] == "private" and m["organiser_id"] == user_id)
+    }
+    private_ids = [m["id"] for m in meetings if m["visibility"] == "private" and m["id"] not in visible_ids]
+    for offset in range(0, len(private_ids), PAGE_SIZE):
+        batch = private_ids[offset:offset + PAGE_SIZE]
+        participants = (
+            client.table("meeting_participants")
+            .select("meeting_id")
+            .eq("user_id", user_id)
+            .in_("meeting_id", batch)
+            .execute().data or []
+        )
+        participant_ids = {row["meeting_id"] for row in participants}
+        visible_ids.update(participant_ids)
+        remaining = [identifier for identifier in batch if identifier not in participant_ids]
+        if remaining:
+            assigned_tasks = (
+                client.table("tasks")
+                .select("meeting_id, task_assignees!inner(user_id)")
+                .eq("workspace_id", workspace_id)
+                .eq("task_assignees.user_id", user_id)
+                .in_("meeting_id", remaining)
+                .order("id")
+            )
+            # Assignment grants access even if the assigned task predates the report window.
+            visible_ids.update(row["meeting_id"] for row in _paged_rows(assigned_tasks))
+    return [m for m in meetings if m["id"] in visible_ids]
 
 
 def _parse_utc_datetime(val: str | None) -> datetime | None:
@@ -77,44 +130,26 @@ def get_workspace_analytics(
     elif timeframe == "90d":
         timeframe_start = now - timedelta(days=90)
 
-    # 2. Query Tasks for the Workspace
-    tasks_query = (
-        client.table("tasks")
-        .select(
-            "id, title, status, priority, deadline_utc, blocked_by, "
-            "created_at, updated_at, completed_at, meeting_id, external_owner_label"
+    meetings = _visible_meetings(client, str(workspace_id), str(user.id), meeting_id)
+    visible_ids = [meeting["id"] for meeting in meetings]
+    tasks_data: list[dict] = []
+    for offset in range(0, len(visible_ids), PAGE_SIZE):
+        tasks_query = (
+            client.table("tasks")
+            .select(
+                "id, title, status, priority, deadline_utc, blocked_by, "
+                "created_at, completed_at, meeting_id, external_owner_label, "
+                "task_assignees(user_id, is_primary)"
+            )
+            .eq("workspace_id", str(workspace_id))
+            .in_("meeting_id", visible_ids[offset:offset + PAGE_SIZE])
         )
-        .eq("workspace_id", str(workspace_id))
-    )
+        if timeframe_start:
+            tasks_query = tasks_query.gte("created_at", timeframe_start.isoformat())
+        tasks_data.extend(_paged_rows(tasks_query.order("id")))
 
-    if meeting_id:
-        tasks_query = tasks_query.eq("meeting_id", str(meeting_id))
-
-    if timeframe_start:
-        tasks_query = tasks_query.gte("created_at", timeframe_start.isoformat())
-
-    tasks_resp = tasks_query.execute()
-    tasks_data = tasks_resp.data or []
-
-    # Map of all tasks in workspace for dependency lookups (by task ID)
+    # Index the filtered tasks and their persisted assignments.
     task_map: dict[str, dict] = {t["id"]: t for t in tasks_data}
-
-    # 3. Query Task Assignees for Tasks in Workspace
-    task_ids = [t["id"] for t in tasks_data]
-    assignee_map: dict[str, list[dict]] = {}
-    if task_ids:
-        # Fetch assignees for these tasks
-        assignees_resp = (
-            client.table("task_assignees")
-            .select("task_id, user_id, is_primary")
-            .in_("task_id", task_ids)
-            .execute()
-        )
-        for a in (assignees_resp.data or []):
-            tid = a["task_id"]
-            if tid not in assignee_map:
-                assignee_map[tid] = []
-            assignee_map[tid].append(a)
 
     # 4. Compute High-Level Workspace KPIs
     total_tasks = len(tasks_data)
@@ -172,8 +207,10 @@ def get_workspace_analytics(
                 blocked_by_title = task_map[str(blocked_by_id)].get("title")
 
             # Determine primary assignee name if available
-            t_assignees = assignee_map.get(t["id"], [])
-            assignee_user_id = t_assignees[0]["user_id"] if t_assignees else None
+            t_assignees = t.get("task_assignees") or []
+            assignee = next((a for a in t_assignees if a["is_primary"]), None)
+            assignee = assignee or (t_assignees[0] if t_assignees else None)
+            assignee_user_id = assignee["user_id"] if assignee else None
             assignee_display = t.get("external_owner_label") or (
                 f"User {assignee_user_id[:8]}" if assignee_user_id else "Unassigned"
             )
@@ -232,18 +269,13 @@ def get_workspace_analytics(
     )
 
     # 5. Compute Meeting Yield
-    meetings_resp = (
-        client.table("meetings")
-        .select("id, title, starts_at, lifecycle")
-        .eq("workspace_id", str(workspace_id))
-        .order("starts_at", desc=True)
-        .limit(10)
-        .execute()
-    )
+    recent_meetings = sorted(
+        (meeting for meeting in meetings if meeting["lifecycle"] == "active"),
+        key=lambda meeting: _parse_utc_datetime(meeting.get("starts_at")) or datetime.min.replace(tzinfo=UTC),
+        reverse=True,
+    )[:10]
     meeting_yield: list[MeetingYieldItem] = []
-    for m in (meetings_resp.data or []):
-        if m.get("lifecycle", "active") != "active":
-            continue
+    for m in recent_meetings:
         mid = m["id"]
         m_tasks = [t for t in tasks_data if t.get("meeting_id") == mid]
         m_total = len(m_tasks)
@@ -294,11 +326,10 @@ def get_workspace_analytics(
             avatar = prof.get("avatar_url")
 
             # Find all tasks assigned to this member
-            assigned_task_ids = {
-                tid for tid, assignees in assignee_map.items()
-                if any(a.get("user_id") == uid for a in assignees)
-            }
-            assigned_tasks = [t for t in tasks_data if t["id"] in assigned_task_ids]
+            assigned_tasks = [
+                t for t in tasks_data
+                if any(a["user_id"] == uid for a in (t.get("task_assignees") or []))
+            ]
 
             m_total = len(assigned_tasks)
             m_completed = 0

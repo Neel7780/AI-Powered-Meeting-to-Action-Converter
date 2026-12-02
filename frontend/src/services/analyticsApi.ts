@@ -82,8 +82,9 @@ export function fetchWorkspaceAnalytics(
   workspaceId: string,
   timeframe: string = '30d',
   meetingId?: string,
+  signal?: AbortSignal,
 ): Promise<WorkspaceAnalyticsResponse> {
   const query = new URLSearchParams({ timeframe });
   if (meetingId) query.set('meeting_id', meetingId);
-  return requestApi<WorkspaceAnalyticsResponse>(`/api/workspaces/${workspaceId}/analytics?${query}`);
+  return requestApi<WorkspaceAnalyticsResponse>(`/api/workspaces/${workspaceId}/analytics?${query}`, { signal });
 }
