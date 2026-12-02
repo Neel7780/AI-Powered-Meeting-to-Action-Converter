@@ -48,9 +48,9 @@ $$\text{Raw Mutation Score} = \frac{\text{Killed Mutants}}{\text{Total Mutants}}
 
 $$\text{Adjusted Mutation Score} = \frac{\text{Killed Mutants}}{\text{Total Mutants} - \text{Equivalent Mutants}} \times 100\%$$
 
-Where **Killed Mutants** includes mutants detected via assertion failure as well as infinite-loop mutants terminated by execution timeout.
+Both scores count test failures and timeouts together. The tables also list timeouts separately.
 
-- **Mutation Analysis:** Measuring the adequacy of an existing test suite $T$ using the Mutation Score (estimating **Residual Defect Density (RDD)**, i.e., expected remaining defects per KLOC).
+- **Mutation Analysis:** Measuring how well an existing test suite $T$ detects the selected mutations. Residual defect density counts estimated remaining defects per KLOC and requires evidence beyond a mutation score.
 - **Mutation Testing:** The iterative process of inspecting live mutants and **augmenting $T$** with stronger test cases until non-equivalent mutants are killed.
 
 ### 2.3 The Reachability → Infection → Propagation (RIP) Model
@@ -97,7 +97,7 @@ The IT 314 course demonstrates **MuJava** (meta-mutant generation with Java refl
 
 ## 4. Scope & Test Suite Baseline
 
-All mutation runs were executed after verifying a **100% passing baseline** on the selected suites:
+The report records a passing baseline for both selected suites. The backend source and tests match commit `fd38225`. The 272-line frontend helper and its 10 tests match commit `c2b160e`, before the later Workspace Chat fixes. Both baselines can be rerun with the test commands described above.
 
 | Layer | Target Modules | LOC | Test Suite Executed | Baseline Result |
 | :--- | :--- | ---: | :--- | :--- |
@@ -106,6 +106,8 @@ All mutation runs were executed after verifying a **100% passing baseline** on t
 | **Backend Services** | `app/services/caption_cleaner.py` | 267 | `tests/test_caption_cleaner.py` (5 tests) | 5 passed |
 | **Frontend Utilities** | `frontend/src/utils/chatHelpers.ts` | 272 | `frontend/tests/chatPhase0.test.ts` (10 tests) | 10 passed |
 | **Total Scoped** | **9 Core Modules** | **1,242** | **62 Automated Unit Tests** | **62 / 62 passed** |
+
+The mutation runner and per-mutant logs are absent from this report. The tables record the reported results, with the source and baseline suites available for inspection.
 
 *Out-of-scope note:* Modules coupled to external cloud/AI runtimes (`app/services/llm/chain.py`, `chat_assistant.py`, `runner.py` requiring `langchain_aws` / Amazon Bedrock and live Supabase instances) are verified via mocked endpoint and SQLite end-to-end integration tests (`doc/testing_report.md`), and are planned for CI-level mutation expansion once `langchain_core` dependencies are provisioned in the runner environment.
 
@@ -175,9 +177,9 @@ Inspecting survived mutants separates **false alarms (equivalent mutants)** from
 
 | Mutant ID | Location & Operator | Mutation | RIP Failure Reason |
 | :--- | :--- | :--- | :--- |
-| `dates_001`–`dates_004`, `dates_007`–`dates_010` | `dates.py:9–20` (`VAL_NUM`, `LCR`, `ROR`, `SDL`) | `_MISSING_TZDATA_FALLBACKS` (`hours=5, minutes=30` → `6, 31`; fallback condition mutated) | **Failed Reachability:** `tzdata` package is installed in Python, so `ZoneInfo("Asia/Kolkata")` always succeeds on line 17 and the `except ZoneInfoNotFoundError` fallback is never reached. |
+| `dates_001`–`dates_004`, `dates_007`–`dates_010` | `dates.py:9–20` (`VAL_NUM`, `LCR`, `ROR`, `SDL`) | `_MISSING_TZDATA_FALLBACKS` (`hours=5, minutes=30` → `6, 31`; fallback condition mutated) | **Failed Reachability:** the test environment resolves `ZoneInfo("Asia/Kolkata")` from its time-zone data and the `except ZoneInfoNotFoundError` fallback is never reached. |
 | `srt_001`–`srt_002`, `srt_007`–`srt_011` | `srt.py:16, 20` (`ROR`, `AOR`, `VAL_NUM`) | `hours * 3600 + minutes * 60` → `hours // 3600`, `3601`, `61`, `h is None` | **Failed Infection:** `tests/fixtures/sample.srt` only uses timestamps in hour `00` (`00:00:01,500`), where `0 * 3600 == 0 // 3600 == 0`. |
-| `srt_044`, `srt_056` | `srt.py:77, 84` (`SDL`) | Deleted `break` on index-less timing line & `continue` on empty block | **Failed Reachability:** Every cue in `sample.srt` has a numeric index line and non-empty dialogue text. |
+| `srt_044` | `srt.py:77` (`SDL`) | Deleted `break` on an index-less timing line | **Failed Reachability:** Every cue in `sample.srt` has a numeric index line and non-empty dialogue text. |
 | `text_033`, `text_034` | `text.py:100` (`ROR`, `VAL_NUM`) | `len(candidate_speaker) <= 40` → `< 40` / `<= 41` | **Failed Boundary Check:** Tests verify speakers shorter than 40 chars and longer than 40 chars, never an exact 40-character speaker name. |
 | `vtt_014`–`vtt_033` | `vtt.py:30–41` (`LCR`, `ROR`, `VAL_BOOL`, `SDL`) | `_is_cue_id` and `_is_cue_start` inside `NOTE` block skipping | **Failed Reachability:** `sample.vtt` lacks multi-line `NOTE` metadata blocks followed by cue IDs. |
 | `caption_cleaner_020`–`046` | `caption_cleaner.py:74–96` (`ROR`, `UOI`, `VAL_NUM`, `VAL_BOOL`) | `_common_suffix_len` loop bounds & `len(clean_text) < 2` UI noise threshold | **Failed Reachability / Propagation:** Existing 5 tests cover rolling overlaps and toolbar strings, not 1-character noise or suffix-aligned STT edits. |
@@ -189,7 +191,7 @@ Inspecting survived mutants separates **false alarms (equivalent mutants)** from
 
 ## 7. Mutation Testing: Recommended Test Suite Augmentations
 
-To transition from **Mutation Analysis** to **Mutation Testing**, the following targeted unit tests directly eliminate the highest-risk live mutants identified above:
+To transition from **Mutation Analysis** to **Mutation Testing**, the following unit tests exercise representative surviving mutations:
 
 ### 7.1 Backend Test Augmentations (`pytest`)
 
@@ -209,25 +211,29 @@ def test_to_utc_missing_tzdata_uses_ist_fallback(monkeypatch):
     assert dt is not None
     assert dt.hour == 9 and dt.minute == 0  # kills 5->6 and 30->31 fallback mutants
 
-# 2. Kill srt_001..011, srt_044, srt_056 (app/parsers/srt.py)
+# 2. Cover multi-hour timestamps and adjacent indexless cues (app/parsers/srt.py)
 def test_parse_srt_multi_hour_and_indexless_cues():
     from app.parsers.srt import parse_srt
     raw = (
+        "01:02:00,000 --> 01:02:02,000\n"
         "01:02:03,400 --> 01:02:05,500\n"
         "Alice: First line\n"
-        "01:02:06,000 --> 01:02:07,000\n"
-        "\n"
     )
     segs = parse_srt(raw)
     assert len(segs) == 1
-    assert segs[0]["start_ms"] == ((1 * 3600 + 2 * 60 + 3) * 1000 + 400)
+    assert segs[0].start_ms == 3_723_400
+    assert segs[0].end_ms == 3_725_500
 
 # 3. Kill text_033, text_034 (app/parsers/text.py)
 def test_speaker_label_exact_40_char_boundary():
     from app.parsers.text import parse_text
     speaker_40 = "A" * 40
     segs = parse_text(f"{speaker_40}: Boundary check")
-    assert segs[0]["speaker_name"] == speaker_40
+    assert segs[0].speaker_name == speaker_40
+
+    speaker_41 = "A" * 38 + "[1]"
+    segs = parse_text(f"{speaker_41}: Boundary check")
+    assert segs[0].speaker_name is None
 ```
 
 ### 7.2 Frontend Test Augmentations (`node:test`)
@@ -264,11 +270,11 @@ test('computeInitialUnreadCounts excludes message at exact lastRead timestamp', 
 
 ---
 
-## 8. Residual Defect Density (RDD) & Conclusion
+## 8. Conclusion
 
 1. **Test Effectiveness Beyond Coverage:** While ActionPulse's existing unit tests pass 100% of baseline assertions, mutation analysis proved a **60.71% raw mutation score** across 509 mutants—demonstrating the exact IT 314 principle that *execution coverage alone leaves boundary and error-recovery faults unchecked*.
 2. **Module Risk Profile:**
-   - **Low Residual Defect Risk (100% Score):** `clean.py`, `docx.py`, and `parsers/__init__.py` exhibit strong assertion coverage against Value, Decision, and Statement faults.
-   - **Moderate Risk (62–75% Score):** `dates.py`, `srt.py`, `vtt.py`, and `chatHelpers.ts` suffer primarily from untested off-by-one boundaries (`>` vs `>=`, `<= 40` vs `< 40`), zero-hour test fixtures, and mocked-environment fallbacks.
-   - **Higher Residual Defect Density Risk (47–58% Score):** `caption_cleaner.py` (171 mutants, 5 tests) and `text.py` (92 mutants) contain complex heuristic branches (STT suffix alignment, timestamp interpolation) that require finer-grained unit assertions before production scale-up.
+   - **100% of selected mutants killed:** `clean.py`, `docx.py`, and `parsers/__init__.py` exhibit strong assertion coverage against Value, Decision, and Statement faults.
+   - **62–75% mutation scores:** `dates.py`, `srt.py`, `vtt.py`, and `chatHelpers.ts` suffer primarily from untested off-by-one boundaries (`>` vs `>=`, `<= 40` vs `< 40`), zero-hour test fixtures, and mocked-environment fallbacks.
+   - **47–58% mutation scores:** `caption_cleaner.py` (171 mutants, 5 tests) and `text.py` (92 mutants) contain complex heuristic branches (STT suffix alignment, timestamp interpolation) that require finer-grained unit assertions before production scale-up.
 3. **Cost vs. Automation Trade-off:** Evaluating 482 backend mutants required 162.0 seconds across 6 parallel workers (plus ~11.4 seconds for 27 frontend mutants in Node.js), confirming the IT 314 summary insight that mutation testing is computationally expensive for large suites and is best integrated into nightly/targeted CI runs on critical business logic.
