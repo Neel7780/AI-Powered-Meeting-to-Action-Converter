@@ -8,13 +8,16 @@ import {
 } from "react";
 
 import { supabase } from "../lib/supabase";
+import { requestApi } from "../lib/api";
 import { useAuth } from "./AuthContext";
 
 export type AppRole = "owner" | "admin" | "organiser" | "member";
+export type RetentionDays = 30 | 90 | 180 | 365;
 
 export interface Workspace {
   id: string;
   name: string;
+  retention_days?: number;
   role?: AppRole;
 }
 
@@ -32,6 +35,12 @@ interface WorkspaceContextType {
   clearWorkspace: () => void;
   refreshWorkspaces: () => Promise<void>;
   createWorkspace: (name: string) => Promise<void>;
+  updateWorkspace: (
+    workspaceId: string,
+    updates: { name?: string; retention_days?: RetentionDays }
+  ) => Promise<Workspace>;
+  transferOwnership: (workspaceId: string, newOwnerId: string) => Promise<void>;
+  deleteWorkspace: (workspaceId: string, confirmName: string) => Promise<void>;
 }
 
 const WorkspaceContext = createContext<
@@ -45,6 +54,7 @@ interface WorkspaceProviderProps {
 const DEFAULT_DEMO_WORKSPACE: Workspace = {
   id: "00000000-0000-0000-0000-000000000002",
   name: "ActionPulse Engineering Workspace",
+  retention_days: 90,
   role: "owner",
 };
 
@@ -120,6 +130,15 @@ export function WorkspaceProvider({
       }
       setWorkspaces(devWorkspaces);
 
+      if (devWorkspaces.length === 0) {
+        setCurrentWorkspace(null);
+        setCurrentRole(null);
+        persistActiveWorkspace(null, null);
+        setLoadedUserId(user.id);
+        setLoading(false);
+        return;
+      }
+
       const savedWorkspaceId = localStorage.getItem("currentWorkspaceId");
       const selected =
         devWorkspaces.find((w) => w.id === savedWorkspaceId) ?? null;
@@ -143,7 +162,8 @@ export function WorkspaceProvider({
           role,
           workspace:workspaces (
             id,
-            name
+            name,
+            retention_days
           )
         `
         )
@@ -320,6 +340,152 @@ export function WorkspaceProvider({
     loadRole();
   };
 
+  const updateWorkspace = async (
+    workspaceId: string,
+    updates: { name?: string; retention_days?: RetentionDays }
+  ): Promise<Workspace> => {
+    if (!user) {
+      throw new Error("You must be logged in to update a workspace.");
+    }
+
+    const payload: { name?: string; retention_days?: RetentionDays } = {};
+    if (updates.name !== undefined) {
+      const trimmed = updates.name.trim();
+      if (!trimmed || trimmed.length > 120) {
+        throw new Error("Workspace name must be between 1 and 120 characters.");
+      }
+      payload.name = trimmed;
+    }
+    if (updates.retention_days !== undefined) {
+      payload.retention_days = updates.retention_days;
+    }
+
+    if (user.id === "00000000-0000-0000-0000-000000000001") {
+      const storedDev = localStorage.getItem("actionpulse_dev_workspaces");
+      let devList: Workspace[] = [DEFAULT_DEMO_WORKSPACE];
+      if (storedDev) {
+        try {
+          devList = JSON.parse(storedDev);
+        } catch {
+          // ignore corrupted data
+        }
+      }
+      const nextList = devList.map((w) =>
+        w.id === workspaceId ? { ...w, ...payload } : w
+      );
+      const updatedWs = nextList.find((w) => w.id === workspaceId);
+      if (!updatedWs) {
+        throw new Error("Workspace not found.");
+      }
+      localStorage.setItem("actionpulse_dev_workspaces", JSON.stringify(nextList));
+      setWorkspaces(nextList);
+      if (currentWorkspace?.id === workspaceId) {
+        const nextRole = updatedWs.role ?? currentRole ?? "owner";
+        setCurrentWorkspace(updatedWs);
+        persistActiveWorkspace(updatedWs, nextRole);
+      }
+      return updatedWs;
+    }
+
+    const updated = await requestApi<Workspace & { role?: AppRole }>(
+      `/api/workspaces/${workspaceId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    );
+
+    const normalized: Workspace = {
+      id: updated.id,
+      name: updated.name,
+      retention_days: updated.retention_days,
+      role: updated.role,
+    };
+
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === workspaceId ? { ...w, ...normalized } : w))
+    );
+
+    if (currentWorkspace?.id === workspaceId) {
+      const nextWorkspace = { ...currentWorkspace, ...normalized };
+      const nextRole = normalized.role ?? currentRole;
+      setCurrentWorkspace(nextWorkspace);
+      persistActiveWorkspace(nextWorkspace, nextRole);
+    }
+
+    return normalized;
+  };
+
+  const transferOwnership = async (workspaceId: string, newOwnerId: string) => {
+    if (!user) {
+      throw new Error("You must be logged in to transfer workspace ownership.");
+    }
+
+    if (user.id === "00000000-0000-0000-0000-000000000001") {
+      if (currentWorkspace?.id === workspaceId) {
+        setCurrentRole("admin");
+        persistActiveWorkspace({ ...currentWorkspace, role: "admin" }, "admin");
+      }
+      return;
+    }
+
+    await requestApi(`/api/workspaces/${workspaceId}/transfer-ownership`, {
+      method: "POST",
+      body: JSON.stringify({ new_owner_id: newOwnerId }),
+    });
+
+    if (currentWorkspace?.id === workspaceId) {
+      localStorage.setItem("currentWorkspaceRole", "admin");
+    }
+    await refreshWorkspaces();
+  };
+
+  const deleteWorkspace = async (workspaceId: string, confirmName: string) => {
+    if (!user) {
+      throw new Error("You must be logged in to delete a workspace.");
+    }
+
+    if (user.id === "00000000-0000-0000-0000-000000000001") {
+      const storedDev = localStorage.getItem("actionpulse_dev_workspaces");
+      let devList: Workspace[] = [DEFAULT_DEMO_WORKSPACE];
+      if (storedDev) {
+        try {
+          devList = JSON.parse(storedDev);
+        } catch {
+          // ignore corrupted data
+        }
+      }
+      const nextList = devList.filter((w) => w.id !== workspaceId);
+      localStorage.setItem("actionpulse_dev_workspaces", JSON.stringify(nextList));
+      if (
+        currentWorkspace?.id === workspaceId ||
+        localStorage.getItem("currentWorkspaceId") === workspaceId
+      ) {
+        setCurrentWorkspace(null);
+        setCurrentRole(null);
+        persistActiveWorkspace(null, null);
+      }
+      await refreshWorkspaces();
+      return;
+    }
+
+    await requestApi(`/api/workspaces/${workspaceId}`, {
+      method: "DELETE",
+      body: JSON.stringify({ confirm_name: confirmName }),
+    });
+
+    if (
+      currentWorkspace?.id === workspaceId ||
+      localStorage.getItem("currentWorkspaceId") === workspaceId
+    ) {
+      setCurrentWorkspace(null);
+      setCurrentRole(null);
+      persistActiveWorkspace(null, null);
+    }
+
+    await refreshWorkspaces();
+  };
+
   const effectiveLoading =
     loading || (!authLoading && Boolean(user) && loadedUserId !== user?.id);
 
@@ -334,6 +500,9 @@ export function WorkspaceProvider({
         clearWorkspace,
         refreshWorkspaces,
         createWorkspace,
+        updateWorkspace,
+        transferOwnership,
+        deleteWorkspace,
       }}
     >
       {children}

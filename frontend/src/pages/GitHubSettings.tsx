@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Notice } from '../components/ui/notice';
+import WorkspaceSettingsTabs from '../components/workspace/WorkspaceSettingsTabs';
 import { useWorkspace } from '../context/WorkspaceContext';
 import {
   githubApi, type AccessLevel, type GitHubAction, type GitHubGrant, type GitHubMember, type GitHubSettingsData,
@@ -112,14 +113,17 @@ export default function GitHubSettings() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-8 p-4 text-white sm:p-6 lg:p-8" data-ui>
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-medium tracking-tight">GitHub settings</h1>
-          <p className="mt-2 text-sm text-neutral-300">{currentWorkspace?.name} · Repository connections and member access</p>
+      <header className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-medium tracking-tight">GitHub settings</h1>
+            <p className="mt-2 text-sm text-neutral-300">{currentWorkspace?.name} · Repository connections and member access</p>
+          </div>
+          {data?.can_manage && <Button disabled={busy || !data.configured} onClick={() => {
+            void run(async () => { window.location.assign((await githubApi.discover(workspaceId)).url); }, '');
+          }}>Connect GitHub</Button>}
         </div>
-        {data?.can_manage && <Button disabled={busy || !data.configured} onClick={() => {
-          void run(async () => { window.location.assign((await githubApi.discover(workspaceId)).url); }, '');
-        }}>Connect GitHub</Button>}
+        <WorkspaceSettingsTabs />
       </header>
       {error && <Notice tone="error">{error}</Notice>}
       {success && <Notice tone="success">{success}</Notice>}
