@@ -7,7 +7,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from app.core.config import settings
-from app.services.slack import blocks, outbox_worker
+from app.services.slack import blocks, client, outbox_worker
 from app.services.slack.client import SlackApiError, SlackRateLimitError
 from app.services.slack.crypto import encrypt_token
 from app.services.slack.events import (
@@ -686,3 +686,36 @@ def test_outbox_delivery_refuses_stale_team_switch_and_claimed_jobs(monkeypatch:
     assert posts == [] and dms == []
 
 
+
+
+def test_outbox_rejects_replaced_installation_at_token_lookup(monkeypatch: pytest.MonkeyPatch):
+    db = SQLiteSupabase()
+    _patch_db(monkeypatch, db)
+    ws_id, _, _, _ = _setup_workspace(monkeypatch, db)
+    assert enqueue_outbox_event(
+        ws_id,
+        "slack_test",
+        entity_type="workspace",
+        target_channel_id="C_SPRINT",
+        idempotency_key="switch-before-token-lookup",
+        db=db,
+    )
+
+    original = client.get_installation(ws_id)
+    replacement = {
+        **original,
+        "slack_team_id": "T_NEW",
+        "generation": original["generation"] + 1,
+        "encrypted_bot_token": encrypt_token("xoxb-replacement"),
+    }
+    monkeypatch.setattr(client, "get_installation", lambda _ws: replacement)
+
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("A delivery for a replaced installation must make no Slack request.")
+
+    monkeypatch.setattr(client.httpx, "Client", unexpected_request)
+
+    stats = outbox_worker.process_slack_outbox(ws_id)
+    assert stats["skipped"] == 1
+    row = db.table("notification_outbox").select("*").eq("workspace_id", ws_id).execute().data[0]
+    assert row["last_error"] == "stale_slack_installation"

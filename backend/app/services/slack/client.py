@@ -1,6 +1,7 @@
 """Slack OAuth v2 and Web API client (httpx, multi-tenant bot tokens, Fernet-encrypted)."""
 
 import logging
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode, urlparse
@@ -61,6 +62,15 @@ class SlackNotConnectedError(Exception):
     pass
 
 
+class StaleSlackInstallationError(Exception):
+    pass
+
+
+delivery_installation: ContextVar[tuple[str, str, int | None] | None] = ContextVar(
+    "slack_delivery_installation", default=None
+)
+
+
 def build_authorize_url(state: str) -> str:
     require_slack_configured()
     params = {
@@ -103,16 +113,21 @@ def exchange_oauth_code(code: str) -> dict[str, Any]:
     return data
 
 
-def _mark_installation_revoked(workspace_id: str, error_code: str) -> None:
+def _mark_installation_revoked(installation: dict[str, Any], error_code: str) -> None:
+    workspace_id = str(installation["workspace_id"])
     try:
         db = get_supabase_client()
-        db.table("slack_installations").update({
+        result = db.table("slack_installations").update({
             "status": "revoked",
             "encrypted_bot_token": "",
             "encrypted_refresh_token": None,
             "last_error": error_code[:200],
             "updated_at": datetime.now(UTC).isoformat(),
-        }).eq("workspace_id", workspace_id).execute()
+        }).eq("workspace_id", workspace_id).eq("generation", installation["generation"]).eq(
+            "status", "active"
+        ).execute()
+        if not result.data:
+            return
         try:
             db.rpc("slack_audit", {
                 "p_workspace_id": workspace_id,
@@ -160,7 +175,7 @@ def _refresh_bot_token(installation: dict[str, Any]) -> str:
     ws_id = str(installation["workspace_id"])
     enc_refresh = installation.get("encrypted_refresh_token")
     if not enc_refresh:
-        _mark_installation_revoked(ws_id, "token_expired")
+        _mark_installation_revoked(installation, "token_expired")
         raise SlackTokenRevokedError("token_expired")
 
     refresh_token = decrypt_token(enc_refresh)
@@ -182,7 +197,7 @@ def _refresh_bot_token(installation: dict[str, Any]) -> str:
     if not data.get("ok") or not data.get("access_token"):
         err = str(data.get("error") or "refresh_failed")
         if err in REVOKED_ERRORS or err in {"invalid_refresh_token", "token_expired"}:
-            _mark_installation_revoked(ws_id, err)
+            _mark_installation_revoked(installation, err)
             raise SlackTokenRevokedError(err)
         raise SlackApiError(err, status_code=resp.status_code)
 
@@ -202,7 +217,9 @@ def _refresh_bot_token(installation: dict[str, Any]) -> str:
         "token_expires_at": expires_at,
         "last_verified_at": datetime.now(UTC).isoformat(),
         "last_error": None,
-    }).eq("workspace_id", ws_id).execute()
+    }).eq("workspace_id", ws_id).eq("generation", installation["generation"]).eq(
+        "status", "active"
+    ).execute()
     return new_access
 
 
@@ -210,6 +227,11 @@ def get_valid_bot_token(workspace_id: UUID | str) -> tuple[str, dict[str, Any]]:
     installation = get_installation(workspace_id)
     if not installation or installation.get("status") != "active":
         raise SlackNotConnectedError("Slack is not actively connected for this workspace.")
+    binding = delivery_installation.get()
+    if binding and binding[0] == str(workspace_id):
+        _, team_id, generation = binding
+        if installation.get("slack_team_id") != team_id or installation.get("generation") != generation:
+            raise StaleSlackInstallationError("Slack installation changed before token lookup.")
     enc_bot = installation.get("encrypted_bot_token") or ""
     if not enc_bot:
         raise SlackNotConnectedError("Missing Slack bot token.")
@@ -275,7 +297,7 @@ def slack_api_call(
             continue
 
         if err in REVOKED_ERRORS or err == "token_expired":
-            _mark_installation_revoked(ws_id, err)
+            _mark_installation_revoked(installation, err)
             raise SlackTokenRevokedError(err)
 
         raise SlackApiError(

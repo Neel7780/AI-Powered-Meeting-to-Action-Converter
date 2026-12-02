@@ -1,7 +1,6 @@
 """Durable Slack notification outbox worker, reminders, daily digests, and thread tracking."""
 
 import logging
-from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -14,6 +13,8 @@ from app.services.slack.client import (
     SlackNotConnectedError,
     SlackRateLimitError,
     SlackTokenRevokedError,
+    StaleSlackInstallationError,
+    delivery_installation,
     get_installation,
     post_message,
     send_dm,
@@ -26,15 +27,6 @@ from app.services.slack.identity import (
 
 logger = logging.getLogger(__name__)
 
-_delivery_binding: ContextVar[tuple[str, str | None, int | None] | None] = ContextVar(
-    "slack_delivery_binding", default=None
-)
-
-
-class _StaleInstallationError(Exception):
-    pass
-
-
 def _assert_installation_binding(
     workspace_id: str,
     *,
@@ -44,13 +36,13 @@ def _assert_installation_binding(
     """Verify the workspace's active Slack installation still matches the job's bound team/generation."""
     installation = get_installation(workspace_id)
     if not installation or installation.get("status") != "active":
-        raise _StaleInstallationError("Slack installation is no longer active.")
+        raise StaleSlackInstallationError("Slack installation is no longer active.")
     live_team = str(installation.get("slack_team_id") or "")
     if expected_team_id and live_team != str(expected_team_id):
-        raise _StaleInstallationError("Slack team changed after notification was queued.")
+        raise StaleSlackInstallationError("Slack team changed after notification was queued.")
     if expected_generation is not None and installation.get("generation") is not None:
         if int(installation["generation"]) != int(expected_generation):
-            raise _StaleInstallationError("Slack installation was replaced after notification was queued.")
+            raise StaleSlackInstallationError("Slack installation was replaced after notification was queued.")
     return installation
 
 DEFAULT_ENABLED_EVENTS: dict[str, bool] = {
@@ -250,7 +242,7 @@ def _post_to_channel_or_thread(
 ) -> dict[str, Any]:
     """Post to channel/thread; handles deleted parent thread_ts gracefully without unauthorized fallbacks."""
     dest_type = "thread" if thread_ts else "channel"
-    binding = _delivery_binding.get()
+    binding = delivery_installation.get()
     expected_gen = binding[2] if binding and binding[0] == workspace_id else None
     _assert_installation_binding(workspace_id, expected_team_id=team_id, expected_generation=expected_gen)
     try:
@@ -335,7 +327,7 @@ def _send_dm_logged(
             idempotency_key=idempotency_key,
         )
         return False
-    binding = _delivery_binding.get()
+    binding = delivery_installation.get()
     expected_gen = binding[2] if binding and binding[0] == workspace_id else None
     _assert_installation_binding(workspace_id, expected_team_id=team_id, expected_generation=expected_gen)
     try:
@@ -396,12 +388,12 @@ def _deliver_outbox_item(client: Any, item: dict[str, Any]) -> str:
             if bound_gen is not None
             else (int(installation["generation"]) if installation.get("generation") is not None else None)
         )
-        token = _delivery_binding.set((ws_id, team_id, effective_gen))
+        token = delivery_installation.set((ws_id, team_id, effective_gen))
         try:
             return _deliver_bound_outbox_item(client, item, installation)
         finally:
-            _delivery_binding.reset(token)
-    except _StaleInstallationError as exc:
+            delivery_installation.reset(token)
+    except StaleSlackInstallationError as exc:
         _record_delivery(
             client,
             outbox_id=outbox_id,
