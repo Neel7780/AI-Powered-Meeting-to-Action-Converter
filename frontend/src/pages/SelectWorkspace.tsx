@@ -28,9 +28,15 @@ export default function SelectWorkspace() {
   const [signingOut, setSigningOut] = useState(false);
 
   const state = location.state as LocationState | null;
+  const rawFrom = state?.from;
+  const fromPath = rawFrom ? rawFrom.split(/[?#]/)[0] : "";
   const destination =
-    state?.from && state.from !== "/workspaces" && state.from !== "/login"
-      ? state.from
+    rawFrom &&
+    rawFrom.startsWith("/") &&
+    !rawFrom.startsWith("//") &&
+    fromPath !== "/workspaces" &&
+    fromPath !== "/login"
+      ? rawFrom
       : "/dashboard";
 
   const handleSelectWorkspace = (workspace: Workspace) => {

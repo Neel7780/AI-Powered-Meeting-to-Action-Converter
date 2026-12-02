@@ -99,7 +99,9 @@ export default function Sidebar({ onClose }: SidebarProps) {
           </span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-semibold text-white">{wsName}</span>
-            <span className="block text-[11px] capitalize text-neutral-500">{currentRole ?? "member"}</span>
+            <span className="block text-[11px] capitalize text-neutral-500">
+              {currentWorkspace ? (currentRole ?? "member") : "Not selected"}
+            </span>
           </span>
           <ChevronsUpDown className="size-4 shrink-0 text-neutral-500 transition-colors group-hover:text-neutral-300" />
           <select

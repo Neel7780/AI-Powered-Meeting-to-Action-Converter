@@ -56,8 +56,8 @@ function App() {
         <Route path="/invite/:token" element={<ProtectedRoute requireWorkspace={false}><AcceptInvite /></ProtectedRoute>} />
         <Route path="/calendar/callback" element={<ProtectedRoute requireWorkspace={false}><CalendarCallback /></ProtectedRoute>} />
         <Route path="/github/callback" element={<ProtectedRoute requireWorkspace={false}><GitHubCallback /></ProtectedRoute>} />
-        <Route path="/settings" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-        <Route path="/settings/account" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute requireWorkspace={false}><Dashboard /></ProtectedRoute>} />
+        <Route path="/settings/account" element={<ProtectedRoute requireWorkspace={false}><Dashboard /></ProtectedRoute>} />
         <Route path="/settings/github" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/meetings/:id/review" element={<MeetingTabRedirect tab="review" />} />
         <Route path="/meetings/:id/speakers" element={<MeetingTabRedirect tab="speakers" />} />

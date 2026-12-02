@@ -92,12 +92,14 @@ export function WorkspaceProvider({
     useState<AppRole | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
 
   const refreshWorkspaces = useCallback(async () => {
     if (!user) {
       setWorkspaces([]);
       setCurrentWorkspace(null);
       setCurrentRole(null);
+      setLoadedUserId(null);
       setLoading(false);
       return;
     }
@@ -126,6 +128,7 @@ export function WorkspaceProvider({
       setCurrentWorkspace(selected);
       setCurrentRole(nextRole);
       persistActiveWorkspace(selected, nextRole);
+      setLoadedUserId(user.id);
       setLoading(false);
       return;
     }
@@ -194,6 +197,7 @@ export function WorkspaceProvider({
       setCurrentWorkspace(null);
       setCurrentRole(null);
     } finally {
+      setLoadedUserId(user.id);
       setLoading(false);
     }
   }, [user]);
@@ -316,13 +320,16 @@ export function WorkspaceProvider({
     loadRole();
   };
 
+  const effectiveLoading =
+    loading || (!authLoading && Boolean(user) && loadedUserId !== user?.id);
+
   return (
     <WorkspaceContext.Provider
       value={{
         workspaces,
         currentWorkspace,
         currentRole,
-        loading,
+        loading: effectiveLoading,
         switchWorkspace,
         clearWorkspace,
         refreshWorkspaces,

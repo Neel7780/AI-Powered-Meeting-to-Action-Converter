@@ -9,7 +9,10 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useWorkspace } from "../context/WorkspaceContext";
-import { signupConfirmationPath } from "../lib/authRedirects";
+import {
+  resolvePostAuthDestination,
+  signupConfirmationPath,
+} from "../lib/authRedirects";
 import { supabase } from "../lib/supabase";
 import { requestApi } from "../lib/api";
 import { Notice } from "../components/ui/notice";
@@ -25,8 +28,23 @@ export default function Login() {
   const { user, signIn } = useAuth();
   const { currentWorkspace, loading: workspaceLoading } = useWorkspace();
 
-  // Navigation & View State
-  const [view, setView] = useState<AuthView>("login");
+  // Navigation & View State (initialize recovery mode synchronously when arriving on a reset URL)
+  const [view, setView] = useState<AuthView>(() => {
+    const hash = window.location.hash || "";
+    const search = window.location.search || "";
+    const pathname = window.location.pathname || "";
+    const params = new URLSearchParams(search);
+    if (
+      pathname === "/reset-password" ||
+      hash.includes("type=recovery") ||
+      search.includes("type=recovery") ||
+      search.includes("flow=reset") ||
+      Boolean(params.get("token") && params.get("email"))
+    ) {
+      return "new_password";
+    }
+    return "login";
+  });
 
   // Sign in state
   const [email, setEmail] = useState("");
@@ -46,22 +64,21 @@ export default function Login() {
   const [successMessage, setSuccessMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // Redirect authenticated users to workspace selector (or cached workspace if already active)
+  // Single post-auth redirect decision once session and workspace state are known
   useEffect(() => {
     const hash = window.location.hash || "";
     const search = window.location.search || "";
     const isRecovery =
       view === "new_password" ||
+      view === "reset_success" ||
       hash.includes("type=recovery") ||
       search.includes("type=recovery") ||
       search.includes("flow=reset");
 
     if (user && !isRecovery && !workspaceLoading) {
-      if (currentWorkspace) {
-        navigate(location.state?.from || "/dashboard", { replace: true });
-      } else {
-        navigate("/workspaces", { replace: true, state: { from: location.state?.from } });
-      }
+      const from = (location.state as { from?: string } | null)?.from;
+      const target = resolvePostAuthDestination(from, Boolean(currentWorkspace));
+      navigate(target.to, { replace: true, state: target.state });
     }
   }, [user, currentWorkspace, workspaceLoading, navigate, location.state, view]);
 
@@ -137,7 +154,6 @@ export default function Login() {
 
     try {
       await signIn(email, password);
-      navigate("/workspaces", { replace: true, state: { from: location.state?.from } });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to sign in";
       setError(message);
@@ -461,7 +477,7 @@ export default function Login() {
               {/* Don't have an account link */}
               <div style={{ marginTop: "1.25rem", fontSize: "0.875rem", color: "#888" }}>
                 Don&apos;t have an account?{" "}
-                <Link to="/signup" className="hover-whitish-link" style={{ fontWeight: 500, textDecoration: "none", marginLeft: "0.25rem" }}>
+                <Link to="/signup" state={location.state} className="hover-whitish-link" style={{ fontWeight: 500, textDecoration: "none", marginLeft: "0.25rem" }}>
                   Sign Up
                 </Link>
               </div>

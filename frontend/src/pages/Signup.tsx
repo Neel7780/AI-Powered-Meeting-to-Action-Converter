@@ -1,17 +1,23 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, CSSProperties } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { useWorkspace } from "../context/WorkspaceContext";
 import { Notice } from "../components/ui/notice";
 import { DotMatrixBackground } from "../components/ui/dot-matrix-background";
 import Brand from "../components/layout/Brand";
-import { signupConfirmationPath } from "../lib/authRedirects";
+import {
+  resolvePostAuthDestination,
+  signupConfirmationPath,
+} from "../lib/authRedirects";
 import logoImg from "../assets/logo.png";
 
 export default function Signup() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { user, signUp } = useAuth();
+  const { currentWorkspace, loading: workspaceLoading } = useWorkspace();
 
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
@@ -23,10 +29,12 @@ export default function Signup() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (user) {
-      navigate("/workspaces", { replace: true });
+    if (user && !workspaceLoading) {
+      const from = (location.state as { from?: string } | null)?.from;
+      const target = resolvePostAuthDestination(from, Boolean(currentWorkspace));
+      navigate(target.to, { replace: true, state: target.state });
     }
-  }, [user, navigate]);
+  }, [user, currentWorkspace, workspaceLoading, navigate, location.state]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -262,7 +270,7 @@ export default function Signup() {
 
           <div style={{ marginTop: "1.25rem", fontSize: "0.875rem", color: "#888" }}>
             Already have an account?{" "}
-            <Link to="/login" className="hover-whitish-link" style={{ fontWeight: 500, textDecoration: "none", marginLeft: "0.25rem" }}>
+            <Link to="/login" state={location.state} className="hover-whitish-link" style={{ fontWeight: 500, textDecoration: "none", marginLeft: "0.25rem" }}>
               Sign In
             </Link>
           </div>
