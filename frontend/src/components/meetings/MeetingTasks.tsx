@@ -12,7 +12,7 @@ import { reviewApi } from '../../services/reviewApi';
 
 export function MeetingTasks({
   tasks,
-  canMoveTask,
+  canMoveTask: canMoveAssignedTask,
   onRefresh,
   onAssignTask,
   initialSubmissionTaskId,
@@ -23,6 +23,7 @@ export function MeetingTasks({
   onAssignTask?: () => void;
   initialSubmissionTaskId?: string;
 }) {
+  const canMoveTask = (task: KanbanTaskItem) => task.execution_type !== 'agent' && canMoveAssignedTask(task);
   const [view, setView] = useState<'board' | 'chains'>('board');
   const [query, setQuery] = useState('');
   const [details, setDetails] = useState<{ taskId: string; section: TaskDetailsSection } | undefined>(
@@ -115,8 +116,8 @@ export function MeetingTasks({
           onClose={() => setDetails(undefined)}
           isUpdating={updating.has(selected.id)}
           onStatusChange={canMoveTask(selected) ? saveTaskStatus : undefined}
-          onUpdateDependency={async (id, prerequisite, executionType) => {
-            await reviewApi.updateTaskDependency(selected.workspace_id, id, prerequisite, executionType);
+          onUpdateDependency={async (id, prerequisite) => {
+            await reviewApi.updateTaskDependency(selected.workspace_id, id, prerequisite);
             await onRefresh();
           }}
           onPrerequisiteLinked={() => { void onRefresh(); }}

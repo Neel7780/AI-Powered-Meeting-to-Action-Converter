@@ -86,7 +86,7 @@ export function ActionItemReviewCard({
                 className={`field h-9 max-w-full py-0 text-sm sm:w-48 ${missingOwner ? 'border-amber-500/35 text-amber-200' : ''}`}
               >
                 <option value="">Unassigned</option>
-                <option value="__ai_agent__">AI Agent (GitHub PR)</option>
+                <option value="__ai_agent__">AI Agent</option>
                 {item.assignee_id && !members.some((member) => member.user_id === item.assignee_id) && (
                   <option value={item.assignee_id}>{item.assignee?.full_name || 'Assigned member'}</option>
                 )}
@@ -95,13 +95,13 @@ export function ActionItemReviewCard({
             </label>
             {isAgent && githubRepositories.length > 0 && (
               <label className="flex min-w-0 flex-col gap-1 text-xs text-neutral-400">
-                <span>GitHub repository</span>
+                <span>GitHub repository (optional)</span>
                 <select
                   value={item.github_repository_id ?? ''}
                   onChange={(event) => onUpdate({ github_repository_id: event.target.value ? Number(event.target.value) : null })}
                   className="field h-9 max-w-full py-0 text-sm sm:w-48"
                 >
-                  <option value="">Choose later</option>
+                  <option value="">Let agent decide</option>
                   {githubRepositories.map((repo) => (
                     <option key={repo.repository_id} value={repo.repository_id}>{repo.full_name}</option>
                   ))}

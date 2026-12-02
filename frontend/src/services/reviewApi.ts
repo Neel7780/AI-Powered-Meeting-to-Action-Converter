@@ -1020,6 +1020,7 @@ async draftFollowUp(
       deadline_utc: t.deadline_utc,
       source_excerpt: t.source_excerpt,
       assignee_user_id: t.assignee_user_id,
+      execution_type: t.execution_type,
       assignee: t.assignee_user_id ? members.find(m => m.user_id === t.assignee_user_id || m.id === t.assignee_user_id) || {
         id: t.assignee_user_id,
         user_id: t.assignee_user_id,
@@ -1041,6 +1042,7 @@ async draftFollowUp(
       title: string;
       description?: string;
       assignee_user_id?: string | null;
+      execution_type?: 'human' | 'agent';
       priority: 'low' | 'normal' | 'high' | 'urgent';
       deadline_utc?: string | null;
       source_excerpt?: string;
@@ -1062,7 +1064,7 @@ async draftFollowUp(
         priority: params.priority,
         status: 'todo',
         deadline_utc: params.deadline_utc || null,
-        source_excerpt: params.source_excerpt || 'Manual task assignment (No-AI mode)',
+        source_excerpt: params.source_excerpt || 'Manual task assignment',
         assignee_user_id: params.assignee_user_id,
         assignee: assigneeObj,
         created_at: new Date().toISOString()
@@ -1078,9 +1080,10 @@ async draftFollowUp(
         title: params.title,
         description: params.description,
         assignee_user_id: params.assignee_user_id || null,
+        execution_type: params.execution_type || 'human',
         priority: params.priority,
         deadline_utc: params.deadline_utc || null,
-        source_excerpt: params.source_excerpt || 'Manual task assignment (No-AI mode)'
+        source_excerpt: params.source_excerpt || 'Manual task assignment'
       })
     });
 
@@ -1095,6 +1098,7 @@ async draftFollowUp(
       deadline_utc: data.deadline_utc,
       source_excerpt: data.source_excerpt,
       assignee_user_id: data.assignee_user_id,
+      execution_type: data.execution_type,
       assignee: data.assignee_user_id ? (assigneeObj || {
         id: data.assignee_user_id,
         user_id: data.assignee_user_id,

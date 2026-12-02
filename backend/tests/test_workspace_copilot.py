@@ -1038,6 +1038,7 @@ def test_ai_agent_extraction_validation_and_task_execution_endpoint(workspace_cl
         "description": "Handle missing header",
         "source_excerpt": "Let the AI agent fix the auth bug.",
         "execution_type": "agent",
+        "created_by": str(ACTOR),
         "github_repository_id": REPO,
     }
     meeting_row = {"id": str(meeting_id), "title": "Sprint Planning", "ai_processing": True}
@@ -1163,6 +1164,7 @@ def test_execute_github_task_refuses_no_ai_or_unconsented_meeting(
                 "description": "Confidential plan",
                 "source_excerpt": "Verbatim private transcript excerpt.",
                 "execution_type": "agent",
+                "created_by": str(ACTOR),
                 "github_repository_id": REPO,
             }]
         elif name == "meetings":
@@ -1213,6 +1215,7 @@ def test_github_task_requires_private_meeting_visibility(workspace_client, githu
             "description": "Confidential details",
             "source_excerpt": "Secret meeting transcript excerpt.",
             "execution_type": "agent",
+            "created_by": str(participant_id),
             "github_repository_id": REPO,
             "agent_run_status": "idle",
             "status": "todo",

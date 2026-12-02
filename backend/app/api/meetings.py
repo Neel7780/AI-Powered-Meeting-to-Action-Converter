@@ -1187,6 +1187,12 @@ def create_manual_task(
     client = get_supabase_client()
     _check_private_meeting_access(client, meeting, user)
 
+    is_agent = payload.execution_type == "agent"
+    if is_agent and not meeting.get("ai_processing"):
+        raise HTTPException(409, "AI processing is disabled for this meeting.")
+    if is_agent and payload.assignee_user_id:
+        raise HTTPException(422, "Choose either the AI Agent or a workspace member.")
+
     clean_title = payload.title.strip()
     if not (1 <= len(clean_title) <= 500):
         raise HTTPException(
@@ -1229,9 +1235,7 @@ def create_manual_task(
             pass
 
     # Source excerpt: database requires non-empty string per tasks_source_excerpt_chk
-    source_excerpt = (payload.source_excerpt or "Manual task assignment (No-AI mode)").strip()
-    if not source_excerpt:
-        source_excerpt = "Manual task assignment (No-AI mode)"
+    source_excerpt = (payload.source_excerpt or "").strip() or "Manual task assignment"
 
     task_insert = {
         "workspace_id": str(workspace_id),
@@ -1244,8 +1248,11 @@ def create_manual_task(
         "status": "todo",
         "source_excerpt": source_excerpt,
         "created_by": str(user.id),
-        "external_owner_label": None,
+        "external_owner_label": "AI Agent" if is_agent else None,
     }
+
+    if is_agent:
+        task_insert.update(execution_type="agent", agent_run_status="idle")
 
     try:
         t_resp = client.table("tasks").insert(task_insert).execute()
@@ -1301,6 +1308,7 @@ def create_manual_task(
         assignee_user_id=payload.assignee_user_id,
         assignee_name=assignee_name,
         assignee_email=assignee_email,
+        execution_type=payload.execution_type,
         created_at=created_task["created_at"],
 
     )
@@ -1432,6 +1440,7 @@ def get_meeting_tasks(
             assignee_user_id=UUID(str(assignee_uid)) if assignee_uid else None,
             assignee_name=prof.get("display_name"),
             assignee_email=prof.get("email"),
+            execution_type=t.get("execution_type", "human"),
             created_at=t["created_at"],
         ))
 
@@ -1456,7 +1465,7 @@ def delete_meeting_task(
     # 1. Fetch task to verify existence, meeting scoping, and manual origin
     t_resp = (
         client.table("tasks")
-        .select("id, meeting_id, extracted_item_id")
+        .select("id, meeting_id, extracted_item_id, execution_type")
         .eq("id", str(task_id))
         .eq("meeting_id", str(meeting_id))
         .execute()
@@ -1468,6 +1477,8 @@ def delete_meeting_task(
             detail="Task not found or does not belong to this meeting",
         )
     task_row = task_rows[0]
+    if task_row.get("execution_type") == "agent":
+        raise HTTPException(409, "Manage AI-assigned tasks in AI Assistant.")
     if task_row.get("extracted_item_id") is not None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
