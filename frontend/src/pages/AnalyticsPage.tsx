@@ -14,7 +14,12 @@ import '../components/analytics/analytics.css';
 
 const timeframes = { '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days', all: 'All time' } as const;
 type Timeframe = keyof typeof timeframes;
-const views = { overview: 'Overview', meetings: 'Meetings', team: 'Team workload' } as const;
+const views = {
+  overview: 'Overview',
+  bottlenecks: 'Bottlenecks & blocked chains',
+  meetings: 'Meetings',
+  team: 'Team workload',
+} as const;
 type View = keyof typeof views;
 
 export default function AnalyticsPage() {
@@ -145,11 +150,15 @@ export default function AnalyticsPage() {
                   <KpiCards kpis={visibleData.kpis} />
                   <div className="analytics-overview-grid">
                     <TaskBreakdownSection kpis={visibleData.kpis} />
-                    <BottleneckSection bottlenecks={visibleData.bottlenecks} />
+                    <BottleneckSection
+                      bottlenecks={visibleData.bottlenecks}
+                      onViewAll={() => setView('bottlenecks')}
+                    />
                   </div>
                 </>
               )
             )}
+            {activeView === 'bottlenecks' && <BottleneckSection bottlenecks={visibleData.bottlenecks} />}
             {activeView === 'meetings' && <MeetingFollowThrough meetingYield={visibleData.meeting_yield} />}
             {activeView === 'team' && (
               <MemberEvaluationTable memberEvaluations={visibleData.member_evaluations ?? []} />

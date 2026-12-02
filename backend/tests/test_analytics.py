@@ -44,6 +44,8 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
     t2_deadline = (now - timedelta(days=1)).isoformat()  # Still in progress & past deadline: overdue!
 
     t3_created = (now - timedelta(days=2)).isoformat()
+    t3_deadline = now + timedelta(days=1)
+    prerequisite_deadline = now - timedelta(days=3)
 
     tasks_mock_data = [
         {
@@ -75,7 +77,7 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
             "title": "Write Unit Tests",
             "status": "blocked",
             "priority": "normal",
-            "deadline_utc": None,
+            "deadline_utc": t3_deadline.isoformat(),
             "blocked_by": "earlier-task",
             "created_at": t3_created,
             "completed_at": None,
@@ -120,7 +122,12 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
                 query = table_mock.select.return_value.eq.return_value.in_.return_value.gte.return_value
                 query.order.return_value.range.return_value.execute.return_value.data = tasks_mock_data
                 lookup = table_mock.select.return_value.eq.return_value.in_.return_value
-                lookup.execute.return_value.data = [{"id": "earlier-task", "title": "Review database design", "meeting_id": meeting_id}]
+                lookup.execute.return_value.data = [{
+                    "id": "earlier-task",
+                    "title": "Review database design",
+                    "meeting_id": meeting_id,
+                    "deadline_utc": prerequisite_deadline.isoformat(),
+                }]
             elif name == "meetings":
                 m_mock = table_mock.select.return_value.eq.return_value.order.return_value.range.return_value
                 m_mock.execute.return_value = MagicMock(data=meetings_mock_data)
@@ -150,7 +157,9 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
         # Check Bottleneck Analysis
         assert len(data["bottlenecks"]) == 1
         blocked_item = next(b for b in data["bottlenecks"] if b["title"] == "Write Unit Tests")
+        assert datetime.fromisoformat(blocked_item["deadline_utc"]) == t3_deadline
         assert blocked_item["blocked_by_title"] == "Review database design"
+        assert datetime.fromisoformat(blocked_item["blocked_by_deadline_utc"]) == prerequisite_deadline
         assert blocked_item["assignee_name"] == "Bob Tester"
         table_mocks["tasks"].select.return_value.eq.return_value.in_.assert_any_call("id", ["earlier-task"])
         if role == "member":
@@ -239,9 +248,13 @@ def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
         for index in range(200)
     ]
     tasks[0].update(status="blocked", blocked_by="201", title="Public blocker")
+    private_deadline = datetime(2030, 1, 1, tzinfo=UTC)
     tasks.extend([
         {"id": "200", "status": "done", "meeting_id": public_id},
-        {"id": "201", "status": "blocked", "meeting_id": private_id, "title": "Private blocker"},
+        {
+            "id": "201", "status": "blocked", "meeting_id": private_id,
+            "title": "Private blocker", "deadline_utc": private_deadline.isoformat(),
+        },
     ])
 
     def paged_query(rows):
@@ -286,11 +299,13 @@ def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
     public_blocker = next(item for item in response.json()["bottlenecks"] if item["title"] == "Public blocker")
     assert public_blocker["blocked_by_title"] == (None if access == "none" else "Private blocker")
     if access == "none":
+        assert public_blocker["blocked_by_deadline_utc"] is None
         assert response.json()["kpis"]["total_tasks"] == 201
         assert "Private" not in response.text
         assert filtered.json()["kpis"]["total_tasks"] == 0
         assert filtered.json()["meeting_yield"] == []
     else:
+        assert datetime.fromisoformat(public_blocker["blocked_by_deadline_utc"]) == private_deadline
         assert response.json()["kpis"]["total_tasks"] == 202
         assert "Private planning" in response.text
         assert "Private blocker" in response.text

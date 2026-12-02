@@ -37,6 +37,7 @@ export interface BottleneckTask {
   deadline_utc: string | null;
   blocked_by_id: string | null;
   blocked_by_title: string | null;
+  blocked_by_deadline_utc?: string | null;
   assignee_name: string | null;
   days_open: number;
 }

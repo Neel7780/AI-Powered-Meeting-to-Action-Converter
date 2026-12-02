@@ -184,21 +184,21 @@ def get_workspace_analytics(
 
     # A prerequisite can predate the selected timeframe. Keep its lookup workspace-scoped.
     visible_meeting_ids = set(visible_ids)
-    task_titles = {task["id"]: task.get("title") for task in tasks_data}
+    visible_tasks = {task["id"]: task for task in tasks_data}
     missing_prerequisites = sorted({
         task["blocked_by"] for task in blocked_tasks
-        if task.get("blocked_by") and task["blocked_by"] not in task_titles
+        if task.get("blocked_by") and task["blocked_by"] not in visible_tasks
     })
     for offset in range(0, len(missing_prerequisites), PAGE_SIZE):
         prerequisites = (
             client.table("tasks")
-            .select("id, title, meeting_id")
+            .select("id, title, meeting_id, deadline_utc")
             .eq("workspace_id", str(workspace_id))
             .in_("id", missing_prerequisites[offset:offset + PAGE_SIZE])
             .execute().data or []
         )
-        task_titles.update(
-            (task["id"], task["title"]) for task in prerequisites
+        visible_tasks.update(
+            (task["id"], task) for task in prerequisites
             if task["meeting_id"] in visible_meeting_ids
         )
 
@@ -249,6 +249,7 @@ def get_workspace_analytics(
 
         if st == "blocked":
             blocked_by_id = t.get("blocked_by")
+            prerequisite = visible_tasks.get(blocked_by_id, {})
             assignee_user_id = primary_assignees.get(t["id"])
             if assignee_user_id:
                 profile = profiles_map.get(assignee_user_id, {})
@@ -266,7 +267,8 @@ def get_workspace_analytics(
                     priority=pr,
                     deadline_utc=deadline_utc,
                     blocked_by_id=str(blocked_by_id) if blocked_by_id else None,
-                    blocked_by_title=task_titles.get(blocked_by_id),
+                    blocked_by_title=prerequisite.get("title"),
+                    blocked_by_deadline_utc=_parse_utc_datetime(prerequisite.get("deadline_utc")),
                     assignee_name=assignee_display,
                     days_open=days_open,
                 )
