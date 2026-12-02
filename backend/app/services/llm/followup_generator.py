@@ -30,6 +30,14 @@ class UnresolvedFollowUpTargetError(ValueError):
     """Raised when a targeted follow-up recipient cannot be matched to a meeting participant."""
 
 
+class MeetingNotFoundError(LookupError):
+    """Raised when the requested meeting record cannot be found."""
+
+
+class MeetingContextLoadError(RuntimeError):
+    """Raised when loading a real meeting's context fails due to a database/backend error."""
+
+
 FOLLOWUP_SYSTEM_PROMPT = """You are ActionPulse Meeting Copilot.
 Your job is to generate accurate, professional, and personalized meeting follow-up communications.
 
@@ -64,11 +72,11 @@ def _get_demo_meeting_data(meeting_id: UUID | str) -> dict[str, Any]:
         "organiser_name": "Madhav Chauhan",
         "ai_processing": True,
         "participants": [
-            {"user_id": "00000000-0000-0000-0000-000000000001", "name": "Arnav Pandita", "email": "arnav.pandita@workspace.io", "is_organiser": False},
-            {"user_id": "00000000-0000-0000-0000-000000000002", "name": "Bharat Odedara", "email": "bharat.odedara@workspace.io", "is_organiser": False},
-            {"user_id": "00000000-0000-0000-0000-000000000003", "name": "Yuvraj Katara", "email": "yuvraj.katara@workspace.io", "is_organiser": False},
-            {"user_id": "00000000-0000-0000-0000-000000000004", "name": "Madhav Chauhan", "email": "madhav.chauhan@workspace.io", "is_organiser": True},
-            {"user_id": "00000000-0000-0000-0000-000000000005", "name": "Harshil Patel", "email": "harshil.patel@workspace.io", "is_organiser": False},
+            {"participant_id": "10000000-0000-0000-0000-000000000001", "user_id": "00000000-0000-0000-0000-000000000001", "name": "Arnav Pandita", "email": "arnav.pandita@workspace.io", "is_organiser": False, "is_attendee": True},
+            {"participant_id": "10000000-0000-0000-0000-000000000002", "user_id": "00000000-0000-0000-0000-000000000002", "name": "Bharat Odedara", "email": "bharat.odedara@workspace.io", "is_organiser": False, "is_attendee": True},
+            {"participant_id": "10000000-0000-0000-0000-000000000003", "user_id": "00000000-0000-0000-0000-000000000003", "name": "Yuvraj Katara", "email": "yuvraj.katara@workspace.io", "is_organiser": False, "is_attendee": True},
+            {"participant_id": "10000000-0000-0000-0000-000000000004", "user_id": "00000000-0000-0000-0000-000000000004", "name": "Madhav Chauhan", "email": "madhav.chauhan@workspace.io", "is_organiser": True, "is_attendee": True},
+            {"participant_id": "10000000-0000-0000-0000-000000000005", "user_id": "00000000-0000-0000-0000-000000000005", "name": "Harshil Patel", "email": "harshil.patel@workspace.io", "is_organiser": False, "is_attendee": True},
         ],
         "decisions": [
             {"text": "Confirmed zero-budget architecture using FastAPI, Supabase free tier, and Gemini 3.1 Flash-Lite.", "speaker": "Madhav Chauhan"},
@@ -108,20 +116,24 @@ def _get_demo_meeting_data(meeting_id: UUID | str) -> dict[str, Any]:
     }
 
 
-def _load_meeting_context(meeting_id: UUID | str) -> dict[str, Any]:
-    """Fetch meeting data from Supabase, falling back to demo fixtures if not yet persisted."""
+def _load_meeting_context(
+    meeting_id: UUID | str,
+    allow_demo_fallback: bool = False,
+) -> dict[str, Any]:
+    """Fetch meeting data from Supabase; demo fallback is strictly limited to explicit local dev mode."""
     m_id_str = str(meeting_id)
     try:
         supabase = get_supabase_client()
         m_resp = supabase.table("meetings").select("*").eq("id", m_id_str).execute()
         if not m_resp.data:
-            return _get_demo_meeting_data(meeting_id)
+            if allow_demo_fallback:
+                return _get_demo_meeting_data(meeting_id)
+            raise MeetingNotFoundError(f"Meeting {m_id_str} was not found.")
 
         meeting = m_resp.data[0]
-        workspace_id = meeting.get("workspace_id")
 
-        # 1. Fetch participants
-        parts_resp = supabase.table("meeting_participants").select("user_id, external_name").eq("meeting_id", m_id_str).execute()
+        # 1. Fetch participants with stable meeting_participants.id
+        parts_resp = supabase.table("meeting_participants").select("id, user_id, external_name").eq("meeting_id", m_id_str).execute()
         participants_data = parts_resp.data or []
         participant_user_ids = [p["user_id"] for p in participants_data if p.get("user_id")]
 
@@ -160,22 +172,26 @@ def _load_meeting_context(meeting_id: UUID | str) -> dict[str, Any]:
             name = prof.get("display_name") or parsed_name or ext_raw or "Team Member"
             email_addr = prof.get("email") or (parsed_email if "@" in parsed_email else None)
             participants.append({
+                "participant_id": str(p["id"]) if p.get("id") else None,
                 "user_id": uid,
                 "name": name,
                 "email": email_addr,
                 "is_organiser": uid == organiser_id,
+                "is_attendee": True,
             })
 
-        # Ensure task assignees who are not in meeting_participants can still be targeted
+        # Keep non-attending assignees selectable individually without adding them to "All Attendees"
         for uid in assignees_map.values():
             if uid and str(uid) not in seen_user_ids:
                 seen_user_ids.add(str(uid))
                 prof = profiles_map.get(uid, {})
                 participants.append({
+                    "participant_id": None,
                     "user_id": uid,
                     "name": prof.get("display_name") or prof.get("email") or "Team Member",
                     "email": prof.get("email"),
                     "is_organiser": uid == organiser_id,
+                    "is_attendee": False,
                 })
 
         tasks: List[dict] = []
@@ -215,9 +231,14 @@ def _load_meeting_context(meeting_id: UUID | str) -> dict[str, Any]:
             "tasks": tasks,
             "transcript_summary": tr_text[:1200] if tr_text else (meeting.get("title") or "Meeting discussion"),
         }
+    except MeetingNotFoundError:
+        raise
     except Exception as exc:
-        logger.warning("Falling back to demo fixtures for meeting context %s: %s", meeting_id, exc)
-        return _get_demo_meeting_data(meeting_id)
+        if allow_demo_fallback:
+            logger.warning("Falling back to demo fixtures for meeting context %s: %s", meeting_id, exc)
+            return _get_demo_meeting_data(meeting_id)
+        logger.error("Failed to load meeting context %s: %s", meeting_id, exc, exc_info=True)
+        raise MeetingContextLoadError("Unable to load meeting details right now. Please retry.") from exc
 
 
 
@@ -557,32 +578,43 @@ def _generate_whatsapp_url(subject: str, markdown_content: str) -> str:
 
 def generate_meeting_followup(
     meeting_id: UUID,
-    target_user_id: Optional[UUID] = None,
+    target_user_id: Optional[UUID | str] = None,
     target_name: Optional[str] = None,
-    tone: FollowUpTone = FollowUpTone.EXECUTIVE
+    tone: FollowUpTone = FollowUpTone.EXECUTIVE,
+    target_participant_id: Optional[UUID | str] = None,
+    allow_demo_fallback: bool = False,
 ) -> DraftFollowUpResponse:
     """Generate a personalized meeting follow-up draft using Amazon Bedrock."""
-    ctx = _load_meeting_context(meeting_id)
+    ctx = _load_meeting_context(meeting_id, allow_demo_fallback=allow_demo_fallback)
     m_title = ctx.get("title", "Meeting")
 
     # Determine whether this is an explicit team-wide draft or a targeted 1-to-1 follow-up
     cleaned_target_name = target_name.strip() if isinstance(target_name, str) else None
-    is_targeted = target_user_id is not None or target_name is not None
+    is_targeted = (
+        target_participant_id is not None
+        or target_user_id is not None
+        or target_name is not None
+    )
 
     effective_name = None
+    resolved_user_id = target_user_id
+    resolved_participant_id = target_participant_id
     target_participant = None
     if is_targeted:
-        if target_user_id is not None:
+        if target_participant_id is not None:
+            for p in ctx.get("participants", []):
+                if p.get("participant_id") is not None and str(p.get("participant_id")) == str(target_participant_id):
+                    target_participant = p
+                    break
+        elif target_user_id is not None:
             for p in ctx.get("participants", []):
                 if p.get("user_id") is not None and str(p.get("user_id")) == str(target_user_id):
                     target_participant = p
-                    effective_name = p.get("name")
                     break
         elif cleaned_target_name:
             for p in ctx.get("participants", []):
                 if (p.get("name") or "").strip().lower() == cleaned_target_name.lower():
                     target_participant = p
-                    effective_name = p.get("name")
                     break
 
         if target_participant is None:
@@ -590,42 +622,57 @@ def generate_meeting_followup(
                 "Target recipient could not be resolved to a participant of this meeting."
             )
 
-    # Participants list for UI recipient selection
-    task_counts = {}
+        effective_name = target_participant.get("name")
+        resolved_user_id = target_participant.get("user_id")
+        resolved_participant_id = target_participant.get("participant_id")
+
+    # Participants list for UI recipient selection (includes non-attending assignees as individual targets)
+    task_counts: dict[str, int] = {}
     for t in ctx.get("tasks", []):
-        oid = str(t.get("owner_id"))
-        task_counts[oid] = task_counts.get(oid, 0) + 1
+        if t.get("owner_id"):
+            oid = str(t["owner_id"])
+            task_counts[oid] = task_counts.get(oid, 0) + 1
 
     participants_schema: List[FollowUpParticipant] = [
         FollowUpParticipant(
+            participant_id=p.get("participant_id"),
             user_id=p.get("user_id"),
             name=p.get("name"),
             email=p.get("email"),
             is_organiser=p.get("is_organiser", False),
-            task_count=task_counts.get(str(p.get("user_id")), 0)
+            is_attendee=p.get("is_attendee", True),
+            task_count=task_counts.get(str(p.get("user_id")), 0) if p.get("user_id") else 0,
         )
         for p in ctx.get("participants", [])
     ]
 
     if is_targeted:
-        # Individual follow-ups must never fall back to the full attendee list
-        recipient_emails = [target_participant["email"]] if target_participant and target_participant.get("email") else []
+        # Individual follow-ups target only the resolved participant's email (never fall back to team list)
+        email_val = (target_participant.get("email") or "").strip() if target_participant else ""
+        recipient_emails = [email_val] if email_val else []
     else:
-        recipient_emails = [
-            p.get("email") for p in ctx.get("participants", [])
-            if p.get("email")
-        ]
+        # Explicit team-wide draft builds audience strictly from actual attendees with emails
+        seen_emails: set[str] = set()
+        recipient_emails = []
+        for p in ctx.get("participants", []):
+            if not p.get("is_attendee", True):
+                continue
+            email_val = (p.get("email") or "").strip()
+            if email_val and email_val.lower() not in seen_emails:
+                seen_emails.add(email_val.lower())
+                recipient_emails.append(email_val)
 
     # 1. No-AI mode check
     if not ctx.get("ai_processing", True) or not llm_is_configured():
-        subject, markdown_body = _build_deterministic_followup(ctx, target_user_id, effective_name, tone)
+        subject, markdown_body = _build_deterministic_followup(ctx, resolved_user_id, effective_name, tone)
         html_body = _render_email_html(m_title, subject, markdown_body, effective_name)
         wa_url = _generate_whatsapp_url(subject, markdown_body)
 
         return DraftFollowUpResponse(
             meeting_id=str(meeting_id),
             meeting_title=m_title,
-            target_user_id=str(target_user_id) if target_user_id else None,
+            target_participant_id=str(resolved_participant_id) if resolved_participant_id else None,
+            target_user_id=str(resolved_user_id) if resolved_user_id else None,
             target_name=effective_name,
             tone=tone,
             subject=subject,
@@ -641,7 +688,7 @@ def generate_meeting_followup(
         "title": m_title,
         "starts_at": ctx.get("starts_at"),
         "timezone": ctx.get("timezone"),
-        "attendees": [p.get("name") for p in ctx.get("participants", [])],
+        "attendees": [p.get("name") for p in ctx.get("participants", []) if p.get("is_attendee", True)],
         "decisions": ctx.get("decisions", []),
         "confirmed_tasks": ctx.get("tasks", []),
         "transcript_context": ctx.get("transcript_summary", "")
@@ -670,7 +717,7 @@ Draft the follow-up according to the requested tone and recipient guidelines.
 
     except Exception as exc:
         logger.warning("Bedrock follow-up generation failed, using deterministic fallback: %s", type(exc).__name__)
-        subject, markdown_body = _build_deterministic_followup(ctx, target_user_id, effective_name, tone)
+        subject, markdown_body = _build_deterministic_followup(ctx, resolved_user_id, effective_name, tone)
 
     html_body = _render_email_html(m_title, subject, markdown_body, effective_name)
     wa_url = _generate_whatsapp_url(subject, markdown_body)
@@ -678,7 +725,8 @@ Draft the follow-up according to the requested tone and recipient guidelines.
     return DraftFollowUpResponse(
         meeting_id=str(meeting_id),
         meeting_title=m_title,
-        target_user_id=str(target_user_id) if target_user_id else None,
+        target_participant_id=str(resolved_participant_id) if resolved_participant_id else None,
+        target_user_id=str(resolved_user_id) if resolved_user_id else None,
         target_name=effective_name,
         tone=tone,
         subject=subject,

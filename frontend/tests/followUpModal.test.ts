@@ -6,6 +6,8 @@ import test from 'node:test';
 import {
   buildFollowUpRequestTarget,
   buildWhatsAppShareUrl,
+  formatParticipantOptionLabel,
+  getParticipantOptionValue,
   hasMatchingFollowUpDraft,
   isFollowUpResponseCompatible,
 } from '../src/utils/followUpState.ts';
@@ -132,10 +134,63 @@ test('FollowUpModal rejects mismatched team-wide fallback and renders WhatsApp U
   );
 
   const reqUnknown = buildFollowUpRequestTarget('stale-id-999', []);
-  assert.deepEqual(reqUnknown, { targetUserId: 'stale-id-999', targetName: null });
+  assert.deepEqual(reqUnknown, {
+    targetParticipantId: null,
+    targetUserId: 'stale-id-999',
+    targetName: null,
+  });
 
-  const waUrl = buildWhatsAppShareUrl('Follow-Up', '| Task | Owner |\n| :--- | :--- |\n| **Fix** | Alex |');
+  // Same-name guests get distinct picker values, clear labels, and carry meeting_participants.id
+  const sameNameGuests: FollowUpParticipant[] = [
+    {
+      participant_id: 'mp-111111',
+      user_id: null,
+      name: 'Alex Guest',
+      email: 'alex.one@client.io',
+      is_organiser: false,
+      is_attendee: true,
+      task_count: 0,
+    },
+    {
+      participant_id: 'mp-222222',
+      user_id: null,
+      name: 'Alex Guest',
+      email: 'alex.two@client.io',
+      is_organiser: false,
+      is_attendee: true,
+      task_count: 0,
+    },
+    {
+      participant_id: 'mp-333333',
+      user_id: null,
+      name: 'Sam Offline',
+      email: null,
+      is_organiser: false,
+      is_attendee: true,
+      task_count: 0,
+    },
+  ];
+  const guest1Val = getParticipantOptionValue(sameNameGuests[0]);
+  const guest2Val = getParticipantOptionValue(sameNameGuests[1]);
+  assert.notEqual(guest1Val, guest2Val);
+  assert.equal(formatParticipantOptionLabel(sameNameGuests[0], sameNameGuests), 'Alex Guest (alex.one@client.io)');
+  assert.equal(formatParticipantOptionLabel(sameNameGuests[1], sameNameGuests), 'Alex Guest (alex.two@client.io)');
+  assert.equal(formatParticipantOptionLabel(sameNameGuests[2], sameNameGuests), 'Sam Offline (No email #mp-333)');
+  assert.deepEqual(buildFollowUpRequestTarget(guest2Val, sameNameGuests), {
+    targetParticipantId: 'mp-222222',
+    targetUserId: null,
+    targetName: 'Alex Guest',
+  });
+
+  // WhatsApp URL reflects edited subject and Markdown content
+  const waUrl = buildWhatsAppShareUrl(
+    'Edited Subject: Action Items',
+    '### Updated Section\n- [ ] **Confirm release**\n| Task | Owner |\n| :--- | :--- |\n| **Fix** | Alex |'
+  );
   const decoded = decodeURIComponent(waUrl.split('text=')[1]);
+  assert.ok(decoded.includes('*Edited Subject: Action Items*'));
+  assert.ok(decoded.includes('*UPDATED SECTION*'));
+  assert.ok(decoded.includes('☐ *Confirm release*'));
   assert.ok(decoded.includes('Task: *Fix* | Owner: Alex'));
 });
 

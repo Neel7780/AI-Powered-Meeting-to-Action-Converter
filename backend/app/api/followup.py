@@ -6,7 +6,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.meetings import _check_private_meeting_access
+from app.core.config import settings
 from app.core.deps import (
+    DEV_USER_ID,
     ORGANISER_ROLES,
     CurrentUser,
     get_current_user,
@@ -21,6 +23,8 @@ from app.schemas.followup import (
 )
 from app.services.email import send_meeting_followup
 from app.services.llm.followup_generator import (
+    MeetingContextLoadError,
+    MeetingNotFoundError,
     UnresolvedFollowUpTargetError,
     _render_email_html,
     _render_markdown_body_html,
@@ -58,14 +62,28 @@ def draft_followup(
             detail="AI processing is disabled for this private meeting (No-AI mode)."
         )
 
+    allow_demo_fallback = settings.ENVIRONMENT == "development" and user.id == DEV_USER_ID
+
     try:
         response = generate_meeting_followup(
             meeting_id=meeting_id,
             target_user_id=payload.target_user_id,
             target_name=payload.target_name,
-            tone=payload.tone
+            tone=payload.tone,
+            target_participant_id=payload.target_participant_id,
+            allow_demo_fallback=allow_demo_fallback,
         )
         return response
+    except MeetingNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc)
+        ) from exc
+    except MeetingContextLoadError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc)
+        ) from exc
     except UnresolvedFollowUpTargetError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -118,13 +136,11 @@ def send_followup(
             detail="At least one recipient email address must be provided"
         )
 
-    html_content = (payload.content_html or "").strip()
-    if not html_content:
-        html_content = _render_email_html(
-            meeting_title=meeting.get("title") or "Meeting",
-            subject=payload.subject,
-            markdown_content=payload.content_markdown,
-        )
+    html_content = _render_email_html(
+        meeting_title=meeting.get("title") or "Meeting",
+        subject=payload.subject,
+        markdown_content=payload.content_markdown,
+    )
 
     sent_count, failed = send_meeting_followup(
         to_emails=payload.recipient_emails,

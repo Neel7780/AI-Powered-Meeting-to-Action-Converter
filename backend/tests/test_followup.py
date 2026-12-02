@@ -153,8 +153,8 @@ def test_send_followup_success():
         assert res.recipients_count == 2
 
 
-def test_send_followup_preserves_html_or_rerenders_edited_markdown():
-    """Unedited drafts keep provided HTML; edited drafts get full branded HTML rendering."""
+def test_send_followup_always_renders_server_html_from_final_markdown_and_subject():
+    """Send endpoint always renders branded server HTML from final subject & Markdown (never trusts stale client HTML)."""
     meeting_id = uuid4()
     mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
     meeting_record = {
@@ -164,35 +164,50 @@ def test_send_followup_preserves_html_or_rerenders_edited_markdown():
         "status": "ready",
     }
 
+    markdown_body = (
+        "### Summary\n"
+        "Aligned on release gates.\n\n"
+        "### Action Items\n"
+        "- [ ] **Verify staging**\n"
+        "- Confirm rollout owner\n\n"
+        "| Task | Owner |\n"
+        "| :--- | :--- |\n"
+        "| **Ship fix** | Arnav |"
+    )
+
     with patch("app.api.followup.require_meeting_role", return_value=meeting_record), \
          patch("app.api.followup.send_meeting_followup", return_value=(1, [])) as mock_send:
         send_followup(
             meeting_id=meeting_id,
             payload=SendFollowUpRequest(
                 recipient_emails=["member@workspace.io"],
-                subject="Recap",
-                content_markdown="### Summary\nBody paragraph",
-                content_html="<html><body>Branded HTML</body></html>",
+                subject="Final Subject Line",
+                content_markdown=markdown_body,
+                content_html="<html><body>STALE CLIENT HTML</body></html>",
             ),
             user=mock_user,
         )
-        assert mock_send.call_args.kwargs["html_body"] == "<html><body>Branded HTML</body></html>"
+        sent_from_stale = mock_send.call_args.kwargs["html_body"]
+        assert "STALE CLIENT HTML" not in sent_from_stale
+        assert "<title>Final Subject Line</title>" in sent_from_stale
+        assert "ActionPulse" in sent_from_stale
+        assert "<h3" in sent_from_stale
+        assert "<ul" in sent_from_stale and "<li" in sent_from_stale
+        assert "<table" in sent_from_stale and "<th" in sent_from_stale
+        assert "<strong>Ship fix</strong>" in sent_from_stale
 
         send_followup(
             meeting_id=meeting_id,
             payload=SendFollowUpRequest(
                 recipient_emails=["member@workspace.io"],
-                subject="Edited Recap",
-                content_markdown="### Action Items\n| Task | Owner |\n| :--- | :--- |\n| **Ship fix** | Arnav |",
+                subject="Final Subject Line",
+                content_markdown=markdown_body,
                 content_html=None,
             ),
             user=mock_user,
         )
-        rendered_html = mock_send.call_args.kwargs["html_body"]
-        assert "ActionPulse" in rendered_html
-        assert "<table" in rendered_html
-        assert "<strong>Ship fix</strong>" in rendered_html
-        assert "<h3" in rendered_html and "Body paragraph" not in rendered_html
+        sent_from_none = mock_send.call_args.kwargs["html_body"]
+        assert sent_from_none == sent_from_stale
 
 
 def test_render_email_html_and_whatsapp_preserve_sections_and_tables():
@@ -275,5 +290,260 @@ def test_draft_followup_rejects_unresolved_individual_targets():
                 target_user_id=None,
                 target_name="Alex Nonexistent",
                 tone=FollowUpTone.EXECUTIVE,
+                allow_demo_fallback=True,
             )
         mock_model.assert_not_called()
+
+
+def _make_mock_supabase_for_meeting(
+    *,
+    meeting: dict | None,
+    meeting_participants: list[dict],
+    tasks: list[dict],
+    task_assignees: list[dict],
+    profiles: list[dict],
+    extracted_items: list[dict] | None = None,
+    transcripts: list[dict] | None = None,
+):
+    """Build a minimal chainable Supabase mock keyed by table name."""
+    table_rows = {
+        "meetings": [meeting] if meeting is not None else [],
+        "meeting_participants": meeting_participants,
+        "tasks": tasks,
+        "task_assignees": task_assignees,
+        "profiles": profiles,
+        "extracted_items": extracted_items or [],
+        "transcripts": transcripts or [],
+    }
+
+    def table(name: str):
+        q = MagicMock()
+        q.select.return_value = q
+        q.eq.return_value = q
+        q.in_.return_value = q
+        q.limit.return_value = q
+        q.execute.return_value = MagicMock(data=table_rows.get(name, []))
+        return q
+
+    db = MagicMock()
+    db.table.side_effect = table
+    return db
+
+
+def test_draft_followup_resolves_same_name_guests_and_no_email_guest():
+    """Guests resolve strictly by meeting_participants.id within the meeting and empty email yields []."""
+    meeting_id = uuid4()
+    organiser_id = uuid4()
+    guest1_pid = str(uuid4())
+    guest2_pid = str(uuid4())
+    no_email_pid = str(uuid4())
+    other_meeting_pid = str(uuid4())
+    real_user = CurrentUser(id=organiser_id, email="org@workspace.io")
+
+    meeting_row = {
+        "id": str(meeting_id),
+        "workspace_id": str(uuid4()),
+        "title": "Client Onboarding Sync",
+        "organiser_id": str(organiser_id),
+        "ai_processing": True,
+    }
+    db = _make_mock_supabase_for_meeting(
+        meeting=meeting_row,
+        meeting_participants=[
+            {"id": guest1_pid, "user_id": None, "external_name": "Alex Guest <alex.one@client.io>"},
+            {"id": guest2_pid, "user_id": None, "external_name": "Alex Guest <alex.two@client.io>"},
+            {"id": no_email_pid, "user_id": None, "external_name": "Offline Guest"},
+        ],
+        tasks=[],
+        task_assignees=[],
+        profiles=[{"id": str(organiser_id), "display_name": "Organiser", "email": "org@workspace.io"}],
+    )
+
+    mock_llm = MagicMock()
+    mock_llm.invoke.return_value = AIMessage(
+        content="SUBJECT: [ActionPulse] Follow-Up\n---BODY---\nHi Alex Guest,\nThanks for joining."
+    )
+
+    with patch("app.api.followup.require_meeting_role", return_value=meeting_row), \
+         patch("app.services.llm.followup_generator.get_supabase_client", return_value=db), \
+         patch("app.services.llm.followup_generator.create_chat_model", return_value=mock_llm):
+        # 1. Selecting the second same-name guest gets only their own address
+        res_guest2 = draft_followup(
+            meeting_id=meeting_id,
+            payload=DraftFollowUpRequest(
+                target_participant_id=guest2_pid,
+                target_user_id=None,
+                target_name="Alex Guest",
+                tone=FollowUpTone.EXECUTIVE,
+            ),
+            user=real_user,
+        )
+        assert res_guest2.target_participant_id == guest2_pid
+        assert res_guest2.recipient_emails == ["alex.two@client.io"]
+
+        # 2. Selecting a guest with no email returns empty recipient_emails so Send stays disabled
+        res_no_email = draft_followup(
+            meeting_id=meeting_id,
+            payload=DraftFollowUpRequest(
+                target_participant_id=no_email_pid,
+                target_name="Offline Guest",
+                tone=FollowUpTone.EXECUTIVE,
+            ),
+            user=real_user,
+        )
+        assert res_no_email.target_participant_id == no_email_pid
+        assert res_no_email.recipient_emails == []
+
+        # 3. Participant ID from another meeting fails validation with HTTP 422
+        with pytest.raises(HTTPException) as exc_other:
+            draft_followup(
+                meeting_id=meeting_id,
+                payload=DraftFollowUpRequest(
+                    target_participant_id=other_meeting_pid,
+                    tone=FollowUpTone.EXECUTIVE,
+                ),
+                user=real_user,
+            )
+        assert exc_other.value.status_code == 422
+
+
+def test_draft_followup_all_attendees_excludes_non_attending_assignee():
+    """All Attendees omits non-attending task assignees while keeping them selectable individually."""
+    meeting_id = uuid4()
+    attendee_uid = str(uuid4())
+    assignee_uid = str(uuid4())
+    attendee_pid = str(uuid4())
+    task_id = str(uuid4())
+    real_user = CurrentUser(id=UUID(attendee_uid), email="attendee@workspace.io")
+
+    meeting_row = {
+        "id": str(meeting_id),
+        "workspace_id": str(uuid4()),
+        "title": "Weekly Engineering Sync",
+        "organiser_id": attendee_uid,
+        "ai_processing": True,
+    }
+    db = _make_mock_supabase_for_meeting(
+        meeting=meeting_row,
+        meeting_participants=[
+            {"id": attendee_pid, "user_id": attendee_uid, "external_name": None},
+        ],
+        tasks=[
+            {
+                "id": task_id,
+                "title": "Audit database indexes",
+                "deadline_utc": "2026-12-05T10:00:00Z",
+                "priority": "high",
+                "source_excerpt": "Assign index audit to Priya.",
+            }
+        ],
+        task_assignees=[{"task_id": task_id, "user_id": assignee_uid, "is_primary": True}],
+        profiles=[
+            {"id": attendee_uid, "display_name": "Attending Lead", "email": "attendee@workspace.io"},
+            {"id": assignee_uid, "display_name": "Priya Assignee", "email": "priya@workspace.io"},
+        ],
+    )
+
+    mock_llm = MagicMock()
+    mock_llm.invoke.return_value = AIMessage(
+        content="SUBJECT: [ActionPulse] Recap\n---BODY---\nSummary body"
+    )
+
+    with patch("app.api.followup.require_meeting_role", return_value=meeting_row), \
+         patch("app.services.llm.followup_generator.get_supabase_client", return_value=db), \
+         patch("app.services.llm.followup_generator.create_chat_model", return_value=mock_llm):
+        # 1. All Attendees draft sends only to actual meeting attendees
+        res_all = draft_followup(
+            meeting_id=meeting_id,
+            payload=DraftFollowUpRequest(tone=FollowUpTone.EXECUTIVE),
+            user=real_user,
+        )
+        assert res_all.recipient_emails == ["attendee@workspace.io"]
+        non_attending = [p for p in res_all.participants if str(p.user_id) == assignee_uid]
+        assert len(non_attending) == 1
+        assert non_attending[0].is_attendee is False
+        assert non_attending[0].task_count == 1
+
+        # 2. Non-attending assignee can still be targeted individually
+        res_individual = draft_followup(
+            meeting_id=meeting_id,
+            payload=DraftFollowUpRequest(
+                target_user_id=assignee_uid,
+                target_name="Priya Assignee",
+                tone=FollowUpTone.EXECUTIVE,
+            ),
+            user=real_user,
+        )
+        assert res_individual.recipient_emails == ["priya@workspace.io"]
+        assert res_individual.target_name == "Priya Assignee"
+
+
+def test_draft_followup_db_failure_fails_safely_and_model_fallback_still_works():
+    """Simulated DB failures never return demo fixtures; model failures still use deterministic fallback."""
+    from app.services.llm.followup_generator import (
+        MeetingContextLoadError,
+        generate_meeting_followup,
+    )
+
+    meeting_id = uuid4()
+    real_user_id = uuid4()
+    real_user = CurrentUser(id=real_user_id, email="real.organiser@workspace.io")
+    meeting_row = {
+        "id": str(meeting_id),
+        "workspace_id": str(uuid4()),
+        "title": "Real Production Meeting",
+        "organiser_id": str(real_user_id),
+        "ai_processing": True,
+    }
+
+    # 1. Direct DB failure must raise MeetingContextLoadError (no demo fixture draft)
+    with patch("app.services.llm.followup_generator.get_supabase_client", side_effect=RuntimeError("DB down")):
+        with pytest.raises(MeetingContextLoadError):
+            generate_meeting_followup(meeting_id=meeting_id)
+
+    # 2. Endpoint DB failure for a real user returns retryable HTTP 503 (no demo recipients)
+    with patch("app.api.followup.require_meeting_role", return_value=meeting_row), \
+         patch("app.services.llm.followup_generator.get_supabase_client", side_effect=RuntimeError("DB down")):
+        with pytest.raises(HTTPException) as exc_db:
+            draft_followup(
+                meeting_id=meeting_id,
+                payload=DraftFollowUpRequest(tone=FollowUpTone.EXECUTIVE),
+                user=real_user,
+            )
+        assert exc_db.value.status_code == 503
+
+    # 3. Missing meeting returns HTTP 404 for a real user
+    empty_db = _make_mock_supabase_for_meeting(
+        meeting=None, meeting_participants=[], tasks=[], task_assignees=[], profiles=[]
+    )
+    with patch("app.api.followup.require_meeting_role", return_value=meeting_row), \
+         patch("app.services.llm.followup_generator.get_supabase_client", return_value=empty_db):
+        with pytest.raises(HTTPException) as exc_missing:
+            draft_followup(
+                meeting_id=meeting_id,
+                payload=DraftFollowUpRequest(tone=FollowUpTone.EXECUTIVE),
+                user=real_user,
+            )
+        assert exc_missing.value.status_code == 404
+
+    # 4. Loaded real meeting + model invocation failure still produces deterministic fallback
+    real_db = _make_mock_supabase_for_meeting(
+        meeting=meeting_row,
+        meeting_participants=[{"id": str(uuid4()), "user_id": str(real_user_id), "external_name": None}],
+        tasks=[],
+        task_assignees=[],
+        profiles=[{"id": str(real_user_id), "display_name": "Real Organiser", "email": "real.organiser@workspace.io"}],
+    )
+    failing_llm = MagicMock()
+    failing_llm.invoke.side_effect = RuntimeError("Bedrock timeout")
+    with patch("app.api.followup.require_meeting_role", return_value=meeting_row), \
+         patch("app.services.llm.followup_generator.get_supabase_client", return_value=real_db), \
+         patch("app.services.llm.followup_generator.create_chat_model", return_value=failing_llm):
+        res = draft_followup(
+            meeting_id=meeting_id,
+            payload=DraftFollowUpRequest(tone=FollowUpTone.EXECUTIVE),
+            user=real_user,
+        )
+        assert res.meeting_title == "Real Production Meeting"
+        assert res.recipient_emails == ["real.organiser@workspace.io"]
+        assert "Real Production Meeting" in res.content_markdown

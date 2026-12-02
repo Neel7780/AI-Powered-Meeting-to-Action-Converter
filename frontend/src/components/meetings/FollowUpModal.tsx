@@ -25,6 +25,8 @@ import { reviewApi } from '../../services/reviewApi';
 import {
   buildFollowUpRequestTarget,
   buildWhatsAppShareUrl,
+  formatParticipantOptionLabel,
+  getParticipantOptionValue,
   hasMatchingFollowUpDraft,
   isFollowUpResponseCompatible,
 } from '../../utils/followUpState';
@@ -247,7 +249,6 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
   const [initialSubject, setInitialSubject] = useState<string>('');
   const [markdownBody, setMarkdownBody] = useState<string>('');
   const [initialMarkdown, setInitialMarkdown] = useState<string>('');
-  const [htmlBody, setHtmlBody] = useState<string>('');
   const [whatsappUrl, setWhatsappUrl] = useState<string>('');
   const [recipientEmails, setRecipientEmails] = useState<string[]>([]);
   const [draftSelectionKey, setDraftSelectionKey] = useState<string | null>(null);
@@ -267,7 +268,6 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
     setInitialSubject('');
     setMarkdownBody('');
     setInitialMarkdown('');
-    setHtmlBody('');
     setWhatsappUrl('');
     setRecipientEmails([]);
   };
@@ -285,6 +285,7 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
       const targetPayload = buildFollowUpRequestTarget(targetId, participantPool);
 
       const draft: DraftFollowUpResponse = await reviewApi.draftFollowUp(meetingId, {
+        targetParticipantId: targetPayload.targetParticipantId,
         targetUserId: targetPayload.targetUserId,
         targetName: targetPayload.targetName,
         tone: targetTone
@@ -315,7 +316,6 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
       setInitialSubject(resolvedSubject);
       setMarkdownBody(cleanMarkdown);
       setInitialMarkdown(cleanMarkdown);
-      setHtmlBody(draft.content_html);
       setWhatsappUrl(draft.whatsapp_share_url);
       setRecipientEmails(draft.recipient_emails || []);
       setDraftSelectionKey(`${targetId}:${targetTone}`);
@@ -407,7 +407,6 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
         recipient_emails: recipientEmails,
         subject,
         content_markdown: markdownBody,
-        content_html: hasEditedDraft ? undefined : htmlBody,
       });
       showToast(res.message || `Dispatched to ${res.recipients_count} recipients`, 'success');
       setTimeout(() => {
@@ -479,11 +478,14 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
               className="rounded-md border border-white/10 dashboard-control bg-[#14151e] px-2.5 py-1 text-xs text-white focus:border-indigo-500 focus:outline-none"
             >
               <option value="all">👥 All Attendees (Team-Wide Summary)</option>
-              {participants.map((p, idx) => (
-                <option key={p.user_id || `ext:${p.name}:${idx}`} value={p.user_id || `ext:${p.name}`}>
-                  👤 {p.name} {p.task_count > 0 ? `(${p.task_count} tasks)` : ''}
-                </option>
-              ))}
+              {participants.map((p, idx) => {
+                const optionValue = getParticipantOptionValue(p);
+                return (
+                  <option key={`${optionValue}:${idx}`} value={optionValue}>
+                    👤 {formatParticipantOptionLabel(p, participants)}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
