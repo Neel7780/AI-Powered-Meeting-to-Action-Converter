@@ -4,6 +4,7 @@ import { useChat } from '../../context/ChatContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useAuth } from '../../context/AuthContext';
 import * as chatService from '../../services/chatService';
+import { sanitizeConversationLabel } from '../../utils/chatHelpers';
 import type { WorkspaceMessage } from '../../types/workspaceChat';
 import ChatModalShell from './ChatModalShell';
 
@@ -137,7 +138,11 @@ export default function ForwardMessageModal({
                       <MessageSquare className="size-3.5 shrink-0 text-neutral-400" />
                     )}
                     <span className="truncate">
-                      {(conv.name || (isChannel ? 'channel' : 'Direct Message'))}
+                      {sanitizeConversationLabel(
+                        conv.name,
+                        conv.type,
+                        isChannel ? 'channel' : 'Direct Message'
+                      )}
                     </span>
                   </div>
                   {isSelected && <Check className="size-3.5 shrink-0 text-white" />}

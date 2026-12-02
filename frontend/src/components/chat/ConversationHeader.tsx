@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 
 import { useChat } from '../../context/ChatContext';
+import { sanitizeConversationLabel } from '../../utils/chatHelpers';
 
 interface ConversationHeaderProps {
   onToggleSidebar?: () => void;
@@ -46,6 +47,7 @@ export default function ConversationHeader({
   } = useChat();
   const [showInlineSearch, setShowInlineSearch] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -86,6 +88,13 @@ export default function ConversationHeader({
       ? onlineUsers.has(activeConversation.other_user.id)
       : false;
   const isMuted = isConversationMuted(activeConversation.id);
+  const headerDisplayName = sanitizeConversationLabel(
+    activeConversation.name,
+    activeConversation.type,
+    isChannel ? 'channel' : isGroupDm ? 'Group Conversation' : 'Direct Message'
+  );
+  const dmAvatarUrl = !isChannel && !isGroupDm ? activeConversation.other_user?.avatar_url : null;
+  const showDmAvatar = Boolean(dmAvatarUrl && failedAvatarUrl !== dmAvatarUrl);
 
   // Member summary count & avatars
   const participantAvatars = isGroupDm
@@ -118,19 +127,32 @@ export default function ConversationHeader({
         )}
 
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#111115] text-neutral-300">
-            {isChannel ? (
-              activeConversation.is_private ? (
-                <Lock className="size-3.5" />
+          {showDmAvatar ? (
+            <img
+              src={dmAvatarUrl || ''}
+              alt={headerDisplayName}
+              className="size-8 shrink-0 rounded-md border border-white/10 object-cover"
+              onError={() => setFailedAvatarUrl(dmAvatarUrl || null)}
+            />
+          ) : (
+            <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#111115] text-neutral-300">
+              {isChannel ? (
+                activeConversation.is_private ? (
+                  <Lock className="size-3.5" />
+                ) : (
+                  <Hash className="size-3.5" />
+                )
+              ) : isGroupDm ? (
+                <Users className="size-3.5" />
+              ) : headerDisplayName !== 'Direct Message' ? (
+                <span className="text-xs font-semibold text-white">
+                  {headerDisplayName.charAt(0).toUpperCase()}
+                </span>
               ) : (
-                <Hash className="size-3.5" />
-              )
-            ) : isGroupDm ? (
-              <Users className="size-3.5" />
-            ) : (
-              <UserIcon className="size-3.5" />
-            )}
-          </div>
+                <UserIcon className="size-3.5" />
+              )}
+            </div>
+          )}
 
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -140,7 +162,7 @@ export default function ConversationHeader({
                 className="truncate text-left text-sm font-semibold tracking-tight text-white transition-colors hover:text-neutral-300"
                 title="View conversation details"
               >
-                {activeConversation.name}
+                {headerDisplayName}
               </button>
 
               {isMuted && (

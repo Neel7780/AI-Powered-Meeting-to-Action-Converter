@@ -21,6 +21,7 @@ import {
 import { useChat } from '../../context/ChatContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { uploadChatAttachment } from '../../services/chatService';
+import { sanitizeConversationLabel } from '../../utils/chatHelpers';
 import EmojiPickerPopover from './EmojiPickerPopover';
 import StickerPickerPopover from './StickerPickerPopover';
 import MentionPicker from './MentionPicker';
@@ -436,8 +437,8 @@ export default function MessageComposer({
             onPaste={handlePaste}
             placeholder={`Message ${
               activeConversation?.type === 'channel'
-                ? '#' + (activeConversation.name || 'channel')
-                : activeConversation?.name || 'conversation'
+                ? '#' + sanitizeConversationLabel(activeConversation.name, 'channel', 'channel')
+                : sanitizeConversationLabel(activeConversation?.name, 'dm', 'Direct Message')
             }... (@ to mention)`}
             rows={1}
             className="max-h-44 w-full resize-none rounded-t-xl border-none bg-transparent px-4 py-3 text-sm text-white placeholder-neutral-500 outline-none"

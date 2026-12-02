@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Search, X, Hash, MessageSquare, Loader2, Calendar } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
+import { sanitizeConversationLabel } from '../../utils/chatHelpers';
 import type { ChatMessageSearchResult } from '../../types/workspaceChat';
 import ChatModalShell from './ChatModalShell';
 
@@ -217,7 +218,10 @@ export default function ChatSearchModal({
                             <MessageSquare className="size-2.5 text-neutral-400" />
                           )}
                           {conversations.find((c) => c.id === res.conversation_id)?.name ||
-                            (res.conversation_name || (res.conversation_type === 'channel' ? 'channel' : 'Direct Message'))}
+                            sanitizeConversationLabel(
+                              res.conversation_name,
+                              res.conversation_type
+                            )}
                         </span>
                       </div>
                       <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-neutral-500">

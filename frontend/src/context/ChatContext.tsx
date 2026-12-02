@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -28,6 +29,7 @@ import { getStickerLabel } from '../components/chat/stickers';
 import {
   buildParentPreview,
   createWorkspaceLoadController,
+  enrichWorkspaceConversations,
   extractErrorMessage,
   getOldestMessageCursor,
   reconcileUnreadCounts,
@@ -47,6 +49,8 @@ interface ChatContextType {
   conversationsError: string | null;
   messagesError: string | null;
   workspaceMembers: UserProfile[];
+  loadingMembers: boolean;
+  membersError: string | null;
   onlineUsers: Set<string>;
   typingUsers: Record<string, string>; // userId -> displayName
   unreadCounts: Record<string, number>;
@@ -124,6 +128,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [conversationsError, setConversationsError] = useState<string | null>(null);
   const [messagesError, setMessagesError] = useState<string | null>(null);
   const [workspaceMembers, setWorkspaceMembers] = useState<UserProfile[]>([]);
+  const [loadingMembers, setLoadingMembers] = useState(false);
+  const [membersError, setMembersError] = useState<string | null>(null);
   const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
@@ -163,13 +169,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     >
   >({});
 
+  const resolvedConversations = useMemo(
+    () => enrichWorkspaceConversations(conversations, user?.id, workspaceMembers),
+    [conversations, user?.id, workspaceMembers]
+  );
+
   useEffect(() => {
     workspaceMembersRef.current = workspaceMembers;
   }, [workspaceMembers]);
 
   useEffect(() => {
-    conversationsRef.current = conversations;
-  }, [conversations]);
+    conversationsRef.current = resolvedConversations;
+  }, [resolvedConversations]);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -238,7 +249,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setActiveConversationId(id);
   }, []);
 
-  const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
+  const activeConversation = resolvedConversations.find((c) => c.id === activeConversationId) || null;
 
   const workspaceControllerRef = useRef<ReturnType<typeof createWorkspaceLoadController> | null>(
     null
@@ -247,6 +258,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const resetWorkspaceScopedState = useCallback(() => {
     workspaceMembersRef.current = [];
     setWorkspaceMembers([]);
+    setLoadingMembers(false);
+    setMembersError(null);
     conversationsRef.current = [];
     setConversations([]);
     selectActiveConversation(null);
@@ -285,6 +298,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             workspaceMembersRef.current = members;
             setWorkspaceMembers(members);
           },
+          setLoadingMembers,
+          setMembersError,
           setConversations: (convList) => {
             conversationsRef.current = convList;
             setConversations(convList);
@@ -1161,7 +1176,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   return (
     <ChatContext.Provider
       value={{
-        conversations,
+        conversations: resolvedConversations,
         activeConversation,
         activeConversationId,
         setActiveConversationId: selectActiveConversation,
@@ -1173,6 +1188,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         conversationsError,
         messagesError,
         workspaceMembers,
+        loadingMembers,
+        membersError,
         onlineUsers,
         typingUsers,
         unreadCounts,

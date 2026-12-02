@@ -7,9 +7,12 @@ import {
   buildParentPreview,
   computeInitialUnreadCounts,
   createLinkPreviewLoader,
+  enrichWorkspaceConversations,
+  extractDmOtherUserIdFromName,
   hydrateMessageParents,
   normalizeDescMessagePage,
   sanitizeAttachmentUrl,
+  sanitizeConversationLabel,
   type MessageCursor,
   type ParentSourceRecord,
 } from '../utils/chatHelpers';
@@ -40,11 +43,10 @@ interface WorkspaceMemberRow {
   role: string;
 }
 
-interface DmMemberQueryRow {
+interface DmMemberRow {
   conversation_id: string;
   user_id: string;
   last_read_at?: string;
-  profiles?: ProfileRelation | null;
 }
 
 interface MessageQueryRow extends Omit<WorkspaceMessage, 'sender' | 'attachments' | 'reactions'> {
@@ -182,65 +184,88 @@ export async function fetchWorkspaceConversations(
 
   const conversations = (convData || []) as Conversation[];
 
-  // 2. Fetch all DM members for this workspace to resolve other user's identity
-  const dmConvIds = conversations.filter((c) => c.type === 'dm').map((c) => c.id);
+  // 2. Fetch DM participants flat + resolve their profiles separately so both schema-cache edge cases
+  // and missing profile rows degrade gracefully without exposing raw `dm:` or `gdm:` identifiers.
+  const dmConversations = conversations.filter((c) => c.type === 'dm');
+  const dmConvIds = dmConversations.map((c) => c.id);
   const dmMembersListMap: Record<string, UserProfile[]> = {};
 
   if (dmConvIds.length > 0) {
-    const { data: memberData } = await supabase
+    const { data: memberRows, error: memberError } = await supabase
       .from('conversation_members')
-      .select(`
-        conversation_id,
-        user_id,
-        last_read_at,
-        profiles:user_id (
-          id,
-          display_name,
-          email,
-          avatar_url
-        )
-      `)
+      .select('conversation_id, user_id, last_read_at')
       .in('conversation_id', dmConvIds);
 
-    ((memberData || []) as unknown as DmMemberQueryRow[]).forEach((row) => {
-      if (row.user_id !== currentUserId) {
-        const p = row.profiles;
-        if (!dmMembersListMap[row.conversation_id]) {
-          dmMembersListMap[row.conversation_id] = [];
+    if (memberError) {
+      console.warn('Failed to fetch DM conversation members:', memberError);
+    }
+
+    const otherUserIdsByConv = new Map<string, string[]>();
+    const allOtherUserIds = new Set<string>();
+
+    ((memberRows || []) as DmMemberRow[]).forEach((row) => {
+      if (!row.user_id || row.user_id === currentUserId) return;
+      const existing = otherUserIdsByConv.get(row.conversation_id) || [];
+      if (!existing.includes(row.user_id)) {
+        existing.push(row.user_id);
+        otherUserIdsByConv.set(row.conversation_id, existing);
+      }
+      allOtherUserIds.add(row.user_id);
+    });
+
+    // Fallback: extract peer UUID from legacy `dm:<uuid1>:<uuid2>` name if member rows were unavailable
+    dmConversations.forEach((conv) => {
+      const existing = otherUserIdsByConv.get(conv.id) || [];
+      if (existing.length === 0) {
+        const parsedOtherId = extractDmOtherUserIdFromName(conv.name, currentUserId);
+        if (parsedOtherId) {
+          otherUserIdsByConv.set(conv.id, [parsedOtherId]);
+          allOtherUserIds.add(parsedOtherId);
         }
-        dmMembersListMap[row.conversation_id].push({
-          id: row.user_id,
-          display_name: p?.display_name || p?.email?.split('@')[0] || 'User',
-          email: p?.email || '',
-          avatar_url: p?.avatar_url || null,
+      }
+    });
+
+    const profileMap = new Map<string, ProfileRelation>();
+    if (allOtherUserIds.size > 0) {
+      const { data: profileRows, error: profileError } = await supabase
+        .from('profiles')
+        .select('id, display_name, email, avatar_url')
+        .in('id', Array.from(allOtherUserIds));
+
+      if (profileError) {
+        console.warn('Failed to fetch DM participant profiles:', profileError);
+      } else {
+        ((profileRows || []) as ProfileRelation[]).forEach((p) => {
+          if (p.id) profileMap.set(p.id, p);
         });
       }
+    }
+
+    otherUserIdsByConv.forEach((userIds, convId) => {
+      dmMembersListMap[convId] = userIds.map((uid) => {
+        const p = profileMap.get(uid);
+        return {
+          id: uid,
+          display_name: p?.display_name || p?.email?.split('@')[0] || 'Direct Message',
+          email: p?.email || '',
+          avatar_url: p?.avatar_url || null,
+        };
+      });
     });
   }
 
-  // 3. Attach other_user / other_users info to DMs
-  return conversations.map((conv) => {
-    if (conv.type === 'dm') {
-      const otherUsers = dmMembersListMap[conv.id] || [];
-      const otherUser = otherUsers[0];
-      const isGroup = otherUsers.length > 1;
-      let displayName = conv.topic || conv.name;
-      if (!displayName || displayName.startsWith('gdm:')) {
-        displayName = isGroup
-          ? otherUsers.map((u) => u.display_name).join(', ')
-          : otherUser
-          ? (otherUser.display_name || 'Direct Message')
-          : 'Direct Message';
-      }
-      return {
-        ...conv,
-        other_user: otherUser,
-        other_users: otherUsers,
-        name: displayName,
-      };
-    }
-    return conv;
+  // 3. Attach other_user / other_users and sanitize all DM display names
+  const populated = conversations.map((conv) => {
+    if (conv.type !== 'dm') return conv;
+    const otherUsers = dmMembersListMap[conv.id] || [];
+    return {
+      ...conv,
+      other_user: otherUsers[0],
+      other_users: otherUsers,
+    };
   });
+
+  return enrichWorkspaceConversations(populated, currentUserId, []);
 }
 
 export async function fetchInitialUnreadCounts(
@@ -944,7 +969,11 @@ export async function createGroupConversation(params: {
   if (!res.ok) {
     throw new Error(await parseApiError(res, 'Failed to create group conversation'));
   }
-  return res.json();
+  const conv = (await res.json()) as Conversation;
+  return {
+    ...conv,
+    name: sanitizeConversationLabel(conv.name, 'dm', 'Group Conversation'),
+  };
 }
 
 export async function pinMessage(messageId: string, token?: string): Promise<void> {

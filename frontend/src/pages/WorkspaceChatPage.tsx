@@ -15,6 +15,7 @@ import ChatSearchModal from '../components/chat/ChatSearchModal';
 import ChatNotificationToast from '../components/chat/ChatNotificationToast';
 import CreateChannelModal from '../components/chat/CreateChannelModal';
 import BrowseChannelsModal from '../components/chat/BrowseChannelsModal';
+import NewDmModal from '../components/chat/NewDmModal';
 import type { WorkspaceMessage } from '../types/workspaceChat';
 
 export type DetailsDrawerTab = 'about' | 'members' | 'files' | 'pinned';
@@ -33,6 +34,7 @@ function WorkspaceChatInner() {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [showCreateChannelModal, setShowCreateChannelModal] = useState(false);
   const [showBrowseChannelsModal, setShowBrowseChannelsModal] = useState(false);
+  const [showNewDmModal, setShowNewDmModal] = useState(false);
   const [showMobileChannels, setShowMobileChannels] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [detailsTab, setDetailsTab] = useState<DetailsDrawerTab>('about');
@@ -133,6 +135,7 @@ function WorkspaceChatInner() {
           onOpenSearch={() => setIsSearchOpen(true)}
           onOpenBrowseChannels={() => setShowBrowseChannelsModal(true)}
           onOpenCreateChannel={() => setShowCreateChannelModal(true)}
+          onOpenNewDm={() => setShowNewDmModal(true)}
         />
       </div>
 
@@ -159,6 +162,10 @@ function WorkspaceChatInner() {
               onOpenCreateChannel={() => {
                 setShowMobileChannels(false);
                 setShowCreateChannelModal(true);
+              }}
+              onOpenNewDm={() => {
+                setShowMobileChannels(false);
+                setShowNewDmModal(true);
               }}
             />
           </div>
@@ -240,6 +247,12 @@ function WorkspaceChatInner() {
           setShowCreateChannelModal(true);
         }}
       />
+
+      <NewDmModal
+        isOpen={showNewDmModal}
+        onClose={() => setShowNewDmModal(false)}
+      />
+
       <ChatNotificationToast />
     </div>
   );
