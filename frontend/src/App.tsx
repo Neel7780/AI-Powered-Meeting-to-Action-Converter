@@ -1,12 +1,12 @@
 import { useEffect } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import ActionPulseLanding from "./components/landing/ActionPulseLanding";
 import ProtectedRoute from "./components/auth/ProtectedRoute";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import ConfirmSignup from "./pages/ConfirmSignup";
-import { signupConfirmationPath } from "./lib/authRedirects";
+import { requestsWorkspacePicker, signupConfirmationPath } from "./lib/authRedirects";
 import Dashboard from "./pages/Dashboard";
 import AcceptInvite from "./pages/AcceptInvite";
 import CalendarCallback from "./pages/CalendarCallback";
@@ -39,6 +39,17 @@ function MeetingTabRedirect({ tab }: { tab: "review" | "speakers" }) {
   return <Navigate to={`/meetings/${id}?tab=${tab}`} replace />;
 }
 
+function DashboardRoute() {
+  const [searchParams] = useSearchParams();
+  const chooseWorkspace = requestsWorkspacePicker(searchParams);
+
+  return (
+    <ProtectedRoute requireWorkspace={!chooseWorkspace}>
+      {chooseWorkspace ? <SelectWorkspace /> : <Dashboard />}
+    </ProtectedRoute>
+  );
+}
+
 function App() {
   return (
     <BrowserRouter>
@@ -65,14 +76,7 @@ function App() {
         <Route path="/meetings/:id" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/meeting-details" element={<Navigate to="/meetings" replace />} />
 
-        <Route
-          path="/dashboard"
-          element={
-            <ProtectedRoute>
-              <Dashboard />
-            </ProtectedRoute>
-          }
-        />
+        <Route path="/dashboard" element={<DashboardRoute />} />
 
         {/* /activity — Slack-like Activity Feed & Updates */}
         <Route

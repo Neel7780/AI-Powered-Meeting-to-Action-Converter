@@ -1,5 +1,12 @@
 export const signupConfirmationPath = "/auth/confirm";
 
+const workspacePickerParam = "selectWorkspace";
+export const dashboardWorkspacePickerPath = `/dashboard?${workspacePickerParam}=1`;
+
+export function requestsWorkspacePicker(searchParams: URLSearchParams): boolean {
+  return searchParams.get(workspacePickerParam) === "1";
+}
+
 export function signupConfirmationUrl() {
   return new URL(signupConfirmationPath, window.location.origin).href;
 }
@@ -12,7 +19,9 @@ export function isWorkspaceIndependentPath(target?: string | null): boolean {
 
   let pathname: string;
   try {
-    pathname = new URL(target, "https://app.local").pathname;
+    const url = new URL(target, "https://app.local");
+    pathname = url.pathname;
+    if (pathname === "/dashboard" && requestsWorkspacePicker(url.searchParams)) return true;
   } catch {
     pathname = target.split(/[?#]/)[0] || "";
   }
