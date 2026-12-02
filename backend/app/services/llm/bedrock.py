@@ -44,9 +44,14 @@ def _create_bedrock_model(temperature: float, max_tokens: int = 4096, attempts: 
     )
 
 
-def create_copilot_model(schema: type[BaseModel], *, include_raw: bool = False):
-    model = _create_bedrock_model(0, max_tokens=900, attempts=1)
+def create_copilot_model(schema: type[BaseModel], *, include_raw: bool = False, max_tokens: int = 900):
+    model = _create_bedrock_model(0, max_tokens=max_tokens, attempts=1)
     return _structured(model, schema, include_raw, "bedrock", settings.BEDROCK_MODEL_ID)
+
+
+def create_tool_model(tools=None, *, max_tokens: int = 1800):
+    model = _create_bedrock_model(0, max_tokens=max_tokens, attempts=1)
+    return model.bind_tools(tools) if tools else model
 
 
 def create_copilot_stream_model(temperature: float = 0.1):

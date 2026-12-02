@@ -28,9 +28,9 @@ ACTIONS = {
     },
     "create_issues": {"label": "Create issues", "implemented": True, "permission": "issues", "mode": "write"},
     "comment": {"label": "Comment on issues", "implemented": True, "permission": "issues", "mode": "write"},
-    "create_branch": {"label": "Create branches", "implemented": False, "permission": "contents", "mode": "write"},
+    "create_branch": {"label": "Create branches", "implemented": True, "permission": "contents", "mode": "write"},
     "open_pull_request": {
-        "label": "Open pull requests", "implemented": False, "permission": "pull_requests", "mode": "write"
+        "label": "Open pull requests", "implemented": True, "permission": "pull_requests", "mode": "write"
     },
 }
 
@@ -169,16 +169,51 @@ async def exchange_code(code: str, state: str) -> str:
 
 
 async def installation_token(
-    installation_id: int, repository_id: int | None = None, *, action: str = "read_repository"
+    installation_id: int,
+    repository_id: int | None = None,
+    *,
+    action: str = "read_repository",
+    extra_permissions: dict[str, str] | None = None,
 ) -> str:
     # Enumeration needs installation-wide metadata; workspace operations always pass one repository ID.
     payload = {"permissions": {"metadata": "read"}}
     if repository_id is not None:
         payload["repository_ids"] = [repository_id]
-    policy = ACTIONS[action]
-    if not policy["implemented"] or (repository_id is None and action != "read_repository"):
-        raise ValueError("Invalid installation token scope")
-    payload["permissions"][policy["permission"]] = policy["mode"]
+    if action == "implement_issue":
+        if repository_id is None:
+            raise ValueError("Invalid installation token scope")
+        payload["permissions"].update({"contents": "write", "pull_requests": "write"})
+    else:
+        policy = ACTIONS[action]
+        if not policy["implemented"] or (repository_id is None and action != "read_repository"):
+            raise ValueError("Invalid installation token scope")
+        payload["permissions"][policy["permission"]] = policy["mode"]
+    if extra_permissions:
+        payload["permissions"].update(extra_permissions)
+    data = await request("POST", f"/app/installations/{installation_id}/access_tokens", app_jwt(), json=payload)
+    return data["token"]
+
+
+def has_contents_access(context: dict) -> bool:
+    return (
+        action_allowed("read_repository", context["level"], context["denied_actions"], context["permissions"])
+        and context["permissions"].get("contents") in {"read", "write"}
+    )
+
+
+async def read_installation_token(installation_id: int, repository_id: int, context: dict) -> str:
+    """Create a single-repository read-only token scoped to the member's allowed GitHub permissions."""
+    allowed = set(allowed_actions(context))
+    if "read_repository" not in allowed:
+        raise HTTPException(403, "This GitHub action is not allowed for this repository.")
+    permissions = {"metadata": "read"}
+    if has_contents_access(context):
+        permissions["contents"] = "read"
+    if "read_issues" in allowed:
+        permissions["issues"] = "read"
+    if "read_pull_requests" in allowed:
+        permissions["pull_requests"] = "read"
+    payload = {"repository_ids": [repository_id], "permissions": permissions}
     data = await request("POST", f"/app/installations/{installation_id}/access_tokens", app_jwt(), json=payload)
     return data["token"]
 

@@ -302,11 +302,23 @@ async def chat_message(
     try:
         if payload.mode == "workspace":
             response = await run_in_threadpool(
-                answer_work_question, payload.workspace_id, user.id, query_clean, payload.history,
+                answer_work_question,
+                payload.workspace_id,
+                user.id,
+                query_clean,
+                payload.history,
+                payload.summary,
+                payload.overflow_history,
             )
         elif payload.mode == "github":
             response = await answer_github_question(
-                payload.workspace_id, user.id, payload.repository_id, query_clean,
+                payload.workspace_id,
+                user.id,
+                payload.repository_id,
+                query_clean,
+                payload.history,
+                payload.summary,
+                payload.overflow_history,
             )
         else:
             response = await run_in_threadpool(
@@ -316,6 +328,8 @@ async def chat_message(
                 query=query_clean,
                 history=payload.history,
                 meeting_id=payload.meeting_id,
+                summary=payload.summary,
+                overflow_history=payload.overflow_history,
             )
 
         # If session_id provided in meetings mode, persist conversation turn in database
@@ -357,6 +371,8 @@ async def chat_message_stream(
         query=query_clean,
         history=payload.history,
         meeting_id=payload.meeting_id,
+        summary=payload.summary,
+        overflow_history=payload.overflow_history,
     )
     first_event = await run_in_threadpool(_next_stream_event, event_iter)
 
