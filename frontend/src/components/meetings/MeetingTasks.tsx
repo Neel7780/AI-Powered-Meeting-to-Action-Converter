@@ -13,15 +13,19 @@ export function MeetingTasks({
   canMoveTask,
   onRefresh,
   onAssignTask,
+  initialSubmissionTaskId,
 }: {
   tasks: KanbanTaskItem[];
   canMoveTask: (task: KanbanTaskItem) => boolean;
   onRefresh: () => Promise<void>;
   onAssignTask?: () => void;
+  initialSubmissionTaskId?: string;
 }) {
   const [view, setView] = useState<'board' | 'chains'>('board');
   const [query, setQuery] = useState('');
-  const [details, setDetails] = useState<{ taskId: string; section: TaskDetailsSection }>();
+  const [details, setDetails] = useState<{ taskId: string; section: TaskDetailsSection } | undefined>(
+    initialSubmissionTaskId ? { taskId: initialSubmissionTaskId, section: 'submissions' } : undefined,
+  );
   const [updating, setUpdating] = useState(new Set<string>());
   const [error, setError] = useState('');
   const selected = tasks.find((task) => task.id === details?.taskId);

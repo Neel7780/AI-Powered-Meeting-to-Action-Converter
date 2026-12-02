@@ -1,15 +1,17 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, Bot, CalendarDays, Check, CircleUserRound, GitFork, List, MessageSquare, Quote, X } from 'lucide-react';
+import { ArrowUpRight, Bot, CalendarDays, Check, CircleUserRound, GitFork, Inbox, List, MessageSquare, Quote, X } from 'lucide-react';
 import { getTaskBoardStatus, taskBoardStatuses, taskBoardStatusLabels, type TaskBoardStatus } from '@/lib/taskBoardStatus';
 import { getTaskAssignee, getTaskDeadline, type KanbanTaskItem, type TaskStatus } from './KanbanCard';
 import { TaskDependencyPanel } from './TaskDependencyPanel';
 import { TaskPrerequisitePanel } from './TaskPrerequisitePanel';
+import { TaskSubmissionsPanel } from './TaskSubmissionsPanel';
 import { WhatsAppShareButton } from './WhatsAppShareButton';
 
 const sections = [
   { id: 'overview', label: 'Overview', icon: List },
+  { id: 'submissions', label: 'Submissions', icon: Inbox },
   { id: 'chains', label: 'Chains', icon: GitFork },
   { id: 'prerequisites', label: 'Prerequisites', icon: MessageSquare },
   { id: 'agent', label: 'GitHub Agent', icon: Bot },
@@ -45,6 +47,7 @@ export function TaskDetailsDialog({
   const content = useRef<HTMLDivElement>(null);
   const heading = useId();
   const [section, setSection] = useState(initialSection);
+  const [openedSubmissions, setOpenedSubmissions] = useState(initialSection === 'submissions');
   const [statusError, setStatusError] = useState('');
   const boardStatus = getTaskBoardStatus(task.status);
   const deadline = getTaskDeadline(task);
@@ -73,6 +76,7 @@ export function TaskDetailsDialog({
 
   function showSection(next: TaskDetailsSection) {
     if (next === 'agent') onOpenAgent?.();
+    if (next === 'submissions') setOpenedSubmissions(true);
     setSection(next);
     if (content.current) content.current.scrollTop = 0;
   }
@@ -121,7 +125,7 @@ export function TaskDetailsDialog({
           </button>
         </header>
 
-        <nav aria-label="Task details sections" className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 px-4 sm:gap-3 sm:px-7 dark:border-white/10">
+        <nav aria-label="Task details sections" className="flex shrink-0 flex-wrap gap-x-1 border-b border-slate-200 px-3 sm:gap-x-3 sm:px-7 dark:border-white/10">
           {sections.filter(({ id }) => id !== 'agent' || (task.execution_type === 'agent' && onOpenAgent)).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
@@ -132,12 +136,17 @@ export function TaskDetailsDialog({
                 ? 'border-indigo-600 text-indigo-800 dark:border-indigo-400 dark:text-indigo-200'
                 : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-white'}`}
             >
-              <Icon aria-hidden="true" className="size-4 shrink-0" /> {label}
+              <Icon aria-hidden="true" className="hidden size-4 shrink-0 sm:block" /> {label}
             </button>
           ))}
         </nav>
 
         <div ref={content} className="min-h-0 space-y-5 overflow-y-auto overscroll-contain p-5 sm:p-7">
+          {openedSubmissions && (
+            <div hidden={section !== 'submissions'}>
+              <TaskSubmissionsPanel workspaceId={task.workspace_id} taskId={task.id} active={section === 'submissions'} />
+            </div>
+          )}
           {section === 'chains' && (
             <TaskDependencyPanel task={task} allTasks={allTasks} githubRepositories={githubRepositories} onUpdateDependency={onUpdateDependency}
               onStatusChange={onStatusChange && !isUpdating ? moveTask : undefined} onDone={() => showSection('overview')} />
