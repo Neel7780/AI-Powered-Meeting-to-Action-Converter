@@ -9,9 +9,9 @@ import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
-from app.core.deps import ORGANISER_ROLES, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
+from app.core.deps import ADMIN_ROLES, ORGANISER_ROLES, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
 from app.core.supabase import get_supabase_client
 from app.schemas.analytics import (
     BottleneckTask,
@@ -99,26 +99,33 @@ def _parse_utc_datetime(val: str | None) -> datetime | None:
     "/{workspace_id}/analytics",
     response_model=WorkspaceAnalyticsResponse,
     status_code=status.HTTP_200_OK,
-    summary="Get Workspace Analytics and Manager-Only Employee Evaluations"
+    summary="Get Workspace Analytics and Permitted Employee Evaluations"
 )
 def get_workspace_analytics(
     workspace_id: UUID,
+    response: Response,
     timeframe: str = Query("30d", pattern="^(7d|30d|90d|all)$"),
     meeting_id: UUID | None = Query(None, description="Optional meeting filter"),
     user: CurrentUser = Depends(get_current_user)
 ) -> WorkspaceAnalyticsResponse:
-    """Retrieve aggregate workspace productivity metrics.
-    
-    Role Permissions:
-    - Member: Can view workspace-level KPIs, status breakdowns, and bottlenecks.
-    - Admin / Organiser: In addition to workspace KPIs, receives full individual
-      employee performance evaluation (tasks assigned, on-time completion, overdue).
-    """
+    """Retrieve workspace metrics and scorecards permitted by the workspace settings."""
     # 1. Enforce Workspace Membership & Retrieve User Role
     user_role = require_role(workspace_id, WORKSPACE_ROLES, user)
-    can_view_employee_scorecards = user_role in ORGANISER_ROLES
-
     client = get_supabase_client()
+    response.headers["Cache-Control"] = "private, no-store"
+    can_view_employee_scorecards = user_role in ADMIN_ROLES
+    if not can_view_employee_scorecards:
+        workspaces = (
+            client.table("workspaces")
+            .select("employee_performance_visibility")
+            .eq("id", str(workspace_id))
+            .execute().data or []
+        )
+        if workspaces:
+            visibility = workspaces[0]["employee_performance_visibility"]
+            can_view_employee_scorecards = visibility == "members" or (
+                visibility == "organisers" and user_role in ORGANISER_ROLES
+            )
     now = datetime.now(UTC)
 
     # Calculate timeframe boundary
@@ -335,7 +342,7 @@ def get_workspace_analytics(
             )
         )
 
-    # 6. Compute Individual Employee Performance Scorecard (RESTRICTED TO MANAGERS/ORGANISERS)
+    # 6. Compute individual scorecards for permitted viewers.
     member_evaluations: list[MemberPerformanceItem] | None = None
 
     if can_view_employee_scorecards:

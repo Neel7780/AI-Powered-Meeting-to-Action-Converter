@@ -17,7 +17,12 @@ import DeleteWorkspaceModal from "../components/workspace/DeleteWorkspaceModal";
 import WorkspaceInviteCodeCard from "../components/workspace/WorkspaceInviteCodeCard";
 import WorkspaceSettingsTabs from "../components/workspace/WorkspaceSettingsTabs";
 import { useAuth } from "../context/AuthContext";
-import { useWorkspace, type AppRole, type RetentionDays } from "../context/WorkspaceContext";
+import {
+  useWorkspace,
+  type AppRole,
+  type EmployeePerformanceVisibility,
+  type RetentionDays,
+} from "../context/WorkspaceContext";
 import { requestApi } from "../lib/api";
 import { isSupabaseConfigured, supabase } from "../lib/supabase";
 import { canAdministerWorkspace } from "../lib/workspaceRoles";
@@ -26,6 +31,7 @@ interface WorkspaceDetailPayload {
   id: string;
   name: string;
   retention_days: number;
+  employee_performance_visibility: EmployeePerformanceVisibility;
   created_at?: string | null;
   updated_at?: string | null;
   role: AppRole;
@@ -45,11 +51,21 @@ const RETENTION_OPTIONS: { value: RetentionDays; label: string }[] = [
   { value: 365, label: "365 days" },
 ];
 
+const PERFORMANCE_VISIBILITY_OPTIONS: { value: EmployeePerformanceVisibility; label: string }[] = [
+  { value: "admins", label: "Owners and admins" },
+  { value: "organisers", label: "Owners, admins, and organisers" },
+  { value: "members", label: "All workspace members" },
+];
+
 const selectClass =
   "field h-10 w-full rounded-md border border-neutral-700 bg-neutral-950 px-3 text-sm text-white focus:border-white focus:outline-none transition-colors";
 
-/** Workspace Settings page for renaming, retention policy, ownership transfer, and deletion. */
 export default function WorkspaceSettings() {
+  const { currentWorkspace } = useWorkspace();
+  return <WorkspaceSettingsContent key={currentWorkspace?.id} />;
+}
+
+function WorkspaceSettingsContent() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const {
@@ -64,6 +80,10 @@ export default function WorkspaceSettings() {
   const workspaceId = currentWorkspace?.id;
   const isOwner = currentRole === "owner";
   const isAdmin = canAdministerWorkspace(currentRole);
+  const isDemo = user?.id === "00000000-0000-0000-0000-000000000001";
+  const initialPerformanceVisibility = isDemo
+    ? currentWorkspace?.employee_performance_visibility ?? "organisers"
+    : undefined;
 
   const initialRetention = ([30, 90, 180, 365].includes(
     Number(currentWorkspace?.retention_days)
@@ -75,6 +95,8 @@ export default function WorkspaceSettings() {
   const [savedName, setSavedName] = useState(currentWorkspace?.name ?? "");
   const [retentionDays, setRetentionDays] = useState<RetentionDays>(initialRetention);
   const [savedRetentionDays, setSavedRetentionDays] = useState<RetentionDays>(initialRetention);
+  const [performanceVisibility, setPerformanceVisibility] = useState(initialPerformanceVisibility);
+  const [savedPerformanceVisibility, setSavedPerformanceVisibility] = useState(initialPerformanceVisibility);
 
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -103,7 +125,7 @@ export default function WorkspaceSettings() {
       return;
     }
 
-    if (user?.id === "00000000-0000-0000-0000-000000000001" || !isSupabaseConfigured) {
+    if (isDemo || !isSupabaseConfigured) {
       return;
     }
 
@@ -122,6 +144,8 @@ export default function WorkspaceSettings() {
         setSavedName(detail.name);
         setRetentionDays(normalizedRetention);
         setSavedRetentionDays(normalizedRetention);
+        setPerformanceVisibility(detail.employee_performance_visibility);
+        setSavedPerformanceVisibility(detail.employee_performance_visibility);
       })
       .catch(() => {
         // Fallback to WorkspaceContext values already applied on mount
@@ -133,7 +157,7 @@ export default function WorkspaceSettings() {
     return () => {
       active = false;
     };
-  }, [workspaceId, user?.id]);
+  }, [workspaceId, isDemo, user?.id]);
 
   // Load eligible members for ownership transfer when user is owner
   useEffect(() => {
@@ -232,12 +256,13 @@ export default function WorkspaceSettings() {
   }, [workspaceId, isOwner, user?.id]);
 
   const trimmedName = name.trim();
+  const performanceVisibilityChanged = performanceVisibility !== savedPerformanceVisibility;
   const hasChanges =
-    trimmedName !== savedName.trim() || retentionDays !== savedRetentionDays;
+    trimmedName !== savedName.trim() || retentionDays !== savedRetentionDays || performanceVisibilityChanged;
 
   const handleSaveGeneral = async (event: FormEvent) => {
     event.preventDefault();
-    if (!workspaceId || !isAdmin) return;
+    if (!workspaceId || !isAdmin || !hasChanges || detailsLoading || saving) return;
 
     if (!trimmedName || trimmedName.length > 120) {
       setGeneralNotice({
@@ -252,8 +277,9 @@ export default function WorkspaceSettings() {
 
     try {
       const updated = await updateWorkspace(workspaceId, {
-        name: trimmedName,
-        retention_days: retentionDays,
+        ...(trimmedName !== savedName.trim() ? { name: trimmedName } : {}),
+        ...(retentionDays !== savedRetentionDays ? { retention_days: retentionDays } : {}),
+        ...(performanceVisibilityChanged ? { employee_performance_visibility: performanceVisibility } : {}),
       });
       setName(updated.name);
       setSavedName(updated.name);
@@ -264,6 +290,9 @@ export default function WorkspaceSettings() {
         : retentionDays) as RetentionDays;
       setRetentionDays(nextRetention);
       setSavedRetentionDays(nextRetention);
+      const nextPerformanceVisibility = updated.employee_performance_visibility ?? performanceVisibility;
+      setPerformanceVisibility(nextPerformanceVisibility);
+      setSavedPerformanceVisibility(nextPerformanceVisibility);
       setGeneralNotice({
         tone: "success",
         text: "Workspace settings saved.",
@@ -370,7 +399,7 @@ export default function WorkspaceSettings() {
             <div>
               <h2 className="text-base font-medium text-white">General Settings</h2>
               <p className="text-xs text-neutral-400">
-                Update your workspace name and saved retention preference.
+                Manage your workspace name, retention preference, and employee performance visibility.
               </p>
             </div>
           </div>
@@ -404,7 +433,7 @@ export default function WorkspaceSettings() {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 maxLength={120}
-                disabled={!isAdmin || saving}
+                disabled={!isAdmin || saving || detailsLoading}
                 placeholder="e.g. ActionPulse Engineering"
                 className="field mt-1.5"
               />
@@ -420,7 +449,7 @@ export default function WorkspaceSettings() {
                 onChange={(e) =>
                   setRetentionDays(Number(e.target.value) as RetentionDays)
                 }
-                disabled={!isAdmin || saving}
+                disabled={!isAdmin || saving || detailsLoading}
                 className={`${selectClass} mt-1.5`}
               >
                 {RETENTION_OPTIONS.map((opt) => (
@@ -435,6 +464,32 @@ export default function WorkspaceSettings() {
               </select>
               <p className="mt-1.5 text-xs text-neutral-400">
                 Saved workspace preference only. Automated retention cleanup is not yet active.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="ws-settings-performance-visibility" className="field-label">
+                Employee Performance Visibility
+              </label>
+              <select
+                id="ws-settings-performance-visibility"
+                aria-describedby="ws-settings-performance-help"
+                value={performanceVisibility ?? ""}
+                onChange={(e) => setPerformanceVisibility(e.target.value as EmployeePerformanceVisibility)}
+                disabled={!isAdmin || saving || detailsLoading || performanceVisibility === undefined}
+                className={`${selectClass} mt-1.5`}
+              >
+                {performanceVisibility === undefined && (
+                  <option value="">{detailsLoading ? "Loading…" : "Setting unavailable"}</option>
+                )}
+                {PERFORMANCE_VISIBILITY_OPTIONS.map(({ value, label }) => (
+                  <option key={value} value={value} className="dashboard-surface bg-[#121217] text-white">
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <p id="ws-settings-performance-help" className="mt-1.5 text-xs text-neutral-400">
+                Controls who can see individual scorecards under Team workload in Analytics.
               </p>
             </div>
           </div>
@@ -479,7 +534,7 @@ export default function WorkspaceSettings() {
             {isAdmin && (
               <Button
                 type="submit"
-                disabled={saving || !hasChanges || !trimmedName}
+                disabled={saving || detailsLoading || !hasChanges || !trimmedName}
                 className="gap-2"
               >
                 {saving && <Loader2 className="size-4 animate-spin" />}
