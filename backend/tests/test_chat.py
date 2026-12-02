@@ -44,7 +44,8 @@ def test_bedrock_chat_usage_fallback_and_provider_allowlist(monkeypatch, allowed
              [{"id": str(uuid4()), "title": "Sprint sync"}], [], [], [],
          )), \
          patch("app.services.llm.chat_assistant._build_context_xml", return_value="<workspace_meetings_data />"), \
-         patch("app.services.llm.chat_assistant.create_structured_model", return_value=model) as factory, \
+         patch("app.services.llm.chat_assistant.reserve_chat_turn") as reserve, \
+         patch("app.services.llm.chat_assistant.create_copilot_model", return_value=model) as factory, \
          patch("app.services.llm.chat_assistant._build_fallback_answer", return_value="fallback"):
         response = answer_workspace_chat(uuid4(), uuid4(), "What did we decide?", [])
 
@@ -60,8 +61,10 @@ def test_bedrock_chat_usage_fallback_and_provider_allowlist(monkeypatch, allowed
         db.table.assert_not_called()
     if not allowed:
         factory.assert_not_called()
+        reserve.assert_not_called()
     else:
-        factory.assert_called_once_with(StructuredChatOutput, temperature=0.1, include_raw=True)
+        factory.assert_called_once_with(StructuredChatOutput, include_raw=True)
+        reserve.assert_called_once()
 
 
 def test_chat_message_unauthenticated():
@@ -206,7 +209,7 @@ def test_chat_message_pending_tasks_grounded():
     try:
         with patch("app.core.deps.get_supabase_client", return_value=db), \
              patch("app.services.llm.chat_assistant.get_supabase_client", return_value=db), \
-             patch("app.services.llm.chat_assistant.llm_is_configured", return_value=False):
+             patch("app.services.llm.chat_assistant.bedrock_is_configured", return_value=False):
             res = client.post("/api/chat/message", json={
                 "workspace_id": str(workspace_id),
                 "query": "Which tasks are still pending?",

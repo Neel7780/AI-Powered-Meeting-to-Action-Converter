@@ -9,11 +9,13 @@ import { Notice } from "../ui/notice";
 interface CreateWorkspaceModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onCreated?: () => void;
 }
 
 export default function CreateWorkspaceModal({
   isOpen,
   onClose,
+  onCreated,
 }: CreateWorkspaceModalProps) {
   const light = useContext(DashboardLightContext);
   const { createWorkspace } = useWorkspace();
@@ -44,6 +46,7 @@ export default function CreateWorkspaceModal({
 
       setName("");
       onClose();
+      onCreated?.();
     } catch (err) {
       console.error(err);
 

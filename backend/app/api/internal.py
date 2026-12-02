@@ -12,7 +12,11 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException, status
 from pydantic import BaseModel, Field
 
-from app.api.workspaces import CHAT_ATTACHMENTS_BUCKET, remove_storage_paths_with_retry
+from app.api.workspaces import (
+    CHAT_ATTACHMENTS_BUCKET,
+    is_valid_workspace_storage_path,
+    remove_storage_paths_with_retry,
+)
 from app.core.config import settings
 from app.core.supabase import get_supabase_client
 from app.schemas.workspaces import StorageCleanupItem
@@ -145,7 +149,7 @@ def retry_workspace_storage_cleanup(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Unsupported storage bucket: {item.bucket}",
             )
-        if not item.path.startswith(f"{ws_id_str}/") or ".." in item.path:
+        if not is_valid_workspace_storage_path(item.path, ws_id_str):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Storage path must be scoped to the deleted workspace.",

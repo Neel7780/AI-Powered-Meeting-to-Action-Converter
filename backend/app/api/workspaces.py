@@ -48,8 +48,26 @@ def _is_missing_rpc_error(exc: Exception, fn_name: str) -> bool:
     )
 
 
+def is_valid_workspace_storage_path(
+    path: Any,
+    workspace_id: str,
+    parent_id: str | None = None,
+) -> bool:
+    """Verify storage_path is strictly scoped to workspace_id (and parent meeting/conversation)."""
+    if not isinstance(path, str) or not path or "\\" in path or path.startswith("/"):
+        return False
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    if len(parts) < 3 or parts[0] != workspace_id:
+        return False
+    if parent_id is not None and parts[1] != parent_id:
+        return False
+    return True
+
+
 def _collect_workspace_storage_paths(db: Any, workspace_id: str) -> dict[str, list[str]]:
-    """Collect all storage object paths for a workspace before deleting DB records."""
+    """Collect and validate storage object paths for a workspace before deleting DB records."""
     bucket_paths: dict[str, list[str]] = {
         settings.STORAGE_BUCKET_TRANSCRIPTS: [],
         CHAT_ATTACHMENTS_BUCKET: [],
@@ -61,35 +79,73 @@ def _collect_workspace_storage_paths(db: Any, workspace_id: str) -> dict[str, li
         .eq("workspace_id", workspace_id)
         .execute()
     )
-    meeting_ids = [m["id"] for m in (meetings_res.data or []) if m.get("id")]
+    meeting_ids = [str(m["id"]) for m in (meetings_res.data or []) if m.get("id")]
+    meeting_id_set = set(meeting_ids)
     if meeting_ids:
         transcripts_res = (
             db.table("transcripts")
-            .select("storage_path")
+            .select("meeting_id, storage_path")
             .in_("meeting_id", meeting_ids)
             .execute()
         )
+        valid_transcript_paths: list[str] = []
+        for row in transcripts_res.data or []:
+            storage_path = row.get("storage_path")
+            if not storage_path:
+                continue
+            meeting_id = str(row.get("meeting_id") or "")
+            if meeting_id in meeting_id_set and is_valid_workspace_storage_path(
+                storage_path, workspace_id, meeting_id
+            ):
+                valid_transcript_paths.append(storage_path)
+            else:
+                logger.warning(
+                    "Skipping invalid transcript storage path for workspace %s meeting %s: %s",
+                    workspace_id,
+                    meeting_id,
+                    storage_path,
+                )
         bucket_paths[settings.STORAGE_BUCKET_TRANSCRIPTS] = list(
-            dict.fromkeys(
-                row["storage_path"]
-                for row in (transcripts_res.data or [])
-                if isinstance(row.get("storage_path"), str) and row["storage_path"]
-            )
+            dict.fromkeys(valid_transcript_paths)
         )
 
-    attachments_res = (
-        db.table("message_attachments")
-        .select("storage_path")
+    conversations_res = (
+        db.table("conversations")
+        .select("id")
         .eq("workspace_id", workspace_id)
         .execute()
     )
-    bucket_paths[CHAT_ATTACHMENTS_BUCKET] = list(
-        dict.fromkeys(
-            row["storage_path"]
-            for row in (attachments_res.data or [])
-            if isinstance(row.get("storage_path"), str) and row["storage_path"]
-        )
+    conversation_id_set = {
+        str(c["id"]) for c in (conversations_res.data or []) if c.get("id")
+    }
+
+    attachments_res = (
+        db.table("message_attachments")
+        .select("conversation_id, workspace_id, storage_path")
+        .eq("workspace_id", workspace_id)
+        .execute()
     )
+    valid_attachment_paths: list[str] = []
+    for row in attachments_res.data or []:
+        storage_path = row.get("storage_path")
+        if not storage_path:
+            continue
+        conv_id = str(row.get("conversation_id") or "")
+        row_ws_id = str(row.get("workspace_id") or workspace_id)
+        if (
+            row_ws_id == workspace_id
+            and conv_id in conversation_id_set
+            and is_valid_workspace_storage_path(storage_path, workspace_id, conv_id)
+        ):
+            valid_attachment_paths.append(storage_path)
+        else:
+            logger.warning(
+                "Skipping invalid attachment storage path for workspace %s conversation %s: %s",
+                workspace_id,
+                conv_id,
+                storage_path,
+            )
+    bucket_paths[CHAT_ATTACHMENTS_BUCKET] = list(dict.fromkeys(valid_attachment_paths))
     return bucket_paths
 
 

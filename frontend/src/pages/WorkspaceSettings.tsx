@@ -318,7 +318,7 @@ export default function WorkspaceSettings() {
   const handleDeleteWorkspace = async (confirmName: string) => {
     if (!workspaceId || !isOwner) return;
     await deleteWorkspace(workspaceId, confirmName);
-    navigate("/dashboard", { replace: true });
+    navigate("/workspaces", { replace: true });
   };
 
   if (workspaceLoading) {

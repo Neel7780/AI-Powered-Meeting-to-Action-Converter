@@ -397,12 +397,21 @@ def test_delete_workspace_success_deletes_storage_after_commit():
             elif table_name == "transcripts":
                 def exec_transcripts():
                     call_order.append("collect_transcripts")
-                    return MagicMock(data=[{"storage_path": f"{ws_id}/{meeting_id}/notes.vtt"}])
+                    return MagicMock(data=[{
+                        "meeting_id": meeting_id,
+                        "storage_path": f"{ws_id}/{meeting_id}/notes.vtt",
+                    }])
                 tbl.select().in_().execute.side_effect = exec_transcripts
+            elif table_name == "conversations":
+                tbl.select().eq().execute.return_value = MagicMock(data=[{"id": "conv1"}])
             elif table_name == "message_attachments":
                 def exec_attachments():
                     call_order.append("collect_attachments")
-                    return MagicMock(data=[{"storage_path": f"{ws_id}/conv1/spec.pdf"}])
+                    return MagicMock(data=[{
+                        "conversation_id": "conv1",
+                        "workspace_id": ws_id,
+                        "storage_path": f"{ws_id}/conv1/spec.pdf",
+                    }])
                 tbl.select().eq().execute.side_effect = exec_attachments
             return tbl
 
@@ -471,11 +480,20 @@ def test_delete_workspace_db_failure_keeps_storage_intact():
                 tbl.select().eq().execute.return_value = MagicMock(data=[{"id": meeting_id}])
             elif table_name == "transcripts":
                 tbl.select().in_().execute.return_value = MagicMock(
-                    data=[{"storage_path": f"{ws_id}/{meeting_id}/notes.vtt"}]
+                    data=[{
+                        "meeting_id": meeting_id,
+                        "storage_path": f"{ws_id}/{meeting_id}/notes.vtt",
+                    }]
                 )
+            elif table_name == "conversations":
+                tbl.select().eq().execute.return_value = MagicMock(data=[{"id": "conv1"}])
             elif table_name == "message_attachments":
                 tbl.select().eq().execute.return_value = MagicMock(
-                    data=[{"storage_path": f"{ws_id}/conv1/spec.pdf"}]
+                    data=[{
+                        "conversation_id": "conv1",
+                        "workspace_id": ws_id,
+                        "storage_path": f"{ws_id}/conv1/spec.pdf",
+                    }]
                 )
             return tbl
 
@@ -511,9 +529,15 @@ def test_delete_workspace_missing_migration_returns_503_and_keeps_storage():
                 )
             elif table_name == "meetings":
                 tbl.select().eq().execute.return_value = MagicMock(data=[])
+            elif table_name == "conversations":
+                tbl.select().eq().execute.return_value = MagicMock(data=[{"id": "conv1"}])
             elif table_name == "message_attachments":
                 tbl.select().eq().execute.return_value = MagicMock(
-                    data=[{"storage_path": f"{ws_id}/conv1/spec.pdf"}]
+                    data=[{
+                        "conversation_id": "conv1",
+                        "workspace_id": ws_id,
+                        "storage_path": f"{ws_id}/conv1/spec.pdf",
+                    }]
                 )
             return tbl
 
@@ -554,11 +578,20 @@ def test_delete_workspace_retries_storage_cleanup_and_reports_pending():
                 tbl.select().eq().execute.return_value = MagicMock(data=[{"id": meeting_id}])
             elif table_name == "transcripts":
                 tbl.select().in_().execute.return_value = MagicMock(
-                    data=[{"storage_path": f"{ws_id}/{meeting_id}/notes.vtt"}]
+                    data=[{
+                        "meeting_id": meeting_id,
+                        "storage_path": f"{ws_id}/{meeting_id}/notes.vtt",
+                    }]
                 )
+            elif table_name == "conversations":
+                tbl.select().eq().execute.return_value = MagicMock(data=[{"id": "conv1"}])
             elif table_name == "message_attachments":
                 tbl.select().eq().execute.return_value = MagicMock(
-                    data=[{"storage_path": f"{ws_id}/conv1/spec.pdf"}]
+                    data=[{
+                        "conversation_id": "conv1",
+                        "workspace_id": ws_id,
+                        "storage_path": f"{ws_id}/conv1/spec.pdf",
+                    }]
                 )
             return tbl
 
@@ -594,6 +627,85 @@ def test_delete_workspace_retries_storage_cleanup_and_reports_pending():
             {"bucket": "chat-attachments", "path": f"{ws_id}/conv1/spec.pdf"}
         ]
         assert transcript_attempts == 2
+
+    app.dependency_overrides.clear()
+
+
+def test_delete_workspace_validates_storage_paths_and_skips_invalid():
+    owner_user = CurrentUser(id=uuid4(), email="owner@example.com")
+    app.dependency_overrides[get_current_user] = lambda: owner_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role, \
+         patch("app.api.workspaces.get_supabase_client") as mock_get_db:
+        mock_req_role.return_value = "owner"
+        ws_id = str(uuid4())
+        other_ws_id = str(uuid4())
+        meeting_id = str(uuid4())
+        other_meeting_id = str(uuid4())
+        conv_id = str(uuid4())
+        other_conv_id = str(uuid4())
+
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+
+        valid_transcript = f"{ws_id}/{meeting_id}/notes.vtt"
+        valid_attachment = f"{ws_id}/{conv_id}/spec.pdf"
+        removed_by_bucket: dict[str, list[str]] = {}
+
+        def table_side_effect(table_name: str):
+            tbl = MagicMock()
+            if table_name == "workspaces":
+                tbl.select().eq().execute.return_value = MagicMock(
+                    data=[{"id": ws_id, "name": "Engineering Team"}]
+                )
+            elif table_name == "meetings":
+                tbl.select().eq().execute.return_value = MagicMock(data=[{"id": meeting_id}])
+            elif table_name == "transcripts":
+                tbl.select().in_().execute.return_value = MagicMock(
+                    data=[
+                        {"meeting_id": meeting_id, "storage_path": valid_transcript},
+                        # Invalid paths: other workspace, other meeting, traversal
+                        {"meeting_id": meeting_id, "storage_path": f"{other_ws_id}/{meeting_id}/leak.vtt"},
+                        {"meeting_id": meeting_id, "storage_path": f"{ws_id}/{other_meeting_id}/wrong.vtt"},
+                        {"meeting_id": meeting_id, "storage_path": f"{ws_id}/{meeting_id}/../escape.vtt"},
+                    ]
+                )
+            elif table_name == "conversations":
+                tbl.select().eq().execute.return_value = MagicMock(data=[{"id": conv_id}])
+            elif table_name == "message_attachments":
+                tbl.select().eq().execute.return_value = MagicMock(
+                    data=[
+                        {"conversation_id": conv_id, "workspace_id": ws_id, "storage_path": valid_attachment},
+                        # Invalid paths: other workspace, unowned conversation, traversal
+                        {"conversation_id": conv_id, "workspace_id": ws_id, "storage_path": f"{other_ws_id}/{conv_id}/leak.pdf"},
+                        {"conversation_id": other_conv_id, "workspace_id": ws_id, "storage_path": f"{ws_id}/{other_conv_id}/wrong.pdf"},
+                        {"conversation_id": conv_id, "workspace_id": ws_id, "storage_path": f"{ws_id}/{conv_id}/../../escape.pdf"},
+                    ]
+                )
+            return tbl
+
+        def storage_from_side_effect(bucket: str):
+            bucket_mock = MagicMock()
+            def remove_paths(paths: list[str]):
+                removed_by_bucket.setdefault(bucket, []).extend(paths)
+                return []
+            bucket_mock.remove.side_effect = remove_paths
+            return bucket_mock
+
+        mock_db.table.side_effect = table_side_effect
+        mock_db.rpc().execute.return_value = MagicMock(data=None)
+        mock_db.storage.from_.side_effect = storage_from_side_effect
+
+        response = client.request(
+            "DELETE",
+            f"/api/workspaces/{ws_id}",
+            json={"confirm_name": "Engineering Team"},
+        )
+        assert response.status_code == 200
+        assert removed_by_bucket == {
+            "meeting-transcripts": [valid_transcript],
+            "chat-attachments": [valid_attachment],
+        }
 
     app.dependency_overrides.clear()
 

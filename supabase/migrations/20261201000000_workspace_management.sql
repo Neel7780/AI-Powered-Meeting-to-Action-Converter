@@ -10,10 +10,91 @@ drop policy if exists workspaces_delete_owner on public.workspaces;
 revoke delete on public.workspaces from public, anon, authenticated;
 grant select, insert, update, delete on public.workspaces to service_role;
 
--- 2. Enforce at most one owner per workspace at the schema level
+-- 2. Reconcile any existing workspaces that have multiple owners (e.g. legacy workspaces
+--    where update_workspace_member_role granted 'owner' a second time) BEFORE adding
+--    the single-owner unique index. Keeps created_by (if owner) or earliest owner,
+--    and demotes extra owners to 'admin'.
+with ranked_owners as (
+  select
+    wm.workspace_id,
+    wm.user_id,
+    row_number() over (
+      partition by wm.workspace_id
+      order by
+        case when wm.user_id = w.created_by then 0 else 1 end,
+        wm.created_at asc,
+        wm.user_id asc
+    ) as rn
+  from public.workspace_members wm
+  join public.workspaces w on w.id = wm.workspace_id
+  where wm.role = 'owner'
+)
+update public.workspace_members wm
+set role = 'admin', updated_at = now()
+from ranked_owners ro
+where wm.workspace_id = ro.workspace_id
+  and wm.user_id = ro.user_id
+  and ro.rn > 1;
+
+-- Enforce at most one owner per workspace at the schema level
 create unique index if not exists workspace_members_single_owner_uq
   on public.workspace_members(workspace_id)
   where role = 'owner';
+
+-- Prevent update_workspace_member_role from granting a second 'owner' role directly;
+-- ownership changes must go through transfer_workspace_ownership.
+create or replace function public.update_workspace_member_role(
+  p_workspace_id uuid,
+  p_target_user_id uuid,
+  p_new_role public.app_role
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_caller uuid := auth.uid();
+  v_target_old_role public.app_role;
+  v_is_owner boolean;
+  v_is_admin boolean;
+begin
+  if v_caller is null then
+    raise exception 'Authentication required';
+  end if;
+
+  if p_new_role = 'owner' then
+    raise exception 'Use transfer_workspace_ownership to change the workspace owner';
+  end if;
+
+  v_is_owner := private.user_is_workspace_owner(p_workspace_id);
+  v_is_admin := private.user_is_workspace_admin(p_workspace_id);
+
+  if not v_is_admin and not v_is_owner then
+    raise exception 'Only workspace administrators or owner can change member roles';
+  end if;
+
+  select role into v_target_old_role
+  from public.workspace_members
+  where workspace_id = p_workspace_id and user_id = p_target_user_id;
+
+  if not found then
+    raise exception 'Member not found in workspace';
+  end if;
+
+  -- Only owner can grant or revoke admin / owner role
+  if (p_new_role in ('owner', 'admin') or v_target_old_role in ('owner', 'admin')) and not v_is_owner then
+    raise exception 'Only the workspace owner can make a member admin or modify admin roles';
+  end if;
+
+  update public.workspace_members
+  set role = p_new_role, updated_at = now()
+  where workspace_id = p_workspace_id and user_id = p_target_user_id;
+end;
+$$;
+
+revoke execute on function public.update_workspace_member_role(uuid, uuid, public.app_role) from public, anon;
+grant execute on function public.update_workspace_member_role(uuid, uuid, public.app_role) to authenticated;
 
 -- 3. Update audit_row_change so workspace deletion remains auditable without
 --    violating audit.audit_log.workspace_id -> public.workspaces(id) FK.

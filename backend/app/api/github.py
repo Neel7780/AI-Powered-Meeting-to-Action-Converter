@@ -117,9 +117,8 @@ def get_settings(workspace_id: UUID, user: CurrentUser = Depends(integration_use
         by_repo = {g["repository_id"]: g for g in grants}
         repos = [r for r in repos if r["connected"] and r["repository_id"] in by_repo
                  and by_installation[r["installation_id"]]["status"] == "active"
-                 and github.action_allowed("read_repository", by_repo[r["repository_id"]]["level"],
-                                           by_repo[r["repository_id"]]["denied_actions"],
-                                           by_installation[r["installation_id"]]["permissions"])]
+                 and github.allowed_actions({**by_repo[r["repository_id"]],
+                                             "permissions": by_installation[r["installation_id"]]["permissions"]})]
         visible_ids = {r["installation_id"] for r in repos}
         installations = [i for i in installations if i["id"] in visible_ids]
         require_role(workspace_id, WORKSPACE_ROLES, user)
