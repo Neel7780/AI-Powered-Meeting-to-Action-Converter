@@ -10,6 +10,7 @@ export interface AgentTask {
   execution_type: 'human' | 'agent';
   status: string;
   agent_state: string;
+  recovery_only: boolean;
 }
 
 export interface AgentThread extends AgentTask {

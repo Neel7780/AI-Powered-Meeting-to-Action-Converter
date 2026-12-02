@@ -3,12 +3,15 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
+from fastapi.testclient import TestClient
 
 from app.api import task_agent as api
-from app.core.deps import CurrentUser
+from app.api import tasks as task_board
+from app.core.deps import CurrentUser, get_current_user
 from app.schemas.chat import ChatResponse, GitHubChatAccess, GitHubChatRepository
 from app.services import task_agent as service
+from main import app
 
 WORKSPACE = uuid4()
 ACTOR = uuid4()
@@ -100,3 +103,138 @@ def test_run_requires_an_active_source_meeting_consent():
     with pytest.raises(HTTPException) as denied:
         api._check_can_run(db, {"status": "todo", "meeting_id": str(uuid4())})
     assert denied.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("role", "creator_active", "visible", "allowed"),
+    [
+        ("owner", False, True, True),
+        ("admin", False, True, True),
+        ("admin", True, True, False),
+        ("member", False, True, False),
+        ("owner", False, False, False),
+    ],
+)
+def test_recovery_for_departed_delegator_hides_conversation(monkeypatch, role, creator_active, visible, allowed):
+    user = CurrentUser(id=ACTOR, email="member@example.test")
+    task_id = uuid4()
+    meeting_id = uuid4()
+    task = {
+        "id": str(task_id), "meeting_id": str(meeting_id), "created_by": str(uuid4()),
+        "title": "Orphaned task", "execution_type": "agent", "status": "todo",
+    }
+    tables = {"tasks": Mock(), "workspace_members": Mock()}
+    tables["tasks"].select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [task]
+    members = tables["workspace_members"].select.return_value.eq.return_value.eq.return_value.limit.return_value
+    members.execute.return_value.data = [{"user_id": task["created_by"]}] if creator_active else []
+    db = Mock()
+    db.table.side_effect = tables.__getitem__
+    db.rpc.return_value.execute.return_value.data = True
+    monkeypatch.setattr(api, "get_supabase_client", lambda: db)
+    monkeypatch.setattr(api, "require_role", Mock(return_value=role))
+
+    def meeting_visibility(*args):
+        if not visible:
+            raise HTTPException(404, "Meeting not found")
+        return {"title": "Sprint planning", "ai_processing": True}
+
+    monkeypatch.setattr(api, "ensure_task_meeting_visible", meeting_visibility)
+    thread = Mock(side_effect=AssertionError("Recovery must not load any conversation"))
+    monkeypatch.setattr(api, "_thread", thread)
+    request = api.AgentManagement(action="reassign", assignee_id=uuid4())
+    if allowed:
+        response = api.get_agent_thread(WORKSPACE, task_id, user)
+        assert response.recovery_only
+        assert response.messages == []
+        assert response.draft is None
+        assert api.manage_agent_task(WORKSPACE, task_id, request, BackgroundTasks(), user) == {
+            "action": "reassign",
+        }
+        assert db.rpc.call_args.args[0] == "task_agent_manage"
+        with pytest.raises(HTTPException) as denied:
+            api.manage_agent_task(
+                WORKSPACE, task_id, api.AgentManagement(action="done"), BackgroundTasks(), user,
+            )
+        assert denied.value.status_code == 403
+    else:
+        with pytest.raises(HTTPException) as denied:
+            api.manage_agent_task(WORKSPACE, task_id, request, BackgroundTasks(), user)
+        assert denied.value.status_code == 404
+        db.rpc.assert_not_called()
+    thread.assert_not_called()
+
+
+def test_legacy_start_is_retired_while_task_conversation_is_running(monkeypatch):
+    user = CurrentUser(id=ACTOR, email="author@example.test")
+    task_id = uuid4()
+    task = {
+        "id": str(task_id), "meeting_id": str(uuid4()), "execution_type": "agent",
+        "title": "Update the documentation", "status": "todo",
+    }
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    monkeypatch.setattr(task_board, "require_role", Mock(return_value="owner"))
+    legacy_db = Mock(side_effect=AssertionError("The retired route must not access the task"))
+    monkeypatch.setattr(task_board, "get_supabase_client", legacy_db)
+    monkeypatch.setattr(api, "get_supabase_client", Mock())
+    monkeypatch.setattr(api, "_get_task", Mock(return_value=(task, {"title": "Meeting"})))
+    monkeypatch.setattr(api, "_check_can_run", Mock())
+    claim = Mock(return_value={"messages": [{"role": "user", "content": "Start"}]})
+    monkeypatch.setattr(api, "_claim", claim)
+    monkeypatch.setattr(api, "_finish", Mock(return_value={"state": "ready_for_review"}))
+    client = TestClient(app)
+
+    async def run_both():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def run(*args):
+            started.set()
+            await release.wait()
+            return "ready_for_review", ChatResponse(answer="Ready"), None
+
+        monkeypatch.setattr(api, "work_on_task", run)
+        active = asyncio.create_task(api.send_agent_message(WORKSPACE, task_id, api.AgentTurn(message="Start"), user))
+        await started.wait()
+        try:
+            response = await asyncio.to_thread(
+                client.post, f"/api/workspaces/{WORKSPACE}/tasks/{task_id}/run-github-agent",
+                json={"repository_id": 10},
+            )
+            assert response.status_code == 410
+            assert not active.done()
+        finally:
+            release.set()
+            await active
+
+    asyncio.run(run_both())
+    claim.assert_called_once()
+    legacy_db.assert_not_called()
+
+
+def test_interrupted_task_confirmation_releases_task_lease_and_keeps_draft(monkeypatch):
+    user = CurrentUser(id=ACTOR, email="author@example.test")
+    task_id, draft_id = uuid4(), uuid4()
+    task = {
+        "id": str(task_id), "meeting_id": str(uuid4()), "execution_type": "agent",
+        "title": "Update the documentation", "status": "todo",
+    }
+    draft = {
+        "id": str(draft_id), "task_id": str(task_id), "repository": "team/project",
+        "action": "implement_issue", "body": "Update the README",
+    }
+    thread = {"draft": draft, "repository_id": 10}
+    monkeypatch.setattr(api, "get_supabase_client", Mock())
+    monkeypatch.setattr(api, "_get_task", Mock(return_value=(task, {"title": "Meeting"})))
+    monkeypatch.setattr(api, "_check_can_run", Mock())
+    monkeypatch.setattr(api, "_thread", Mock(return_value=thread))
+    monkeypatch.setattr(api, "_claim", Mock(return_value=thread))
+    confirm = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(api, "confirm_draft", confirm)
+    finish = Mock(return_value=thread)
+    monkeypatch.setattr(api, "_finish", finish)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(api.confirm_agent_draft(WORKSPACE, task_id, api.AgentConfirmation(draft_id=draft_id), user))
+    confirm.assert_awaited_once_with(WORKSPACE, ACTOR, draft_id, task_id=task_id)
+    assert finish.call_args.args[4] == "failed"
+    assert finish.call_args.args[5].github_draft.id == draft_id

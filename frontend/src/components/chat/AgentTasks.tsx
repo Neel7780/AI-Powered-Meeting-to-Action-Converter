@@ -14,6 +14,7 @@ interface Props {
 }
 
 function taskState(task: AgentTask) {
+  if (task.recovery_only) return 'Needs reassignment';
   if (task.status === 'done') return 'Done';
   if (task.status === 'blocked') return 'Blocked';
   return agentStateLabel(task.agent_state);
@@ -37,7 +38,8 @@ export default function AgentTasks({ workspaceId, selectedId, onSelect }: Props)
   }, []);
 
   const groups = [
-    { title: 'Delegated to AI', tasks: tasks?.filter((task) => task.execution_type === 'agent') },
+    { title: 'Delegated to AI', tasks: tasks?.filter((task) => task.execution_type === 'agent' && !task.recovery_only) },
+    { title: 'Needs recovery', tasks: tasks?.filter((task) => task.recovery_only) },
     { title: 'Assigned to me', tasks: tasks?.filter((task) => task.execution_type === 'human') },
   ];
 
@@ -195,7 +197,7 @@ function TaskConversation({ workspaceId, taskId, onChange, onRemove }: {
   </div>;
 
   const busy = Boolean(pending || running);
-  const canWork = thread.status !== 'done' && thread.status !== 'blocked';
+  const canWork = !thread.recovery_only && thread.status !== 'done' && thread.status !== 'blocked';
   const draft = thread.draft;
 
   return (
@@ -209,13 +211,14 @@ function TaskConversation({ workspaceId, taskId, onChange, onRemove }: {
         </div>
         <h2 className="break-words text-xl font-semibold">{thread.title}</h2>
         {thread.description && <p className="whitespace-pre-wrap break-words text-sm text-slate-600 dark:text-neutral-300">{thread.description}</p>}
+        {thread.recovery_only && <p className="text-sm text-slate-600 dark:text-neutral-400">The person who delegated this task has left the workspace. Reassign or delete the task.</p>}
         {thread.execution_type === 'agent' && (
           <div className="flex flex-wrap gap-2 pt-1">
             {canWork && <Button size="sm" variant="outline" disabled={busy || !thread.messages.some(({ role }) => role === 'assistant')}
               onClick={() => void manage({ action: 'done' })}>Mark done</Button>}
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+            {!thread.recovery_only && <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
               setTitle(thread.title); setDescription(thread.description ?? ''); setEditing('edit');
-            }}>Edit task</Button>
+            }}>Edit task</Button>}
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setAssignee(''); setEditing('reassign'); }}>Reassign</Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing('delete')}>Delete</Button>
           </div>

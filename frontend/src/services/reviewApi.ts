@@ -782,16 +782,6 @@ export const reviewApi = {
     });
   },
 
-  async runTaskGitHubAgent(
-    workspaceId: string,
-    taskId: string,
-    repositoryId?: number | null
-  ): Promise<any> {
-    return postApi(`/api/workspaces/${workspaceId}/tasks/${taskId}/run-github-agent`, {
-      repository_id: repositoryId ?? null,
-    });
-  },
-
   async updateTaskStatus(
     workspaceId: string,
     taskId: string,

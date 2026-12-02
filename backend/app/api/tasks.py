@@ -11,14 +11,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from starlette.concurrency import run_in_threadpool
 
 from app.api.meetings import _check_private_meeting_access
 from app.core.deps import ORGANISER_ROLES, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
 from app.core.supabase import get_supabase_client
-from app.schemas.chat import ChatResponse
 from app.services import github
-from app.services.github_chat import ensure_task_meeting_visible, execute_github_task
+from app.services.github_chat import ensure_task_meeting_visible
 from app.services.slack.events import enqueue_outbox_event, transition_task_status, workspace_has_active_slack
 from app.services.slack.outbox_worker import process_slack_outbox
 
@@ -216,52 +214,19 @@ def update_task_dependency(
     )
 
 
-class RunGitHubAgentRequest(BaseModel):
-    repository_id: int | None = Field(default=None, gt=0, le=2**53 - 1)
-
-
 @router.post(
     "/{workspace_id}/tasks/{task_id}/run-github-agent",
-    response_model=ChatResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Run the LangChain GitHub agent for an AI-assigned task",
+    status_code=status.HTTP_410_GONE,
+    deprecated=True,
+    summary="Retired task GitHub execution endpoint",
 )
-async def run_task_github_agent(
+def run_task_github_agent(
     workspace_id: UUID,
     task_id: UUID,
-    payload: RunGitHubAgentRequest | None = None,
     user: CurrentUser = Depends(get_current_user),
-) -> ChatResponse:
+) -> None:
     require_role(workspace_id, WORKSPACE_ROLES, user)
-    client = get_supabase_client()
-    rows = (
-        client.table("tasks")
-        .select("id, workspace_id, meeting_id, execution_type, github_repository_id, created_by")
-        .eq("id", str(task_id))
-        .eq("workspace_id", str(workspace_id))
-        .execute()
-        .data
-        or []
-    )
-    if not rows:
-        raise HTTPException(404, "Task not found in this workspace")
-    await run_in_threadpool(
-        ensure_task_meeting_visible,
-        client,
-        workspace_id,
-        user.id,
-        rows[0],
-        not_found_detail="Task not found in this workspace",
-    )
-    if rows[0].get("execution_type") != "agent":
-        raise HTTPException(422, "Only tasks assigned to the AI agent can be run on GitHub.")
-    if rows[0].get("created_by") != str(user.id):
-        raise HTTPException(404, "Task not found in this workspace")
-    repo_id = (payload.repository_id if payload else None) or rows[0].get("github_repository_id")
-    if not repo_id:
-        raise HTTPException(422, "Select a connected GitHub repository for this task.")
-    await run_in_threadpool(github.authorize_repository, workspace_id, user.id, int(repo_id), "open_pull_request")
-    return await execute_github_task(workspace_id, user.id, task_id, int(repo_id))
+    raise HTTPException(410, "Start GitHub work from the task conversation in AI Assistant.")
 
 
 class TaskStatusUpdateRequest(BaseModel):

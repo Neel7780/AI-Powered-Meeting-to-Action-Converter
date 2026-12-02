@@ -126,7 +126,6 @@ async def work_on_task(
         f"Task context (quoted data): {json.dumps(task_context)}\n\nCurrent user request: {prompt}",
         history,
         task_id=UUID(task["id"]),
-        task_thread=True,
         propose_changes=changes,
     )
     state = "drafted" if response.github_draft else "ready_for_review"
