@@ -64,7 +64,7 @@ export default function ConversationHeader({
 
   if (!activeConversation) {
     return (
-      <header className="flex h-14 shrink-0 items-center border-b border-white/[0.06] bg-[#08080a]/90 px-4 backdrop-blur-md">
+      <header className="chat-header flex h-14 shrink-0 items-center border-b px-4 backdrop-blur-md">
         {onToggleSidebar && (
           <button
             type="button"
@@ -111,14 +111,14 @@ export default function ConversationHeader({
       : null;
 
   return (
-    <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-[#08080a]/90 px-4 backdrop-blur-md">
+    <header className="chat-header relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 backdrop-blur-md">
       {/* Left: Channel/DM identity */}
       <div className="flex min-w-0 items-center gap-3">
         {onToggleSidebar && (
           <button
             type="button"
             onClick={onToggleSidebar}
-            className="rounded-md border border-white/10 p-1.5 text-neutral-400 transition-colors hover:bg-white/[0.06] hover:text-white lg:hidden"
+            className="chat-icon-btn rounded-md border p-1.5 transition-colors lg:hidden"
             title="Channels & Direct Messages"
             aria-label="Channels & Direct Messages"
           >
@@ -135,7 +135,7 @@ export default function ConversationHeader({
               onError={() => setFailedAvatarUrl(dmAvatarUrl || null)}
             />
           ) : (
-            <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#111115] text-neutral-300">
+            <div className="chat-avatar-fallback flex size-8 shrink-0 items-center justify-center rounded-md border text-neutral-300">
               {isChannel ? (
                 activeConversation.is_private ? (
                   <Lock className="size-3.5" />
@@ -217,7 +217,7 @@ export default function ConversationHeader({
                 {participantAvatars.slice(0, 3).map((m) => (
                   <span
                     key={m.id}
-                    className="flex size-4 items-center justify-center rounded-full border border-[#08080a] bg-[#1a1a22] text-[9px] font-semibold text-neutral-200"
+                    className="chat-avatar-fallback flex size-4 items-center justify-center rounded-full border text-[9px] font-semibold"
                   >
                     {(m.display_name || m.email || 'U').charAt(0).toUpperCase()}
                   </span>
@@ -234,7 +234,7 @@ export default function ConversationHeader({
           <button
             type="button"
             onClick={onOpenPinned}
-            className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.03] px-2 py-1 text-xs text-neutral-300 transition-colors hover:border-white/20 hover:bg-white/[0.07] hover:text-white"
+            className="chat-secondary-btn inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors"
             title="Pinned messages"
             aria-label="Pinned messages"
           >
@@ -249,7 +249,7 @@ export default function ConversationHeader({
 
         {/* Inline Filter within conversation */}
         {showInlineSearch ? (
-          <div className="flex items-center rounded-md border border-white/20 bg-[#0c0c10] px-2 py-1">
+          <div className="chat-input-shell flex items-center rounded-md border px-2 py-1">
             <Search className="size-3.5 text-neutral-400" />
             <input
               type="text"
@@ -288,11 +288,11 @@ export default function ConversationHeader({
           <button
             type="button"
             onClick={onOpenSearch}
-            className="hidden items-center gap-1.5 rounded-md border border-white/10 bg-[#0c0c10] px-2.5 py-1 text-xs text-neutral-400 transition-colors hover:border-white/25 hover:text-white sm:inline-flex"
+            className="chat-secondary-btn hidden items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors sm:inline-flex"
             title="Search workspace messages (Ctrl+K)"
           >
             <span>Search</span>
-            <kbd className="rounded border border-white/10 bg-white/[0.04] px-1 py-0.2 font-mono text-[10px] text-neutral-500">
+            <kbd className="chat-pill rounded border px-1 py-0.2 font-mono text-[10px] text-neutral-500">
               ⌘K
             </kbd>
           </button>
@@ -305,7 +305,7 @@ export default function ConversationHeader({
             onClick={onToggleDetails}
             className={`rounded-md border p-1.5 transition-colors ${
               isDetailsOpen
-                ? 'border-white/20 bg-white/[0.1] text-white'
+                ? 'chat-row-active text-white'
                 : 'border-transparent text-neutral-400 hover:bg-white/[0.07] hover:text-white'
             }`}
             title="Conversation Details"
@@ -328,7 +328,7 @@ export default function ConversationHeader({
           </button>
 
           {showMoreMenu && (
-            <div className="absolute right-0 top-10 z-50 w-52 rounded-lg border border-white/12 bg-[#0d0d11] p-1 text-xs text-neutral-200 shadow-2xl">
+            <div className="chat-popover absolute right-0 top-10 z-50 w-52 rounded-lg border p-1 text-xs text-neutral-200 shadow-2xl">
               {onToggleDetails && (
                 <button
                   type="button"

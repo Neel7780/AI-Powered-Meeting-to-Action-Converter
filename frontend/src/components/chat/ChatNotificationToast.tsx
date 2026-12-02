@@ -14,17 +14,13 @@ export default function ChatNotificationToast() {
       {toastNotifications.map((toast) => (
         <div
           key={toast.id}
-          className={`pointer-events-auto flex items-start gap-3 rounded-xl border bg-[#0b0b0e]/95 p-3.5 text-white shadow-2xl backdrop-blur-md transition-all duration-300 ${
-            toast.is_mention
-              ? 'border-amber-500/40 ring-1 ring-amber-500/20'
-              : 'border-white/15'
+          className={`chat-surface pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 text-white shadow-2xl backdrop-blur-md transition-all duration-300 ${
+            toast.is_mention ? 'border-amber-500/40 ring-1 ring-amber-500/20' : ''
           }`}
         >
           <div
             className={`flex size-8 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${
-              toast.is_mention
-                ? 'border-amber-500/35 bg-amber-500/15 text-amber-200'
-                : 'border-white/10 bg-[#15151b] text-white'
+              toast.is_mention ? 'chat-mention-me' : 'chat-avatar-fallback'
             }`}
           >
             {toast.is_mention ? (
@@ -41,7 +37,7 @@ export default function ChatNotificationToast() {
                   {toast.title}
                 </p>
                 {toast.is_mention && (
-                  <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.2 font-mono text-[9px] font-medium text-amber-200">
+                  <span className="chat-mention-me inline-flex items-center gap-0.5 rounded px-1.5 py-0.2 font-mono text-[9px] font-medium">
                     Mention
                   </span>
                 )}

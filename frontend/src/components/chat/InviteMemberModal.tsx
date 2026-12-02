@@ -87,8 +87,8 @@ export default function InviteMemberModal({
         </div>
 
         {/* Search */}
-        <div className="border-b border-white/[0.06] bg-[#08080a] px-6 py-3">
-          <div className="flex items-center rounded-md border border-white/10 bg-[#060608] px-3 py-2 transition-colors focus-within:border-white/30 focus-within:ring-1 focus-within:ring-white/15">
+        <div className="chat-toolbar border-b px-6 py-3">
+          <div className="chat-input-shell flex items-center rounded-md border px-3 py-2 transition-colors">
             <Search className="size-4 shrink-0 text-neutral-500" />
             <input
               type="text"
@@ -141,10 +141,10 @@ export default function InviteMemberModal({
               return (
                 <div
                   key={member.id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.08] bg-[#08080a] p-2.5 transition-colors hover:border-white/20 hover:bg-[#101015]"
+                  className="chat-card chat-card-hover flex items-center justify-between gap-3 rounded-lg border p-2.5 transition-colors"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#14141a] text-xs font-semibold text-white">
+                    <div className="chat-avatar-fallback flex size-8 shrink-0 items-center justify-center rounded-md border text-xs font-semibold">
                       {member.display_name?.charAt(0).toUpperCase() ||
                         member.email?.charAt(0).toUpperCase() ||
                         'U'}
@@ -187,7 +187,7 @@ export default function InviteMemberModal({
         </div>
 
         {/* Footer */}
-        <div className="border-t border-white/[0.06] bg-[#08080a] px-6 py-3 text-right">
+        <div className="chat-toolbar border-t px-6 py-3 text-right">
           <button
             type="button"
             onClick={onClose}

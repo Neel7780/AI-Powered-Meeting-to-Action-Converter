@@ -1155,3 +1155,90 @@ test('Part 4 @mention notifications: boundary detection, title formatting, dedup
   assert.equal(navbarSrc.includes('MentionNotificationsBell'), true);
 });
 
+test('PR2 regression: BrowseChannelsView replaces chat pane, gates header/composer, refreshes members live, and wires dashboard theme', async () => {
+  const newDmSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/NewDmModal.tsx'),
+    'utf8'
+  );
+  assert.equal(newDmSrc.includes('refreshMembers'), true);
+
+  const pageSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/pages/WorkspaceChatPage.tsx'),
+    'utf8'
+  );
+  assert.equal(pageSrc.includes('<BrowseChannelsView'), true);
+  assert.equal(pageSrc.includes('showBrowseChannels ?'), true);
+  assert.equal(pageSrc.includes('activeConversation &&'), true);
+  assert.equal(pageSrc.includes('useDashboardTheme'), true);
+  assert.equal(pageSrc.includes('data-dashboard-theme'), true);
+  assert.equal(pageSrc.includes('DashboardLightContext.Provider'), true);
+  assert.equal(pageSrc.includes('dashboardTheme={{ light, toggle: toggleTheme }}'), true);
+
+  const modalShellSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/ChatModalShell.tsx'),
+    'utf8'
+  );
+  assert.equal(modalShellSrc.includes('useDashboardLight'), true);
+  assert.equal(modalShellSrc.includes('data-dashboard-theme'), true);
+  assert.equal(modalShellSrc.includes('chat-surface'), true);
+
+  const browseSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/BrowseChannelsModal.tsx'),
+    'utf8'
+  );
+  assert.equal(browseSrc.includes('export function BrowseChannelsView'), true);
+  assert.equal(browseSrc.includes('leaveChannel'), true);
+  assert.equal(browseSrc.includes('recentlyJoined'), true);
+  assert.equal(browseSrc.includes('Open'), true);
+
+  const themeCss = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/dashboard-theme.css'),
+    'utf8'
+  );
+  assert.equal(themeCss.includes('--chat-stage:'), true);
+  assert.equal(themeCss.includes('[data-dashboard-theme] .chat-stage'), true);
+
+  // Verify refreshMembers keeps workspace race isolation and only updates members
+  let memberFetchCount = 0;
+  const deferredMembersA = createDeferred<
+    Array<{ id: string; display_name: string | null; email: string | null }>
+  >();
+  const { state, controller } = createMockWorkspaceHarness({
+    fetchWorkspaceConversations: async () => [],
+    fetchWorkspaceMembers: async (wsId) => {
+      memberFetchCount += 1;
+      if (wsId === 'ws-a' && memberFetchCount === 2) {
+        return deferredMembersA.promise;
+      }
+      return [{ id: `u-${wsId}-${memberFetchCount}`, display_name: `User ${wsId}`, email: null }];
+    },
+    fetchInitialUnreadCounts: async () => ({}),
+  });
+
+  await controller.load('ws-a', 'u-me');
+  assert.deepEqual(
+    state.workspaceMembers.map((m) => m.id),
+    ['u-ws-a-1']
+  );
+
+  // Start slow live member refresh for ws-a, then switch to ws-b before it resolves
+  const inflightRefreshA = controller.refreshMembers('ws-a', 'u-me');
+  await controller.load('ws-b', 'u-me');
+  assert.deepEqual(
+    state.workspaceMembers.map((m) => m.id),
+    ['u-ws-b-3']
+  );
+
+  deferredMembersA.resolve([{ id: 'u-ws-a-stale', display_name: 'Stale', email: null }]);
+  await inflightRefreshA;
+  assert.deepEqual(
+    state.workspaceMembers.map((m) => m.id),
+    ['u-ws-b-3']
+  );
+
+  await controller.refreshMembers('ws-b', 'u-me');
+  assert.deepEqual(
+    state.workspaceMembers.map((m) => m.id),
+    ['u-ws-b-4']
+  );
+});

@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
+  Compass,
   Hash,
   Loader2,
+  Menu,
   MessageSquare,
+  Plus,
   RefreshCw,
   User as UserIcon,
 } from 'lucide-react';
@@ -16,6 +19,9 @@ import MessageItem from './MessageItem';
 
 interface MessageListProps {
   onReply: (message: WorkspaceMessage) => void;
+  onOpenSidebar?: () => void;
+  onOpenBrowseChannels?: () => void;
+  onOpenNewDm?: () => void;
 }
 
 function getDateLabel(isoString: string): string {
@@ -33,7 +39,12 @@ function getDateLabel(isoString: string): string {
   });
 }
 
-export default function MessageList({ onReply }: MessageListProps) {
+export default function MessageList({
+  onReply,
+  onOpenSidebar,
+  onOpenBrowseChannels,
+  onOpenNewDm,
+}: MessageListProps) {
   const {
     messages,
     loadingConversations,
@@ -192,15 +203,47 @@ export default function MessageList({ onReply }: MessageListProps) {
         </div>
       ) : !activeConversation ? (
         <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-          <div className="flex size-12 items-center justify-center rounded-lg border border-white/10 bg-[#0b0b0e] text-neutral-300">
+          <div className="chat-icon-box flex size-12 items-center justify-center rounded-lg border text-neutral-300">
             <MessageSquare className="size-5" />
           </div>
           <h3 className="mt-4 text-base font-semibold tracking-tight text-white">
             No conversation selected
           </h3>
           <p className="mt-1.5 max-w-md text-xs leading-relaxed text-neutral-400">
-            Choose a channel or direct message from the sidebar, or create a new channel to start collaborating.
+            Choose a channel or direct message from the sidebar, or start a new conversation.
           </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            {onOpenSidebar && (
+              <button
+                type="button"
+                onClick={onOpenSidebar}
+                className="chat-secondary-btn inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium lg:hidden"
+              >
+                <Menu className="size-3.5" />
+                <span>Open sidebar</span>
+              </button>
+            )}
+            {onOpenBrowseChannels && (
+              <button
+                type="button"
+                onClick={onOpenBrowseChannels}
+                className="chat-secondary-btn inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium"
+              >
+                <Compass className="size-3.5" />
+                <span>Browse Channels</span>
+              </button>
+            )}
+            {onOpenNewDm && (
+              <button
+                type="button"
+                onClick={onOpenNewDm}
+                className="inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-neutral-200"
+              >
+                <Plus className="size-3.5" />
+                <span>New Message</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : messagesError && messages.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center p-8 text-center">
@@ -222,7 +265,7 @@ export default function MessageList({ onReply }: MessageListProps) {
         </div>
       ) : filteredMessages.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-          <div className="flex size-12 items-center justify-center rounded-lg border border-white/10 bg-[#0b0b0e] text-neutral-300">
+          <div className="chat-icon-box flex size-12 items-center justify-center rounded-lg border text-neutral-300">
             {activeConversation?.type === 'channel' ? (
               <Hash className="size-5" />
             ) : (
@@ -272,7 +315,7 @@ export default function MessageList({ onReply }: MessageListProps) {
                 type="button"
                 disabled={loadingOlderMessages}
                 onClick={() => void handleLoadOlder()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0b0b0e] px-4 py-1.5 text-xs font-medium text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.06] hover:text-white disabled:opacity-50"
+                className="chat-secondary-btn inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium disabled:opacity-50"
               >
                 {loadingOlderMessages && <Loader2 className="size-3.5 animate-spin" />}
                 {loadingOlderMessages ? 'Loading older messages...' : 'Load older messages'}
@@ -302,7 +345,7 @@ export default function MessageList({ onReply }: MessageListProps) {
                     <div className="absolute inset-0 flex items-center">
                       <div className="w-full border-t border-white/[0.06]" />
                     </div>
-                    <span className="relative rounded-full border border-white/10 bg-[#09090c] px-3 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-neutral-400">
+                    <span className="chat-pill relative rounded-full border px-3 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider">
                       {currentDateLabel}
                     </span>
                   </div>
@@ -322,7 +365,7 @@ export default function MessageList({ onReply }: MessageListProps) {
 
       {/* Typing Indicator */}
       {typingNames.length > 0 && (
-        <div className="sticky bottom-2 left-4 mt-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#0c0c10]/95 px-3 py-1 text-xs text-neutral-300 shadow-lg backdrop-blur-md">
+        <div className="chat-popover sticky bottom-2 left-4 mt-3 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs text-neutral-300 shadow-lg backdrop-blur-md">
           <span className="flex gap-1">
             <span className="size-1.5 animate-bounce rounded-full bg-white [animation-delay:-0.3s]" />
             <span className="size-1.5 animate-bounce rounded-full bg-white [animation-delay:-0.15s]" />
@@ -339,7 +382,7 @@ export default function MessageList({ onReply }: MessageListProps) {
         <button
           type="button"
           onClick={() => scrollToBottom(true)}
-          className="fixed bottom-24 right-8 z-30 flex size-9 items-center justify-center rounded-full border border-white/15 bg-[#101015] text-white shadow-xl transition-colors hover:bg-white hover:text-black"
+          className="chat-popover fixed bottom-24 right-8 z-30 flex size-9 items-center justify-center rounded-full border text-white shadow-xl transition-colors hover:bg-white hover:text-black"
           title="Jump to recent messages"
           aria-label="Jump to recent messages"
         >

@@ -298,7 +298,7 @@ export default function MessageComposer({
 
   return (
     <div
-      className={`relative border-t border-white/[0.06] bg-[#08080a] p-3 transition-colors sm:px-5 sm:py-3.5 ${
+      className={`chat-toolbar relative border-t p-3 transition-colors sm:px-5 sm:py-3.5 ${
         isDragging ? 'bg-white/[0.03] ring-1 ring-inset ring-white/30' : ''
       }`}
       onDragOver={(e) => {
@@ -315,7 +315,7 @@ export default function MessageComposer({
       <div className="mx-auto max-w-5xl">
         {/* Replying Banner */}
         {replyingTo && (
-          <div className="mb-2 flex items-center justify-between rounded-md border border-white/10 bg-[#0d0d12] px-3 py-1.5 text-xs text-neutral-300">
+          <div className="chat-card mb-2 flex items-center justify-between rounded-md border px-3 py-1.5 text-xs text-neutral-300">
             <div className="flex min-w-0 items-center gap-2">
               <Reply className="size-3.5 shrink-0 text-neutral-400" />
               <span className="shrink-0 font-semibold text-white">
@@ -343,7 +343,7 @@ export default function MessageComposer({
                 className={`relative flex items-center gap-2 rounded-lg border p-1.5 pr-2.5 text-xs ${
                   item.error
                     ? 'border-red-500/30 bg-red-500/10 text-red-300'
-                    : 'border-white/10 bg-[#0c0c10] text-neutral-200'
+                    : 'chat-card text-neutral-200'
                 }`}
               >
                 {item.isImage && item.previewUrl ? (
@@ -428,7 +428,7 @@ export default function MessageComposer({
         )}
 
         {/* Main Composer Box */}
-        <div className="rounded-xl border border-white/10 bg-[#0c0c10] transition-colors focus-within:border-white/25 focus-within:ring-1 focus-within:ring-white/15">
+        <div className="chat-input-shell rounded-xl border transition-colors">
           <textarea
             ref={textareaRef}
             value={text}

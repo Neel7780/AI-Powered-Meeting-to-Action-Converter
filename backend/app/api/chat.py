@@ -1415,6 +1415,44 @@ def remove_or_leave_channel_member(
 # Phases 2–4: Workspace Search, Group Conversations, and Pinning Endpoints
 # ==============================================================================
 
+_RAW_CONV_ID_RE = re.compile(
+    r"^(?:dm:|gdm:)|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+
+
+def _profile_label(profile: dict | None) -> str | None:
+    if not profile:
+        return None
+    display = str(profile.get("display_name") or "").strip()
+    if display and not _RAW_CONV_ID_RE.match(display):
+        return display
+    email = str(profile.get("email") or "").strip()
+    if "@" in email:
+        local = email.split("@", 1)[0].strip()
+        if local and not _RAW_CONV_ID_RE.match(local):
+            return local
+    return None
+
+
+def _resolve_dm_label(conv: dict, participant_profiles: list[dict], caller_id: str) -> str:
+    topic = str(conv.get("topic") or "").strip()
+    if topic and not _RAW_CONV_ID_RE.match(topic):
+        return topic
+
+    others = [p for p in participant_profiles if str(p.get("id") or "") != str(caller_id)]
+    names = [name for p in others if (name := _profile_label(p))]
+    if names:
+        return ", ".join(names)
+
+    raw_name = str(conv.get("name") or "").strip()
+    if raw_name and not _RAW_CONV_ID_RE.match(raw_name):
+        return raw_name
+
+    is_group = len(others) > 1 or raw_name.lower().startswith("gdm:")
+    return "Group Conversation" if is_group else "Direct Message"
+
+
 def _get_conversation_or_404(db, conversation_id: UUID, caller_id: UUID) -> tuple[dict, UUID, str, bool]:
     """Retrieve conversation (channel or DM) and enforce workspace membership & privacy checks."""
     c_resp = db.table("conversations").select("*").eq("id", str(conversation_id)).execute()
@@ -1484,7 +1522,7 @@ def search_workspace_messages(
         # All public channels in this workspace
         pub_resp = (
             db.table("conversations")
-            .select("id, name, type, is_private")
+            .select("id, name, topic, type, is_private")
             .eq("workspace_id", ws_id_str)
             .eq("type", "channel")
             .eq("is_private", False)
@@ -1504,7 +1542,7 @@ def search_workspace_messages(
         if member_conv_ids:
             p_resp = (
                 db.table("conversations")
-                .select("id, name, type, is_private")
+                .select("id, name, topic, type, is_private")
                 .eq("workspace_id", ws_id_str)
                 .in_("id", member_conv_ids)
                 .execute()
@@ -1547,13 +1585,54 @@ def search_workspace_messages(
         for p in (prof_resp.data or []):
             prof_map[p["id"]] = p
 
+    # Resolve readable DM/group conversation names for search results
+    dm_conv_ids = [
+        cid for cid, c in conv_map.items()
+        if c.get("type") == "dm"
+        and (
+            not str(c.get("topic") or "").strip()
+            or _RAW_CONV_ID_RE.match(str(c.get("topic") or "").strip())
+        )
+    ]
+    dm_profiles_by_conv: dict[str, list[dict]] = {}
+    if dm_conv_ids:
+        dm_m_resp = (
+            db.table("conversation_members")
+            .select("conversation_id, user_id")
+            .in_("conversation_id", dm_conv_ids)
+            .execute()
+        )
+        dm_member_rows = dm_m_resp.data or []
+        dm_user_ids = list({str(r["user_id"]) for r in dm_member_rows if r.get("user_id")})
+        dm_prof_map: dict[str, dict] = {}
+        if dm_user_ids:
+            dm_p_resp = (
+                db.table("profiles")
+                .select("id, display_name, email")
+                .in_("id", dm_user_ids)
+                .execute()
+            )
+            for row in (dm_p_resp.data or []):
+                dm_prof_map[str(row["id"])] = row
+        for row in dm_member_rows:
+            cid_key = str(row["conversation_id"])
+            uid_key = str(row["user_id"])
+            if uid_key in dm_prof_map:
+                dm_profiles_by_conv.setdefault(cid_key, []).append(dm_prof_map[uid_key])
+            else:
+                dm_profiles_by_conv.setdefault(cid_key, []).append({"id": uid_key})
+
     results = []
     for m in raw_msgs:
         cid = str(m["conversation_id"])
         conv_info = conv_map.get(cid, {})
         sender_info = prof_map.get(m["sender_id"], {})
         s_name = sender_info.get("display_name") or (sender_info.get("email", "").split("@")[0] if sender_info.get("email") else "User")
-        c_name = conv_info.get("name") or ("Direct Message" if conv_info.get("type") == "dm" else "channel")
+        if conv_info.get("type") == "dm":
+            c_name = _resolve_dm_label(conv_info, dm_profiles_by_conv.get(cid, []), caller_id_str)
+        else:
+            raw_chan_name = str(conv_info.get("name") or "").strip()
+            c_name = raw_chan_name if raw_chan_name and not _RAW_CONV_ID_RE.match(raw_chan_name) else "channel"
         results.append(
             ChatMessageSearchResult(
                 id=UUID(m["id"]),
@@ -1614,6 +1693,47 @@ def create_group_conversation(
 
     group_name = f"gdm:{uuid4().hex[:16]}"
     custom_topic = payload.name.strip() if payload.name and payload.name.strip() else None
+    target_member_set = set(all_member_ids)
+
+    # Prevent duplicate group DMs for the exact same set of participants in this workspace
+    existing_dms_resp = (
+        db.table("conversations")
+        .select("id, workspace_id, type, name, topic, is_private, created_by, created_at")
+        .eq("workspace_id", ws_id_str)
+        .eq("type", "dm")
+        .execute()
+    )
+    existing_dm_rows = existing_dms_resp.data or []
+    if existing_dm_rows:
+        existing_dm_ids = [str(r["id"]) for r in existing_dm_rows]
+        existing_cm_resp = (
+            db.table("conversation_members")
+            .select("conversation_id, user_id")
+            .in_("conversation_id", existing_dm_ids)
+            .execute()
+        )
+        members_by_conv: dict[str, set[str]] = {}
+        for row in (existing_cm_resp.data or []):
+            members_by_conv.setdefault(str(row["conversation_id"]), set()).add(str(row["user_id"]))
+        for existing_conv in existing_dm_rows:
+            cid_existing = str(existing_conv["id"])
+            if members_by_conv.get(cid_existing) == target_member_set:
+                p_resp = (
+                    db.table("profiles")
+                    .select("id, display_name, email")
+                    .in_("id", all_member_ids)
+                    .execute()
+                )
+                return GroupConversationResponse(
+                    id=UUID(cid_existing),
+                    workspace_id=workspace_id,
+                    type="dm",
+                    name=_resolve_dm_label(existing_conv, p_resp.data or [], str(user.id)),
+                    is_private=True,
+                    participant_ids=[UUID(uid) for uid in all_member_ids],
+                    created_by=UUID(str(existing_conv.get("created_by") or user.id)),
+                    created_at=existing_conv["created_at"],
+                )
 
     # Insert conversation
     c_resp = (
@@ -1643,11 +1763,23 @@ def create_group_conversation(
     ]
     db.table("conversation_members").insert(member_rows).execute()
 
+    p_resp = (
+        db.table("profiles")
+        .select("id, display_name, email")
+        .in_("id", all_member_ids)
+        .execute()
+    )
+    resolved_name = _resolve_dm_label(
+        {"topic": custom_topic, "name": group_name},
+        p_resp.data or [],
+        str(user.id),
+    )
+
     return GroupConversationResponse(
         id=UUID(conv_id),
         workspace_id=workspace_id,
         type="dm",
-        name=custom_topic or group_name,
+        name=resolved_name,
         is_private=True,
         participant_ids=[UUID(uid) for uid in all_member_ids],
         created_by=user.id,

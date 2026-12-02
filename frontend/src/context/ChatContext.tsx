@@ -124,6 +124,7 @@ interface ChatContextType {
   retryLoadMentionNotifications: () => Promise<void>;
   sendTypingIndicator: () => void;
   refreshConversations: () => Promise<void>;
+  refreshMembers: () => Promise<void>;
 }
 
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
@@ -514,6 +515,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     getWorkspaceController,
     loadMentionNotificationsForActiveWorkspace,
   ]);
+
+  const refreshMembers = useCallback(async () => {
+    await getWorkspaceController().refreshMembers(currentWorkspace?.id, user?.id);
+  }, [currentWorkspace?.id, user?.id, getWorkspaceController]);
 
   useEffect(() => {
     const wsId = currentWorkspace?.id;
@@ -1539,11 +1544,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (!user) return;
     await chatService.leaveChannel(conversationId, user.id);
     await loadWorkspaceData();
-    const general = conversations.find((c) => c.name === 'general' && c.id !== conversationId);
+    const currentList = conversationsRef.current;
+    const general = currentList.find((c) => c.name === 'general' && c.id !== conversationId);
     if (general) {
       selectActiveConversation(general.id);
     } else {
-      const remaining = conversations.find((c) => c.id !== conversationId);
+      const remaining = currentList.find((c) => c.id !== conversationId);
       selectActiveConversation(remaining ? remaining.id : null);
     }
   };
@@ -1643,6 +1649,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         retryLoadMentionNotifications: loadMentionNotificationsForActiveWorkspace,
         sendTypingIndicator,
         refreshConversations: loadWorkspaceData,
+        refreshMembers,
       }}
     >
       {children}
