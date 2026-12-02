@@ -100,7 +100,8 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
     ]
 
     meetings_mock_data = [
-        {"id": meeting_id, "title": "Sprint 2 Kickoff", "starts_at": (now - timedelta(days=6)).isoformat()}
+        {"id": meeting_id, "title": "Sprint 2 Kickoff", "starts_at": (now - timedelta(days=6)).isoformat(),
+         "visibility": "workspace", "lifecycle": "active"}
     ]
 
     with patch("app.core.deps.get_supabase_client") as mock_role_db, \
@@ -116,12 +117,12 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
         def mock_table(name: str):
             table_mock = table_mocks.setdefault(name, MagicMock())
             if name == "tasks":
-                query = table_mock.select.return_value.eq.return_value.gte.return_value
+                query = table_mock.select.return_value.eq.return_value.in_.return_value.gte.return_value
                 query.order.return_value.range.return_value.execute.return_value.data = tasks_mock_data
                 lookup = table_mock.select.return_value.eq.return_value.in_.return_value
                 lookup.execute.return_value.data = [{"id": "earlier-task", "title": "Review database design"}]
             elif name == "meetings":
-                m_mock = table_mock.select.return_value.eq.return_value.order.return_value.limit.return_value
+                m_mock = table_mock.select.return_value.eq.return_value.order.return_value.range.return_value
                 m_mock.execute.return_value = MagicMock(data=meetings_mock_data)
             elif name == "workspace_members":
                 members_query = table_mock.select.return_value.eq.return_value.order.return_value
@@ -186,10 +187,10 @@ def test_get_analytics_as_member_restricts_employee_evaluations():
         def mock_table(name: str):
             table_mock = MagicMock()
             if name == "tasks":
-                t_mock = table_mock.select.return_value.eq.return_value.gte.return_value
+                t_mock = table_mock.select.return_value.eq.return_value.in_.return_value.gte.return_value
                 t_mock.order.return_value.range.return_value.execute.return_value.data = []
             elif name == "meetings":
-                m_mock = table_mock.select.return_value.eq.return_value.order.return_value.limit.return_value
+                m_mock = table_mock.select.return_value.eq.return_value.order.return_value.range.return_value
                 m_mock.execute.return_value = MagicMock(data=[])
             return table_mock
 
@@ -221,27 +222,72 @@ def test_get_analytics_non_member_returns_404():
     app.dependency_overrides.clear()
 
 
-def test_get_analytics_counts_tasks_across_paginated_results():
-    workspace_id = str(uuid4())
+@pytest.mark.parametrize("access", ["none", "participant", "organiser", "assignee"])
+def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
+    workspace_id, public_id, private_id = (str(uuid4()) for _ in range(3))
+    caller = mock_user_member()
+    meeting_defaults = {"lifecycle": "active", "organiser_id": str(uuid4())}
+    public = dict(meeting_defaults, id=public_id, visibility="workspace", title="Public planning")
+    private = dict(
+        meeting_defaults, id=private_id, visibility="private", title="Private planning",
+        starts_at="2026-01-01T00:00:00Z",
+    )
+    if access == "organiser":
+        private["organiser_id"] = str(caller.id)
     tasks = [
-        {"id": str(index), "status": "done" if index == 200 else "todo"}
-        for index in range(201)
+        {"id": f"{index:03}", "status": "todo", "meeting_id": public_id}
+        for index in range(200)
     ]
+    tasks[0].update(blocked_by="201", title="Public blocker")
+    tasks.extend([
+        {"id": "200", "status": "done", "meeting_id": public_id},
+        {"id": "201", "status": "blocked", "meeting_id": private_id, "title": "Private blocker"},
+    ])
 
-    with patch.dict(app.dependency_overrides, {get_current_user: mock_user_member}), \
+    def paged_query(rows):
+        query = MagicMock()
+        query.range.side_effect = lambda start, end: MagicMock(
+            **{"execute.return_value.data": rows[start:end + 1]}
+        )
+        return query
+
+    with patch.dict(app.dependency_overrides, {get_current_user: lambda: caller}), \
          patch("app.api.analytics.require_role", return_value="member"), \
          patch("app.api.analytics.get_supabase_client") as mock_db_getter:
-        tables = {name: MagicMock() for name in ("tasks", "meetings")}
+        tables = {name: MagicMock() for name in ("tasks", "meetings", "meeting_participants")}
         mock_db_getter.return_value.table.side_effect = tables.__getitem__
-        task_query = tables["tasks"].select.return_value.eq.return_value.order.return_value
-        task_query.range.side_effect = lambda start, end: MagicMock(
-            **{"execute.return_value.data": tasks[start:end + 1]}
-        )
-        meeting_query = tables["meetings"].select.return_value.eq.return_value.order.return_value
-        meeting_query.limit.return_value.execute.return_value.data = []
+        meeting_query = tables["meetings"].select.return_value.eq.return_value
+        meeting_query.order.return_value = paged_query([public, private])
+        meeting_query.eq.return_value.order.return_value = paged_query([private])
 
-        response = client.get(f"/api/workspaces/{workspace_id}/analytics?timeframe=all")
+        participants = tables["meeting_participants"].select.return_value.eq.return_value.in_.return_value
+        participants.execute.return_value.data = [{"meeting_id": private_id}] if access == "participant" else []
 
-    assert response.status_code == 200
-    assert response.json()["kpis"]["total_tasks"] == 201
+        def scope_tasks(column, ids):
+            assert column == "meeting_id"
+            scoped = MagicMock()
+            scoped.order.return_value = paged_query([task for task in tasks if task["meeting_id"] in ids])
+            return scoped
+
+        task_query = tables["tasks"].select.return_value.eq.return_value
+        task_query.in_.side_effect = scope_tasks
+        assignments = task_query.eq.return_value.in_.return_value
+        assignments.order.return_value = paged_query([{"meeting_id": private_id}] if access == "assignee" else [])
+
+        endpoint = f"/api/workspaces/{workspace_id}/analytics?timeframe=all"
+        response = client.get(endpoint)
+        filtered = client.get(f"{endpoint}&meeting_id={private_id}")
+
+    assert response.status_code == filtered.status_code == 200
     assert response.json()["kpis"]["completed_tasks"] == 1
+    if access == "none":
+        assert response.json()["kpis"]["total_tasks"] == 201
+        assert "Private" not in response.text
+        assert filtered.json()["kpis"]["total_tasks"] == 0
+        assert filtered.json()["meeting_yield"] == []
+    else:
+        assert response.json()["kpis"]["total_tasks"] == 202
+        assert "Private planning" in response.text
+        assert "Private blocker" in response.text
+        assert filtered.json()["kpis"]["total_tasks"] == 1
+        assert [item["meeting_id"] for item in filtered.json()["meeting_yield"]] == [private_id]
