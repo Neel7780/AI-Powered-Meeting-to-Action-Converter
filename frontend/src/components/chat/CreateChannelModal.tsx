@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Hash, Lock, X, Loader2 } from 'lucide-react';
 
 import { useChat } from '../../context/ChatContext';
+import ChatModalShell from './ChatModalShell';
 
 interface CreateChannelModalProps {
   isOpen: boolean;
@@ -20,8 +21,6 @@ export default function CreateChannelModal({
   const [isPrivate, setIsPrivate] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-
-  if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,17 +56,13 @@ export default function CreateChannelModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Create a channel"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-      onClick={onClose}
+    <ChatModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="Create a channel"
+      maxWidthClass="max-w-md"
+      containerClassName="p-6"
     >
-      <div
-        className="w-full max-w-md rounded-xl border border-white/12 bg-[#0b0b0e] p-6 text-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5">
           <div className="flex items-center gap-2.5">
             <div className="flex size-8 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-neutral-300">
@@ -170,7 +165,6 @@ export default function CreateChannelModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </ChatModalShell>
   );
 }

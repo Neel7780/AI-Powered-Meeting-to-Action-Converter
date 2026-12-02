@@ -3,6 +3,7 @@ import { Hash, Lock, X, Loader2, AlertCircle } from 'lucide-react';
 
 import { useChat } from '../../context/ChatContext';
 import type { Conversation } from '../../types/chat';
+import ChatModalShell from './ChatModalShell';
 
 interface EditChannelModalProps {
   isOpen: boolean;
@@ -35,8 +36,6 @@ export default function EditChannelModal({
       setError(null);
     }
   }, [isOpen, channel]);
-
-  if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,17 +78,14 @@ export default function EditChannelModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Channel Settings"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-      onClick={onClose}
+    <ChatModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="Channel Settings"
+      maxWidthClass="max-w-lg"
+      containerClassName="p-6"
+      disableClose={loading}
     >
-      <div
-        className="w-full max-w-lg rounded-xl border border-white/12 bg-[#0b0b0e] p-6 text-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.08] pb-4">
           <div className="flex items-center gap-2.5">
@@ -242,7 +238,6 @@ export default function EditChannelModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </ChatModalShell>
   );
 }

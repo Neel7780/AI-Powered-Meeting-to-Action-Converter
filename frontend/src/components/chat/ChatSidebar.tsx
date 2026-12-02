@@ -24,9 +24,11 @@ import BrowseChannelsModal from './BrowseChannelsModal';
 interface ChatSidebarProps {
   onSelectConversation?: () => void;
   onOpenSearch?: () => void;
+  onOpenBrowseChannels?: () => void;
+  onOpenCreateChannel?: () => void;
 }
 
-export default function ChatSidebar({ onSelectConversation, onOpenSearch }: ChatSidebarProps) {
+export default function ChatSidebar({ onSelectConversation, onOpenSearch, onOpenBrowseChannels, onOpenCreateChannel }: ChatSidebarProps) {
   const { user } = useAuth();
   const { currentWorkspace, currentRole } = useWorkspace();
   const {
@@ -178,7 +180,7 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch }: Chat
                 <div className="flex items-center gap-0.5">
                   <button
                     type="button"
-                    onClick={() => setShowBrowseChannelsModal(true)}
+                    onClick={onOpenBrowseChannels ?? (() => setShowBrowseChannelsModal(true))}
                     className="rounded p-1 text-neutral-500 transition-colors hover:bg-white/[0.06] hover:text-white"
                     title="Browse Public Channels"
                     aria-label="Browse Public Channels"
@@ -187,7 +189,7 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch }: Chat
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowCreateChannelModal(true)}
+                    onClick={onOpenCreateChannel ?? (() => setShowCreateChannelModal(true))}
                     className="rounded p-1 text-neutral-500 transition-colors hover:bg-white/[0.06] hover:text-white"
                     title="Create Channel"
                     aria-label="Create Channel"
@@ -260,7 +262,7 @@ export default function ChatSidebar({ onSelectConversation, onOpenSearch }: Chat
 
                   <button
                     type="button"
-                    onClick={() => setShowBrowseChannelsModal(true)}
+                    onClick={onOpenBrowseChannels ?? (() => setShowBrowseChannelsModal(true))}
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-neutral-500 transition-colors hover:bg-white/[0.04] hover:text-neutral-200"
                   >
                     <Compass className="size-3.5 text-neutral-500" />
