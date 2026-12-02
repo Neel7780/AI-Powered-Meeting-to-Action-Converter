@@ -12,6 +12,7 @@ export interface KanbanColumnProps {
   onDropTask: (taskId: string, targetStatus: TaskStatus) => Promise<void> | void;
   onOpenDependencyModal?: (task: KanbanTaskItem) => void;
   onOpenPrereqDialog?: (task: KanbanTaskItem) => void;
+  onRunGitHubAgent?: (task: KanbanTaskItem) => void;
   updatingTaskIds?: Set<string>;
 }
 
@@ -60,6 +61,7 @@ export const KanbanColumn: React.FC<KanbanColumnProps> = ({
   onDropTask,
   onOpenDependencyModal,
   onOpenPrereqDialog,
+  onRunGitHubAgent,
   updatingTaskIds = new Set(),
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
@@ -125,6 +127,7 @@ export const KanbanColumn: React.FC<KanbanColumnProps> = ({
             onStatusChange={canMoveTask(task) ? onStatusChange : undefined}
             onOpenDependencyModal={onOpenDependencyModal}
             onOpenPrereqDialog={onOpenPrereqDialog}
+            onRunGitHubAgent={onRunGitHubAgent}
             isUpdating={updatingTaskIds.has(task.id)}
           />
         ))}

@@ -612,6 +612,7 @@ export const reviewApi = {
             else if (item.review_status === 'rejected') status = 'rejected';
 
             const assignee = members.find(m => m.user_id === item.owner_user_id || m.id === item.owner_user_id) || null;
+            const executionType: 'human' | 'agent' = item.owner_name === 'AI Agent' ? 'agent' : 'human';
             const dueDate = item.deadline_utc
               ? new Intl.DateTimeFormat('sv-SE', { timeZone: item.deadline_timezone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(item.deadline_utc))
               : null;
@@ -632,6 +633,8 @@ export const reviewApi = {
               assignee_id: item.owner_user_id || assignee?.user_id || null,
               assignee,
               blocked_by_id: blockedById,
+              execution_type: executionType,
+              github_repository_id: item.github_repository_id ?? null,
               status,
               confidence_score: item.confidence !== null && item.confidence !== undefined ? Number(item.confidence) : 0.9,
               transcript_timestamp: timestamp,
@@ -713,6 +716,9 @@ export const reviewApi = {
       if (i.execution_type) {
         payloadItem.execution_type = i.execution_type;
       }
+      if (i.execution_type === 'agent' && i.github_repository_id) {
+        payloadItem.github_repository_id = i.github_repository_id;
+      }
 
       if (i.due_date !== i.extracted_due_date) {
         if (i.due_date) {
@@ -757,14 +763,32 @@ export const reviewApi = {
     workspaceId: string,
     taskId: string,
     blockedById: string | null,
-    executionType?: 'human' | 'agent'
+    executionType?: 'human' | 'agent',
+    githubRepositoryId?: number | null
   ): Promise<any> {
     if (!isSupabaseConfigured || !isValidUuid(workspaceId) || !isValidUuid(taskId)) {
-      return { id: taskId, blocked_by: blockedById, status: blockedById ? 'blocked' : 'todo' };
+      return {
+        id: taskId,
+        blocked_by: blockedById,
+        status: blockedById ? 'blocked' : 'todo',
+        execution_type: executionType || 'human',
+        github_repository_id: githubRepositoryId ?? null,
+      };
     }
     return patchApi(`/api/workspaces/${workspaceId}/tasks/${taskId}/dependency`, {
       blocked_by: isValidUuid(blockedById) ? blockedById : null,
       execution_type: executionType || null,
+      github_repository_id: githubRepositoryId ?? null,
+    });
+  },
+
+  async runTaskGitHubAgent(
+    workspaceId: string,
+    taskId: string,
+    repositoryId?: number | null
+  ): Promise<any> {
+    return postApi(`/api/workspaces/${workspaceId}/tasks/${taskId}/run-github-agent`, {
+      repository_id: repositoryId ?? null,
     });
   },
 

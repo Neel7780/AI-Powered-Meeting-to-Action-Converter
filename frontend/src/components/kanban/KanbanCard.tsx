@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertCircle, Quote, ChevronDown, CheckCircle2, Clock, Link as LinkIcon, Bot, GitFork, MessageSquare } from 'lucide-react';
+import { AlertCircle, Quote, ChevronDown, CheckCircle2, Clock, Link as LinkIcon, Bot, ExternalLink, GitFork, GitPullRequest, MessageSquare } from 'lucide-react';
 import { WhatsAppShareButton } from './WhatsAppShareButton';
 
 export type TaskStatus = 'todo' | 'in_progress' | 'blocked' | 'done';
@@ -30,6 +30,9 @@ export interface KanbanTaskItem {
   status: TaskStatus;
   blocked_by?: string | null;
   execution_type?: 'human' | 'agent';
+  github_repository_id?: number | null;
+  github_pr_url?: string | null;
+  agent_run_status?: string | null;
   source_excerpt: string;
   external_owner_label?: string | null;
   created_by?: string;
@@ -50,6 +53,7 @@ export interface KanbanCardProps {
   onStatusChange?: (taskId: string, newStatus: TaskStatus) => Promise<void> | void;
   onOpenDependencyModal?: (task: KanbanTaskItem) => void;
   onOpenPrereqDialog?: (task: KanbanTaskItem) => void;
+  onRunGitHubAgent?: (task: KanbanTaskItem) => void;
   onDragStart?: (taskId: string) => void;
   onDragEnd?: () => void;
   isUpdating?: boolean;
@@ -94,6 +98,7 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
   onStatusChange,
   onOpenDependencyModal,
   onOpenPrereqDialog,
+  onRunGitHubAgent,
   onDragStart,
   onDragEnd,
   isUpdating = false,
@@ -185,6 +190,21 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
               Agent
             </span>
           ) : null}
+
+          {task.github_pr_url && (
+            <a
+              href={task.github_pr_url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              title="Open linked GitHub Pull Request"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800/40 font-medium"
+            >
+              <GitPullRequest className="size-3" />
+              <span>PR</span>
+              <ExternalLink className="size-2.5" />
+            </a>
+          )}
 
           {/* Blocked by indicator with tooltip & modal trigger */}
           {task.blocked_by && (
@@ -306,6 +326,22 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
             >
               <MessageSquare className="size-3 text-indigo-600 dark:text-indigo-400" />
               <span>Prereqs</span>
+            </button>
+          )}
+
+          {task.execution_type === 'agent' && onRunGitHubAgent && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRunGitHubAgent(task);
+              }}
+              title="Run AI GitHub Agent for this task"
+              aria-label="Run GitHub Agent"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200/80 transition-colors dark:bg-purple-950/40 dark:hover:bg-purple-950/70 dark:text-purple-300 dark:border-purple-800/60"
+            >
+              <Bot className="size-3" />
+              <span>Run GitHub</span>
             </button>
           )}
 

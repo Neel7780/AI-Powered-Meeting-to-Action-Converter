@@ -19,7 +19,13 @@ export interface TaskDependencyModalProps {
   onClose: () => void;
   task: KanbanTaskItem | null;
   allTasks: KanbanTaskItem[];
-  onUpdateDependency: (taskId: string, blockedById: string | null, executionType?: 'human' | 'agent') => Promise<void> | void;
+  githubRepositories?: Array<{ repository_id: number; full_name: string }>;
+  onUpdateDependency: (
+    taskId: string,
+    blockedById: string | null,
+    executionType?: 'human' | 'agent',
+    githubRepositoryId?: number | null
+  ) => Promise<void> | void;
   onStatusChange?: (taskId: string, newStatus: TaskStatus) => Promise<void> | void;
   onOpenPrereqDialog?: (task: KanbanTaskItem) => void;
 }
@@ -29,11 +35,12 @@ export const TaskDependencyModal: React.FC<TaskDependencyModalProps> = (props) =
   return <TaskDependencyContent key={props.task.id} {...props} task={props.task} />;
 };
 
-function TaskDependencyContent({ onClose, task, allTasks, onUpdateDependency, onStatusChange, onOpenPrereqDialog }: TaskDependencyModalProps & { task: KanbanTaskItem }) {
+function TaskDependencyContent({ onClose, task, allTasks, githubRepositories = [], onUpdateDependency, onStatusChange, onOpenPrereqDialog }: TaskDependencyModalProps & { task: KanbanTaskItem }) {
   const [selectedBlockedBy, setSelectedBlockedBy] = useState<string>(task.blocked_by || '');
   const [executionType, setExecutionType] = useState<'human' | 'agent'>(
     task.execution_type === 'agent' ? 'agent' : 'human'
   );
+  const [githubRepoId, setGithubRepoId] = useState<number | null>(task.github_repository_id ?? null);
   const [isSaving, setIsSaving] = useState(false);
 
   // 1. Current blocking task (Prerequisite)
@@ -70,7 +77,7 @@ function TaskDependencyContent({ onClose, task, allTasks, onUpdateDependency, on
     setIsSaving(true);
     try {
       const newBlockedBy = selectedBlockedBy ? selectedBlockedBy : null;
-      await onUpdateDependency(task.id, newBlockedBy, executionType);
+      await onUpdateDependency(task.id, newBlockedBy, executionType, executionType === 'agent' ? githubRepoId : null);
       onClose();
     } finally {
       setIsSaving(false);
@@ -81,7 +88,7 @@ function TaskDependencyContent({ onClose, task, allTasks, onUpdateDependency, on
     setIsSaving(true);
     try {
       setSelectedBlockedBy('');
-      await onUpdateDependency(task.id, null, executionType);
+      await onUpdateDependency(task.id, null, executionType, executionType === 'agent' ? githubRepoId : null);
       onClose();
     } finally {
       setIsSaving(false);
@@ -209,6 +216,26 @@ function TaskDependencyContent({ onClose, task, allTasks, onUpdateDependency, on
                 </div>
               </button>
             </div>
+            {executionType === 'agent' && githubRepositories.length > 0 && (
+              <div className="mt-3">
+                <label htmlFor="agent-repo-select" className="block text-[11px] font-medium text-slate-600 dark:text-neutral-300 mb-1">
+                  Target GitHub Repository (Optional)
+                </label>
+                <select
+                  id="agent-repo-select"
+                  value={githubRepoId ?? ''}
+                  onChange={(e) => setGithubRepoId(e.target.value ? Number(e.target.value) : null)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 focus:border-purple-500 focus:outline-none dark:border-white/15 dark:bg-[#141418] dark:text-white"
+                >
+                  <option value="">-- Choose when running GitHub Agent --</option>
+                  {githubRepositories.map((repo) => (
+                    <option key={repo.repository_id} value={repo.repository_id}>
+                      {repo.full_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* 2. Prerequisite Dependency Selector (Blocked By) */}

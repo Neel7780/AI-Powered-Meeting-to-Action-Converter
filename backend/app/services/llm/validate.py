@@ -12,6 +12,7 @@ from app.utils.dates import to_utc
 MIN_CONFIDENCE = 0.70
 
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
+_AI_OWNER_NAMES = {"ai", "ai agent", "copilot", "ai copilot", "agent", "bot"}
 
 
 def normalise(text: str) -> str:
@@ -57,7 +58,15 @@ def validate_items(
         )
 
         owner_user_id = roster_refs.get(item.owner_ref) if item.owner_ref else None
-        if item.type == "action" and item.owner_name and roster_names:
+        owner_name = item.owner_name
+        is_ai_agent = (
+            item.type == "action"
+            and owner_user_id is None
+            and bool(owner_name and normalise(owner_name).casefold() in _AI_OWNER_NAMES)
+        )
+        if is_ai_agent:
+            owner_name = "AI Agent"
+        elif item.type == "action" and item.owner_name and roster_names:
             name = normalise(item.owner_name).casefold()
             matches = [ref for ref, full_name in roster_names.items()
                        if name == normalise(full_name).casefold()
@@ -80,7 +89,7 @@ def validate_items(
         if item.type == "action":
             flagged = (
                 flagged
-                or owner_user_id is None  # nobody named, an external person, or an unknown ref
+                or (owner_user_id is None and not is_ai_agent)  # nobody named, an external person, or an unknown ref
                 or deadline is None
                 or _low(owner_conf)
                 or deadline < meeting_starts_at
@@ -100,7 +109,7 @@ def validate_items(
         rows.append({
             "type": item.type,
             "task": task,
-            "owner_name": item.owner_name,
+            "owner_name": owner_name,
             "owner_user_id": owner_user_id,
             "owner_confidence": owner_conf,
             "deadline_raw": item.deadline_raw,

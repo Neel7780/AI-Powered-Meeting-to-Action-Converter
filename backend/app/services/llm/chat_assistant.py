@@ -1,5 +1,6 @@
 """Grounded Chatbot Service for Meeting & Task Intelligence."""
 
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -22,7 +23,12 @@ from app.services.llm.bedrock import (
     create_copilot_model,
     create_copilot_stream_model,
 )
-from app.services.llm.workspace_chat import reserve_chat_turn
+from app.services.llm.workspace_chat import (
+    format_summary_block,
+    reserve_chat_turn,
+    sanitize_summary_text,
+    update_conversation_summary,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -899,8 +905,10 @@ def answer_workspace_chat(
     workspace_id: UUID,
     user_id: UUID,
     query: str,
-    history: list[ChatMessage],
-    meeting_id: UUID | None = None
+    history: Sequence[ChatMessage],
+    meeting_id: UUID | None = None,
+    summary: str | None = None,
+    overflow_history: Sequence[ChatMessage] = (),
 ) -> ChatResponse:
     """Main entrypoint for grounded chatbot queries."""
     db = get_supabase_client()
@@ -922,24 +930,34 @@ def answer_workspace_chat(
             answer="No accessible meetings or transcripts found in this workspace.",
             citations=[],
             suggested_followups=["Create a meeting and upload a transcript to get started."],
-            meeting_context_count=0
+            meeting_context_count=0,
+            conversation_summary=sanitize_summary_text(summary),
         )
 
     if not bedrock_is_configured():
-        return _build_fallback_answer(query, meetings, tasks, extracted_items)
+        fallback = _build_fallback_answer(query, meetings, tasks, extracted_items)
+        if isinstance(fallback, ChatResponse):
+            fallback.conversation_summary = sanitize_summary_text(summary)
+        return fallback
 
     context_xml = _cap_context_xml(
         _build_context_xml(meetings, tasks, extracted_items, transcripts, query=query)
     )
     if context_xml is None:
-        return _build_fallback_answer(query, meetings, tasks, extracted_items)
+        fallback = _build_fallback_answer(query, meetings, tasks, extracted_items)
+        if isinstance(fallback, ChatResponse):
+            fallback.conversation_summary = sanitize_summary_text(summary)
+        return fallback
 
-    messages = _prepare_chat_messages(context_xml, query, history, system_prompt=CHAT_SYSTEM_PROMPT)
+    reserve_chat_turn(workspace_id, user_id)
+    effective_summary = update_conversation_summary(summary, overflow_history)
+    summary_block = format_summary_block(effective_summary)
+    system_prompt = f"{CHAT_SYSTEM_PROMPT}\n\n{summary_block}" if summary_block else CHAT_SYSTEM_PROMPT
+    messages = _prepare_chat_messages(context_xml, query, list(history), system_prompt=system_prompt)
 
     started_time = time.monotonic()
     payload_hash = hashlib.sha256("\n".join(str(m.content) for m in messages).encode()).hexdigest()
 
-    reserve_chat_turn(workspace_id, user_id)
     try:
         structured_llm = create_copilot_model(StructuredChatOutput, include_raw=True)
         result = structured_llm.invoke(messages)
@@ -977,20 +995,26 @@ def answer_workspace_chat(
             answer=output.answer,
             citations=citations,
             suggested_followups=output.suggested_followups or list(DEFAULT_CHAT_FOLLOWUPS),
-            meeting_context_count=len(meetings)
+            meeting_context_count=len(meetings),
+            conversation_summary=effective_summary,
         )
 
     except Exception as exc:
         logger.warning("Bedrock chatbot call failed, switching to rule-based fallback: %s", type(exc).__name__)
-        return _build_fallback_answer(query, meetings, tasks, extracted_items)
+        fallback = _build_fallback_answer(query, meetings, tasks, extracted_items)
+        if isinstance(fallback, ChatResponse):
+            fallback.conversation_summary = effective_summary
+        return fallback
 
 
 def stream_workspace_chat(
     workspace_id: UUID,
     user_id: UUID,
     query: str,
-    history: list[ChatMessage],
+    history: Sequence[ChatMessage],
     meeting_id: UUID | None = None,
+    summary: str | None = None,
+    overflow_history: Sequence[ChatMessage] = (),
 ) -> Iterator[dict[str, Any]]:
     """Stream grounded chatbot answer tokens progressively followed by a final ChatResponse."""
     db = get_supabase_client()
@@ -1013,24 +1037,26 @@ def stream_workspace_chat(
             citations=[],
             suggested_followups=["Create a meeting and upload a transcript to get started."],
             meeting_context_count=0,
+            conversation_summary=sanitize_summary_text(summary),
         ))
         return
 
     if not bedrock_is_configured():
-        yield from _emit_progressive_fallback(_build_fallback_answer(query, meetings, tasks, extracted_items))
+        fallback = _build_fallback_answer(query, meetings, tasks, extracted_items)
+        if isinstance(fallback, ChatResponse):
+            fallback.conversation_summary = sanitize_summary_text(summary)
+        yield from _emit_progressive_fallback(fallback)
         return
 
     context_xml = _cap_context_xml(
         _build_context_xml(meetings, tasks, extracted_items, transcripts, query=query)
     )
     if context_xml is None:
-        yield from _emit_progressive_fallback(_build_fallback_answer(query, meetings, tasks, extracted_items))
+        fallback = _build_fallback_answer(query, meetings, tasks, extracted_items)
+        if isinstance(fallback, ChatResponse):
+            fallback.conversation_summary = sanitize_summary_text(summary)
+        yield from _emit_progressive_fallback(fallback)
         return
-
-    messages = _prepare_chat_messages(context_xml, query, history, system_prompt=STREAM_CHAT_SYSTEM_PROMPT)
-
-    started_time = time.monotonic()
-    payload_hash = hashlib.sha256("\n".join(str(m.content) for m in messages).encode()).hexdigest()
 
     guard_len = len(METADATA_MARKER) + 2
     pending_buf = ""
@@ -1040,6 +1066,14 @@ def stream_workspace_chat(
     usage: dict[str, Any] = {}
 
     reserve_chat_turn(workspace_id, user_id)
+    effective_summary = update_conversation_summary(summary, overflow_history)
+    summary_block = format_summary_block(effective_summary)
+    stream_prompt = f"{STREAM_CHAT_SYSTEM_PROMPT}\n\n{summary_block}" if summary_block else STREAM_CHAT_SYSTEM_PROMPT
+    messages = _prepare_chat_messages(context_xml, query, list(history), system_prompt=stream_prompt)
+
+    started_time = time.monotonic()
+    payload_hash = hashlib.sha256("\n".join(str(m.content) for m in messages).encode()).hexdigest()
+
     try:
         model = create_copilot_stream_model(temperature=0.1)
         for chunk in model.stream(messages):
@@ -1094,11 +1128,14 @@ def stream_workspace_chat(
                 citations=citations,
                 suggested_followups=followups,
                 meeting_context_count=len(meetings),
+                conversation_summary=effective_summary,
             ),
         }
     except Exception as exc:
         logger.warning("Streaming chatbot call failed, switching to fallback: %s", type(exc).__name__)
         fallback = _build_fallback_answer(query, meetings, tasks, extracted_items)
+        if isinstance(fallback, ChatResponse):
+            fallback.conversation_summary = effective_summary
         if visible_parts:
             yield {"type": "done", "response": fallback}
         else:
