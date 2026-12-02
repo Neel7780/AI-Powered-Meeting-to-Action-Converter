@@ -17,14 +17,17 @@ from postgrest.exceptions import APIError
 from app.core.config import settings
 from app.core.supabase import get_supabase_client
 
-# Only metadata is implemented. Adding an action requires its own checked operation.
+# Adding an action requires its own checked operation.
 ACTIONS = {
     "read_repository": {
         "label": "Read repository details", "implemented": True, "permission": "metadata", "mode": "read"
     },
-    "read_issues": {"label": "Read issues", "implemented": False, "permission": "issues", "mode": "read"},
-    "create_issues": {"label": "Create issues", "implemented": False, "permission": "issues", "mode": "write"},
-    "comment": {"label": "Comment on issues", "implemented": False, "permission": "issues", "mode": "write"},
+    "read_issues": {"label": "Read issues", "implemented": True, "permission": "issues", "mode": "read"},
+    "read_pull_requests": {
+        "label": "Read pull requests", "implemented": True, "permission": "pull_requests", "mode": "read"
+    },
+    "create_issues": {"label": "Create issues", "implemented": True, "permission": "issues", "mode": "write"},
+    "comment": {"label": "Comment on issues", "implemented": True, "permission": "issues", "mode": "write"},
     "create_branch": {"label": "Create branches", "implemented": False, "permission": "contents", "mode": "write"},
     "open_pull_request": {
         "label": "Open pull requests", "implemented": False, "permission": "pull_requests", "mode": "write"
@@ -165,11 +168,17 @@ async def exchange_code(code: str, state: str) -> str:
         raise HTTPException(502, "Could not verify GitHub authorization. Start Connect GitHub again.") from None
 
 
-async def installation_token(installation_id: int, repository_id: int | None = None) -> str:
+async def installation_token(
+    installation_id: int, repository_id: int | None = None, *, action: str = "read_repository"
+) -> str:
     # Enumeration needs installation-wide metadata; workspace operations always pass one repository ID.
     payload = {"permissions": {"metadata": "read"}}
     if repository_id is not None:
         payload["repository_ids"] = [repository_id]
+    policy = ACTIONS[action]
+    if not policy["implemented"] or (repository_id is None and action != "read_repository"):
+        raise ValueError("Invalid installation token scope")
+    payload["permissions"][policy["permission"]] = policy["mode"]
     data = await request("POST", f"/app/installations/{installation_id}/access_tokens", app_jwt(), json=payload)
     return data["token"]
 
@@ -243,11 +252,23 @@ def action_allowed(action: str, level: str, denied: list[str], permissions: dict
     )
 
 
-def authorize_repository(workspace_id, user_id, repository_id: int, action="read_repository") -> dict:
+def allowed_actions(context: dict) -> list[str]:
+    return [
+        action for action in ACTIONS
+        if action_allowed(action, context["level"], context["denied_actions"], context["permissions"])
+    ]
+
+
+def repository_context(workspace_id, user_id, repository_id: int) -> dict:
     context = rpc("github_repository_context", p_workspace_id=str(workspace_id), p_actor_id=str(user_id),
                   p_repository_id=repository_id)
     if not context:
         raise HTTPException(404, "Repository not found or access denied.")
+    return context
+
+
+def authorize_repository(workspace_id, user_id, repository_id: int, action="read_repository") -> dict:
+    context = repository_context(workspace_id, user_id, repository_id)
     if not action_allowed(action, context["level"], context["denied_actions"], context["permissions"]):
         raise HTTPException(403, "This GitHub action is not allowed for this repository.")
     return context

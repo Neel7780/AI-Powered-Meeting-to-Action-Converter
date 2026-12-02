@@ -1,20 +1,71 @@
 """Pydantic schemas for Meeting Chatbot API."""
 
+from typing import Annotated, Literal
 from uuid import UUID
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from app.schemas.github import GitHubAction
+
+GitHubID = Annotated[int, Field(gt=0, le=2**53 - 1)]
+GitHubWrite = Literal["create_issues", "comment"]
 
 
 class ChatMessage(BaseModel):
-    role: str = Field(..., description="Message author role: 'user' or 'assistant'")
-    content: str = Field(..., min_length=1, description="Message text content")
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=2000)
 
 
 class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     workspace_id: UUID = Field(..., description="Target workspace ID")
+    mode: Literal["workspace", "meetings", "github"] = "meetings"
     meeting_id: UUID | None = Field(default=None, description="Optional meeting ID to scope search")
-    query: str = Field(..., min_length=1, max_length=2000, description="User question")
-    history: list[ChatMessage] = Field(default_factory=list, description="Prior conversation turns in current session")
+    repository_id: GitHubID | None = None
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    history: list[ChatMessage] = Field(default_factory=list, max_length=6)
     session_id: UUID | None = Field(default=None, description="Optional chat session ID for persistent history")
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.mode != "meetings" and self.meeting_id is not None:
+            raise ValueError("Select Meetings to use a meeting.")
+        if self.mode != "github" and self.repository_id is not None:
+            raise ValueError("Select GitHub to use a repository.")
+        return self
+
+
+class GitHubChatAction(BaseModel):
+    id: GitHubAction
+    label: str
+    mode: Literal["read", "write"]
+
+
+class GitHubChatRepository(BaseModel):
+    repository_id: GitHubID
+    full_name: str
+    level: Literal["read", "write"]
+    actions: list[GitHubChatAction]
+
+
+class GitHubChatAccess(BaseModel):
+    configured: bool
+    repositories: list[GitHubChatRepository]
+
+
+class GitHubDraft(BaseModel):
+    id: UUID
+    repository: str
+    action: GitHubWrite
+    title: str | None = None
+    issue_number: int | None = None
+    body: str
+
+
+class GitHubChatLink(BaseModel):
+    label: str
+    url: str
 
 
 class ChatCitation(BaseModel):
@@ -34,6 +85,8 @@ class ChatResponse(BaseModel):
     suggested_followups: list[str] = Field(default_factory=list, description="Suggested follow-up questions")
     meeting_context_count: int = Field(default=0, description="Number of meetings included in context")
     session_id: UUID | None = Field(default=None, description="Active session ID if persisted")
+    github_draft: GitHubDraft | None = None
+    github_links: list[GitHubChatLink] = Field(default_factory=list)
 
 
 class ChatSessionSummary(BaseModel):

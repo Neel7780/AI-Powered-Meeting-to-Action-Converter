@@ -2,11 +2,16 @@
 // AI Assistant Meeting Chatbot Types (Backward-Compatible Exports)
 // ============================================================
 export type {
+  ChatMode,
   ChatMessage,
   AiChatMessage,
   ChatCitation,
   ChatRequestPayload,
   ChatApiResponse,
+  GitHubChatAccess,
+  GitHubChatLink,
+  GitHubChatRepository,
+  GitHubDraft,
   MeetingOption,
   ChatSession,
 } from './aiChat';
