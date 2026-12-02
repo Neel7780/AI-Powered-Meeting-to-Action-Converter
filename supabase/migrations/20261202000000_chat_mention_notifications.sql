@@ -55,6 +55,7 @@ declare
   v_sender_name text := 'A teammate';
   v_conv_label text := 'chat';
   v_sanitized_content text;
+  v_has_mass_mention boolean := false;
   v_candidate record;
   v_display_name text;
   v_first_name text;
@@ -114,6 +115,7 @@ begin
     ' ',
     'g'
   );
+  v_has_mass_mention := v_sanitized_content ~* '(^|[^a-zA-Z0-9._+-])@(everyone|all)($|[^a-zA-Z0-9_.-])';
 
   for v_candidate in
     select distinct
@@ -134,7 +136,7 @@ begin
         )
       )
   loop
-    v_matched := false;
+    v_matched := v_has_mass_mention;
     v_display_name := v_candidate.display_name;
     v_first_name := split_part(v_display_name, ' ', 1);
     v_email_local := case

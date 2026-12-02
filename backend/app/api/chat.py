@@ -2021,26 +2021,40 @@ def _display_name_from_profile(profile: dict | None, fallback: str = "Member") -
     return fallback
 
 
+_MASS_MENTION_RE = re.compile(
+    r"(?:^|[^a-zA-Z0-9._+-])@(?:everyone|all)(?:$|[^a-zA-Z0-9_.-])",
+    re.IGNORECASE,
+)
+
+
 def extract_mentioned_user_ids(
     content: str,
     candidate_profiles: list[dict],
     sender_id: str,
+    allow_mass_mention: bool = True,
 ) -> list[str]:
     """Resolve @mention tokens in message content into unique permitted user IDs.
 
-    Supports `<@uuid>`, `@[Display Name]`, `@Display Name`, `@FirstName`, and `@email_local`.
+    Supports `<@uuid>`, `@[Display Name]`, `@Display Name`, `@FirstName`,
+    `@email_local`, and `@everyone` / `@all` (when `allow_mass_mention` is True).
     Ignores email addresses, substring partial matches, and self-mentions (`sender_id`).
     """
     if not content or "@" not in content:
         return []
 
     sanitized_content = _EMAIL_ADDRESS_RE.sub(" ", content)
+    has_mass_mention = bool(allow_mass_mention and _MASS_MENTION_RE.search(sanitized_content))
     matched_ids: list[str] = []
     seen_ids: set[str] = set()
 
     for profile in candidate_profiles:
         uid = str(profile.get("id") or "").strip()
         if not uid or uid == str(sender_id) or uid in seen_ids:
+            continue
+
+        if has_mass_mention:
+            seen_ids.add(uid)
+            matched_ids.append(uid)
             continue
 
         # 1. Explicit <@uuid> mention token

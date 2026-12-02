@@ -196,12 +196,12 @@ export default function ChatSidebar({
           onClick={() => setShowMentionsInbox((v) => !v)}
           className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
             showMentionsInbox || unreadMentionCount > 0
-              ? 'border-amber-500/30 bg-amber-500/[0.08] text-amber-100 hover:bg-amber-500/[0.14]'
-              : 'border-white/[0.08] bg-[#0b0b0e] text-neutral-300 hover:border-white/20 hover:bg-white/[0.04] hover:text-white'
+              ? 'chat-mention-me'
+              : 'chat-secondary-btn'
           }`}
         >
           <span className="flex items-center gap-2 font-medium">
-            <AtSign className={`size-3.5 ${unreadMentionCount > 0 ? 'text-amber-300' : 'text-neutral-400'}`} />
+            <AtSign className="size-3.5" />
             <span>Mentions</span>
           </span>
           {unreadMentionCount > 0 ? (
@@ -216,7 +216,7 @@ export default function ChatSidebar({
         </button>
 
         {showMentionsInbox && (
-          <div className="max-h-56 overflow-y-auto rounded-lg border border-white/10 bg-[#09090c] p-1.5">
+          <div className="chat-card max-h-56 overflow-y-auto rounded-lg border p-1.5">
             <div className="mb-1 flex items-center justify-between px-1.5 py-1">
               <span className="font-mono text-[10px] uppercase tracking-wider text-neutral-500">
                 Recent @mentions

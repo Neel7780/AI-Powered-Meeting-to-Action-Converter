@@ -403,29 +403,42 @@ export default function MessageComposer({
         )}
 
         {/* Mention Picker Popover */}
-        {mentionQuery !== null && (
-          <MentionPicker
-            query={mentionQuery}
-            members={workspaceMembers}
-            onSelect={(member) => {
-              const displayName = member.display_name || member.email?.split('@')[0] || 'Member';
-              const before = text.slice(0, mentionStartIndex);
-              const after = text.slice(textareaRef.current?.selectionStart || text.length);
-              const newText = `${before}@${displayName} ${after}`;
-              setText(newText);
-              setMentionQuery(null);
-              setTimeout(() => {
-                if (textareaRef.current) {
-                  const newCursorPos = before.length + displayName.length + 2;
-                  textareaRef.current.selectionStart = newCursorPos;
-                  textareaRef.current.selectionEnd = newCursorPos;
-                  textareaRef.current.focus();
-                }
-              }, 0);
-            }}
-            onClose={() => setMentionQuery(null)}
-          />
-        )}
+        {mentionQuery !== null && (() => {
+          const isChannelOrGroupDm = Boolean(
+            activeConversation &&
+              (activeConversation.type === 'channel' ||
+                (activeConversation.other_users && activeConversation.other_users.length > 1))
+          );
+          const insertMentionToken = (tokenText: string) => {
+            const before = text.slice(0, mentionStartIndex);
+            const after = text.slice(textareaRef.current?.selectionStart || text.length);
+            const newText = `${before}@${tokenText} ${after}`;
+            setText(newText);
+            setMentionQuery(null);
+            setTimeout(() => {
+              if (textareaRef.current) {
+                const newCursorPos = before.length + tokenText.length + 2;
+                textareaRef.current.selectionStart = newCursorPos;
+                textareaRef.current.selectionEnd = newCursorPos;
+                textareaRef.current.focus();
+              }
+            }, 0);
+          };
+
+          return (
+            <MentionPicker
+              query={mentionQuery}
+              members={workspaceMembers}
+              allowEveryone={isChannelOrGroupDm}
+              onSelectEveryone={() => insertMentionToken('everyone')}
+              onSelect={(member) => {
+                const displayName = member.display_name || member.email?.split('@')[0] || 'Member';
+                insertMentionToken(displayName);
+              }}
+              onClose={() => setMentionQuery(null)}
+            />
+          );
+        })()}
 
         {/* Main Composer Box */}
         <div className="chat-input-shell rounded-xl border transition-colors">

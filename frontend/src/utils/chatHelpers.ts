@@ -742,18 +742,25 @@ export interface MentionCandidateUser {
   } | null;
 }
 
+const MASS_MENTION_RE = /(?:^|[^a-zA-Z0-9._+-])@(?:everyone|all)(?:$|[^a-zA-Z0-9_.-])/i;
+
 /**
  * Boundary-safe check determining whether `content` explicitly @mentions `targetUser`.
- * Supports `<@uuid>`, `@[Full Name]`, `@Full Name`, `@FirstName`, and `@email_local`.
+ * Supports `<@uuid>`, `@[Full Name]`, `@Full Name`, `@FirstName`, `@email_local`,
+ * and `@everyone` / `@all` when `options.allowMassMention` is enabled (default true).
  * Ignores email addresses (e.g. `user@manali.com`) and substring false positives.
  */
 export function isUserMentionedInContent(
   content?: string | null,
-  targetUser?: MentionCandidateUser | null
+  targetUser?: MentionCandidateUser | null,
+  options?: { allowMassMention?: boolean }
 ): boolean {
   if (!content || !targetUser || !content.includes('@')) return false;
 
   const sanitized = content.replace(EMAIL_STRIP_RE, ' ');
+  if (options?.allowMassMention !== false && MASS_MENTION_RE.test(sanitized)) {
+    return true;
+  }
   const uid = targetUser.id?.trim();
   if (uid && new RegExp(`<@${escapeRegexLiteral(uid)}>`, 'i').test(sanitized)) {
     return true;

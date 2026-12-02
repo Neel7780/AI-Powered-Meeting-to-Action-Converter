@@ -1147,6 +1147,30 @@ test('Part 4 @mention notifications: boundary detection, title formatting, dedup
     'utf8'
   );
   assert.equal(msgItemSrc.includes('id={`msg-${message.id}`}'), true);
+  assert.equal(msgItemSrc.includes('allowMassMention: isChannelOrGroupDm'), true);
+
+  // @everyone & @all boundary matching + composer picker wiring
+  assert.equal(isUserMentionedInContent('Hey @everyone!', manaliUser), true);
+  assert.equal(isUserMentionedInContent('Notice @all please read', manaliUser), true);
+  assert.equal(isUserMentionedInContent('Email ops@everyone.com or @allhands', manaliUser), false);
+  assert.equal(
+    isUserMentionedInContent('Hey @everyone', manaliUser, { allowMassMention: false }),
+    false
+  );
+
+  const pickerSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/MentionPicker.tsx'),
+    'utf8'
+  );
+  assert.equal(pickerSrc.includes('@everyone'), true);
+  assert.equal(pickerSrc.includes('onSelectEveryone'), true);
+
+  const composerSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/MessageComposer.tsx'),
+    'utf8'
+  );
+  assert.equal(composerSrc.includes('allowEveryone={isChannelOrGroupDm}'), true);
+  assert.equal(composerSrc.includes("insertMentionToken('everyone')"), true);
 
   const navbarSrc = readFileSync(
     resolve(FRONTEND_ROOT, 'src/components/layout/Navbar.tsx'),

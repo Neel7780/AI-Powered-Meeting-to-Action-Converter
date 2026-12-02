@@ -631,3 +631,135 @@ def test_list_and_mark_read_errors_and_revoked_access():
             assert err_all.status_code == 500
     finally:
         app.dependency_overrides.clear()
+
+
+def test_mass_mentions_everyone_and_all_permissions_and_dedup():
+    from pathlib import Path
+
+    ws_id = str(uuid4())
+    public_conv_id = str(uuid4())
+    private_conv_id = str(uuid4())
+    dm_conv_id = str(uuid4())
+    pub_msg_id = str(uuid4())
+    priv_msg_id = str(uuid4())
+    dm_msg_id = str(uuid4())
+
+    krishna_id = str(uuid4())
+    manali_id = str(uuid4())
+    ananya_id = str(uuid4())
+    rohan_id = str(uuid4())
+
+    profiles = [
+        {"id": krishna_id, "display_name": "Krishna Patel", "email": "krishna@team.io", "avatar_url": None},
+        {"id": manali_id, "display_name": "Manali Malani", "email": "manali@team.io", "avatar_url": None},
+        {"id": ananya_id, "display_name": "Ananya Rao", "email": "ananya@team.io", "avatar_url": None},
+        {"id": rohan_id, "display_name": "Rohan Dev", "email": "rohan@team.io", "avatar_url": None},
+    ]
+
+    # 1. Helper unit assertions for @everyone and @all boundaries, dedupe, emails, and 1:1 guard
+    everyone_ids = extract_mentioned_user_ids(
+        "Standup in 5 min @everyone and @Manali!", profiles, krishna_id
+    )
+    assert set(everyone_ids) == {manali_id, ananya_id, rohan_id}
+    assert len(everyone_ids) == 3
+
+    all_ids = extract_mentioned_user_ids("@ALL please check the deploy notes", profiles, krishna_id)
+    assert set(all_ids) == {manali_id, ananya_id, rohan_id}
+
+    # Partial words & email domains must not trigger mass mention
+    assert (
+        extract_mentioned_user_ids(
+            "Email ops@everyone.com or join @allhands and @everyone2", profiles, krishna_id
+        )
+        == []
+    )
+    assert (
+        extract_mentioned_user_ids(
+            "Hey @everyone", profiles, krishna_id, allow_mass_mention=False
+        )
+        == []
+    )
+
+    # 2. Endpoint tests: public channel notifies all workspace peers once, private channel scopes to members, 1:1 DM ignored
+    tables = {
+        "conversations": [
+            {"id": public_conv_id, "workspace_id": ws_id, "type": "channel", "name": "general", "is_private": False},
+            {"id": private_conv_id, "workspace_id": ws_id, "type": "channel", "name": "leads", "is_private": True},
+            {"id": dm_conv_id, "workspace_id": ws_id, "type": "dm", "name": f"dm:{krishna_id}:{manali_id}", "is_private": True},
+        ],
+        "workspace_members": [
+            {"workspace_id": ws_id, "user_id": krishna_id, "role": "admin"},
+            {"workspace_id": ws_id, "user_id": manali_id, "role": "member"},
+            {"workspace_id": ws_id, "user_id": ananya_id, "role": "member"},
+            {"workspace_id": ws_id, "user_id": rohan_id, "role": "member"},
+        ],
+        "conversation_members": [
+            # Private channel only includes Krishna and Manali
+            {"conversation_id": private_conv_id, "user_id": krishna_id},
+            {"conversation_id": private_conv_id, "user_id": manali_id},
+            # 1:1 DM only includes Krishna and Manali
+            {"conversation_id": dm_conv_id, "user_id": krishna_id},
+            {"conversation_id": dm_conv_id, "user_id": manali_id},
+        ],
+        "profiles": profiles,
+        "messages": [
+            {
+                "id": pub_msg_id,
+                "workspace_id": ws_id,
+                "conversation_id": public_conv_id,
+                "sender_id": krishna_id,
+                "content": "Hey @everyone and @Manali please review PR",
+                "is_sticker": False,
+                "deleted_at": None,
+            },
+            {
+                "id": priv_msg_id,
+                "workspace_id": ws_id,
+                "conversation_id": private_conv_id,
+                "sender_id": krishna_id,
+                "content": "Update for @all in leads",
+                "is_sticker": False,
+                "deleted_at": None,
+            },
+            {
+                "id": dm_msg_id,
+                "workspace_id": ws_id,
+                "conversation_id": dm_conv_id,
+                "sender_id": krishna_id,
+                "content": "Hey @everyone in a 1:1 DM",
+                "is_sticker": False,
+                "deleted_at": None,
+            },
+        ],
+        "notifications": [],
+    }
+    fake_db = _FakeDB(tables)
+
+    app.dependency_overrides[get_current_user] = lambda: _make_user(krishna_id)
+    try:
+        with _patch_db(fake_db):
+            pub_resp = client.post(f"/api/chat/messages/{pub_msg_id}/mentions")
+            assert pub_resp.status_code == 200
+            assert set(pub_resp.json()["notified_user_ids"]) == {manali_id, ananya_id, rohan_id}
+            assert len(tables["notifications"]) == 3
+
+            # Calling again must not create duplicates
+            pub_resp_2 = client.post(f"/api/chat/messages/{pub_msg_id}/mentions")
+            assert pub_resp_2.status_code == 200
+            assert len(tables["notifications"]) == 3
+
+            priv_resp = client.post(f"/api/chat/messages/{priv_msg_id}/mentions")
+            assert priv_resp.status_code == 200
+            assert priv_resp.json()["notified_user_ids"] == [manali_id]
+
+            dm_resp = client.post(f"/api/chat/messages/{dm_msg_id}/mentions")
+            assert dm_resp.status_code == 200
+            assert dm_resp.json()["notified_user_ids"] == []
+    finally:
+        app.dependency_overrides.clear()
+
+    # 3. Migration SQL trigger parity check
+    sql_path = Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "20261202000000_chat_mention_notifications.sql"
+    sql_text = sql_path.read_text(encoding="utf-8")
+    assert "v_has_mass_mention" in sql_text
+    assert "@(everyone|all)" in sql_text

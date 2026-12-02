@@ -232,7 +232,7 @@ export default function MentionNotificationsBell() {
         onClick={() => setIsOpen((v) => !v)}
         aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
         title="Mention notifications"
-        className="relative flex size-8 items-center justify-center rounded-md border border-white/10 bg-white/[0.03] text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
+        className="chat-icon-btn relative flex size-8 items-center justify-center rounded-md border transition-colors"
       >
         <Bell className="size-4" />
         {unreadCount > 0 && (
@@ -246,14 +246,14 @@ export default function MentionNotificationsBell() {
         <div
           role="region"
           aria-label="Mention notifications"
-          className="absolute right-0 top-10 z-50 w-80 overflow-hidden rounded-xl border border-white/15 bg-[#0b0b0e] text-white shadow-2xl sm:w-96"
+          className="chat-popover absolute right-0 top-10 z-50 w-80 overflow-hidden rounded-xl border text-white shadow-2xl sm:w-96"
         >
-          <div className="flex items-center justify-between border-b border-white/[0.08] bg-[#08080a] px-4 py-3">
+          <div className="chat-toolbar flex items-center justify-between border-b px-4 py-3">
             <div className="flex items-center gap-2">
-              <AtSign className="size-3.5 text-amber-300" />
+              <AtSign className="size-3.5 text-amber-500" />
               <h3 className="text-xs font-semibold text-white">Mentions</h3>
               {unreadCount > 0 && (
-                <span className="rounded-full bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-200">
+                <span className="chat-mention-me rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium">
                   {unreadCount} new
                 </span>
               )}
@@ -307,7 +307,7 @@ export default function MentionNotificationsBell() {
                     !item.is_read ? 'bg-amber-500/[0.05]' : ''
                   }`}
                 >
-                  <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-amber-500/30 bg-amber-500/15 text-amber-200">
+                  <div className="chat-mention-me mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border">
                     <AtSign className="size-3.5" />
                   </div>
                   <div className="min-w-0 flex-1">

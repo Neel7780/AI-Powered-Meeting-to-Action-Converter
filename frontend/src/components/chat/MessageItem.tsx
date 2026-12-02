@@ -47,6 +47,7 @@ export default function MessageItem({
   const { user } = useAuth();
   const { currentRole } = useWorkspace();
   const {
+    activeConversation,
     editMessage,
     deleteMessage,
     toggleReaction,
@@ -55,6 +56,11 @@ export default function MessageItem({
     unpinMessage,
     retrySendMessage,
   } = useChat();
+  const isChannelOrGroupDm = Boolean(
+    activeConversation &&
+      (activeConversation.type === 'channel' ||
+        (activeConversation.other_users && activeConversation.other_users.length > 1))
+  );
 
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(message.content);
@@ -206,7 +212,9 @@ export default function MessageItem({
         );
       }
       if (part.startsWith('@')) {
-        const isMe = isUserMentionedInContent(part, user);
+        const isMe = isUserMentionedInContent(part, user, {
+          allowMassMention: isChannelOrGroupDm,
+        });
         return (
           <span
             key={i}
