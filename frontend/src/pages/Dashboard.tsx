@@ -109,6 +109,7 @@ export default function Dashboard() {
       .from("meetings")
       .select("id, title")
       .eq("workspace_id", workspaceId)
+      .eq("lifecycle", "active")
       .eq("ai_processing", true)
       .order("starts_at", { ascending: false })
       .limit(1)

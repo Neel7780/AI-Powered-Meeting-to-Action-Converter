@@ -60,12 +60,14 @@ def get_sprint_velocity(
     # 1. Fetch meetings in workspace chronologically
     meetings_resp = (
         client.table("meetings")
-        .select("id, title, starts_at, created_at")
+        .select("id, title, starts_at, created_at, lifecycle")
         .eq("workspace_id", str(workspace_id))
         .order("starts_at", desc=False)
         .execute()
     )
-    meetings_data = meetings_resp.data or []
+    meetings_data = [
+        m for m in (meetings_resp.data or []) if m.get("lifecycle", "active") == "active"
+    ]
 
     # 2. Fetch tasks in workspace
     tasks_resp = (
@@ -78,7 +80,8 @@ def get_sprint_velocity(
         .eq("workspace_id", str(workspace_id))
         .execute()
     )
-    tasks_data = tasks_resp.data or []
+    active_meeting_ids = {str(meeting["id"]) for meeting in meetings_data}
+    tasks_data = [task for task in (tasks_resp.data or []) if str(task.get("meeting_id")) in active_meeting_ids]
     task_map = {t["id"]: t for t in tasks_data}
 
     # Helper mapper
@@ -245,12 +248,12 @@ def rollover_task(
     client = get_supabase_client()
     target = (
         client.table("meetings")
-        .select("id")
+        .select("id, lifecycle")
         .eq("id", str(payload.target_meeting_id))
         .eq("workspace_id", str(workspace_id))
         .execute()
     )
-    if not target.data:
+    if not target.data or target.data[0].get("lifecycle", "active") != "active":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Target meeting not found in this workspace")
 
     resp = (

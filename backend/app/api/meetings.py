@@ -15,6 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 
 from app.core.config import settings
 from app.core.deps import (
+    ADMIN_ROLES,
     ORGANISER_ROLES,
     WORKSPACE_ROLES,
     CurrentUser,
@@ -420,12 +421,13 @@ def send_meeting_invites(
     client = get_supabase_client()
     m_resp = (
         client.table("meetings")
-        .select("id, title, starts_at, timezone, organiser_id, workspace_id, conference_url, visibility, duration_minutes, description")
+        .select("id, title, starts_at, timezone, organiser_id, workspace_id, conference_url, visibility, lifecycle, duration_minutes, description")
         .eq("id", str(meeting_id))
+        .eq("lifecycle", "active")
         .limit(1)
         .execute()
     )
-    if not m_resp.data:
+    if not m_resp.data or m_resp.data[0].get("lifecycle", "active") != "active":
         raise HTTPException(status_code=404, detail="Meeting not found")
 
     meeting = m_resp.data[0]
@@ -1018,6 +1020,46 @@ def get_meeting(
     )
 
 
+@router.delete(
+    "/workspaces/{workspace_id}/meetings/{meeting_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Soft-delete a meeting (owner or admin only)",
+)
+def delete_meeting(
+    workspace_id: UUID,
+    meeting_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> None:
+    """Soft-delete an active meeting by setting lifecycle='deleted'.
+
+    Allowed roles: owner, admin. Respects private-meeting visibility.
+    """
+    require_role(workspace_id, ADMIN_ROLES, user)
+
+    db = get_supabase_client()
+    meeting_res = (
+        db.table("meetings")
+        .select("*")
+        .eq("id", str(meeting_id))
+        .eq("workspace_id", str(workspace_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    meetings_data = meeting_res.data or []
+    if not meetings_data or meetings_data[0].get("lifecycle", "active") != "active":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Meeting not found",
+        )
+
+    meeting = meetings_data[0]
+    _check_private_meeting_access(db, meeting, user)
+
+    db.table("meetings").update({"lifecycle": "deleted"}).eq("id", str(meeting_id)).eq(
+        "workspace_id", str(workspace_id)
+    ).execute()
+
+
 @router.get(
     "/meetings/{meeting_id}",
     response_model=MeetingDetailResponse,
@@ -1033,8 +1075,14 @@ def get_meeting_details(
     Verifies that the caller belongs to the meeting's workspace.
     """
     client = get_supabase_client()
-    m_resp = client.table("meetings").select("*").eq("id", str(meeting_id)).execute()
-    if not m_resp.data:
+    m_resp = (
+        client.table("meetings")
+        .select("*")
+        .eq("id", str(meeting_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not m_resp.data or m_resp.data[0].get("lifecycle", "active") != "active":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
     
     meeting = m_resp.data[0]
@@ -1313,8 +1361,14 @@ def get_meeting_tasks(
 ) -> list[ManualTaskResponse]:
     """Fetch all tasks associated with this meeting, including assignees."""
     client = get_supabase_client()
-    m_resp = client.table("meetings").select("*").eq("id", str(meeting_id)).execute()
-    if not m_resp.data:
+    m_resp = (
+        client.table("meetings")
+        .select("*")
+        .eq("id", str(meeting_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not m_resp.data or m_resp.data[0].get("lifecycle", "active") != "active":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
     
     meeting = m_resp.data[0]
