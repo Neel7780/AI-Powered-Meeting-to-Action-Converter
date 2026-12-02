@@ -30,6 +30,7 @@ def test_is_generic_meeting_title_detects_meet_codes_and_preserves_real_titles()
 
     assert is_generic_meeting_title("Sprint sync") is False
     assert is_generic_meeting_title("Design Sprint Review") is False
+    assert is_generic_meeting_title("Zoom: Product Launch") is False
     assert is_generic_meeting_title("Medical Project Backend Kickoff") is False
 
 
@@ -41,6 +42,9 @@ def test_derive_deterministic_meeting_heading_strips_fillers_and_prefers_topics(
         ]
     )
     assert heading_from_items == "Fix webhook headers validation & Assign backend content tasks"
+    assert derive_deterministic_meeting_heading(
+        extracted_items=[{"task": "Software Release Planning", "review_status": "approved"}]
+    ) == "Software Release Planning"
 
     heading_from_transcript = derive_deterministic_meeting_heading(
         segments=[

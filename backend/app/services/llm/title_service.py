@@ -3,12 +3,12 @@
 import re
 from typing import Any
 
-_MEET_CODE_RE = r"[a-z]{2,5}-[a-z]{3,5}-[a-z]{2,5}"
+_MEET_CODE_RE = r"[a-z]{3}-[a-z]{4}-[a-z]{3}"
 _GENERIC_TITLE_RE = re.compile(
     rf"^(?:"
     rf"meet(?:\s*[-–:|]\s*(?:{_MEET_CODE_RE}|meeting|call|session))?"
     rf"|{_MEET_CODE_RE}"
-    rf"|(?:google\s+meet|zoom|microsoft\s+teams|teams)(?:\s*[-–:|]\s*.*|\s+(?:meeting|call))?"
+    rf"|(?:google\s+meet|zoom|microsoft\s+teams|teams)(?:(?:\s*[-–:|]\s*|\s+)(?:meeting|call|session|{_MEET_CODE_RE}|\d[\d -]{{7,}}))?"
     rf"|untitled(?:\s+meeting)?"
     rf"|live\s+meeting"
     rf"|meeting"
@@ -17,7 +17,7 @@ _GENERIC_TITLE_RE = re.compile(
 )
 
 _FILLER_PREFIX_RE = re.compile(
-    r"^(?:(?:hello|hi|hey|okay|ok|alright|so|well|um+|uh+|good\s+(?:morning|afternoon|evening)|am\s+i\s+available|can\s+you\s+hear\s+me|let'?s\s+(?:start|begin|get\s+started))[,\s.!?;:-]*)+",
+    r"^(?:(?:hello|hi|hey|okay|ok|alright|so|well|um+|uh+|good\s+(?:morning|afternoon|evening)|am\s+i\s+available|can\s+you\s+hear\s+me|let'?s\s+(?:start|begin|get\s+started))\b[,\s.!?;:-]*)+",
     re.IGNORECASE,
 )
 

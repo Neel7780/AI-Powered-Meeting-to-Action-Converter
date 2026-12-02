@@ -700,11 +700,13 @@ def _upgrade_cached_generic_title(client: Any, meeting: dict, mid: str) -> None:
         summary=meeting.get("summary"),
         chapters=meeting.get("chapters"),
     )
-    if upgraded:
+    if upgraded and meeting.get("title") is not None:
         try:
-            client.table("meetings").update({"title": upgraded}).eq("id", mid).execute()
-        except Exception:
-            pass
+            client.table("meetings").update({"title": upgraded}).eq(
+                "id", mid
+            ).eq("title", meeting["title"]).execute()
+        except Exception as exc:
+            logger.warning("Failed to persist generated meeting heading for %s: %s", mid, exc)
 
 
 def _persist_bundle_cache(
@@ -736,10 +738,12 @@ def _persist_bundle_cache(
         segments=segments,
         canonical_text=(transcript_record or {}).get("canonical_text"),
     )
-    if upgraded:
-        updates["title"] = upgraded
     try:
         client.table("meetings").update(updates).eq("id", mid).execute()
+        if upgraded and meeting.get("title") is not None:
+            client.table("meetings").update({"title": upgraded}).eq(
+                "id", mid
+            ).eq("title", meeting["title"]).execute()
     except Exception as exc:
         logger.warning("Failed to persist summary/chapters for meeting %s: %s", mid, exc)
 
@@ -773,6 +777,7 @@ def get_meeting_summary(
             return cached_summary
         except Exception as exc:
             logger.warning("Cached summary invalid for meeting %s, regenerating: %s", mid, exc)
+            meeting = {**meeting, "summary": None}
 
     transcript_record, segments, extracted_items = _load_summary_inputs(client, mid)
     summary_res, chapters_res, llm_heading = generate_summary_and_chapters_bundle(
@@ -817,6 +822,7 @@ def get_meeting_chapters(
             return cached_chapters
         except Exception as exc:
             logger.warning("Cached chapters invalid for meeting %s, regenerating: %s", mid, exc)
+            meeting = {**meeting, "chapters": None}
 
     transcript_record, segments, extracted_items = _load_summary_inputs(client, mid)
     summary_res, chapters_res, llm_heading = generate_summary_and_chapters_bundle(
@@ -858,7 +864,7 @@ def list_meetings(
         db.table("meetings")
         .select(
             "*, "
-            "transcripts(id, source, canonical_text), extracted_items(type, review_status, task),"
+            "transcripts(id, source), extracted_items(type, review_status, task),"
             "meeting_participants(user_id), tasks(title, status, deadline_utc, task_assignees(user_id))"
         )
         .eq("workspace_id", str(workspace_id))
@@ -891,7 +897,6 @@ def _meeting_list_items(rows: list[dict], uid: str, now: datetime) -> list[Meeti
                 chapters=row.get("chapters"),
                 extracted_items=items,
                 tasks=tasks,
-                canonical_text=transcript.get("canonical_text") if isinstance(transcript, dict) else None,
             )
             if derived:
                 display_title = derived

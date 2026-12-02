@@ -125,7 +125,6 @@ def run_extraction(meeting_id: UUID | str) -> None:
                         }).eq("id", curr_id).execute()
                     except Exception as err:
                         logger.warning("Failed to link candidate dependency: %s", err)
-        meeting_update: dict[str, str] = {"status": "ready"}
         upgraded_title = resolve_meeting_heading(
             meeting.get("title"),
             llm_heading=getattr(result, "meeting_title", None),
@@ -133,9 +132,14 @@ def run_extraction(meeting_id: UUID | str) -> None:
             segments=segments,
             canonical_text=canonical_text,
         )
-        if upgraded_title:
-            meeting_update["title"] = upgraded_title
-        db.table("meetings").update(meeting_update).eq("id", mid).execute()
+        db.table("meetings").update({"status": "ready"}).eq("id", mid).execute()
+        if upgraded_title and meeting.get("title") is not None:
+            try:
+                db.table("meetings").update({"title": upgraded_title}).eq(
+                    "id", mid
+                ).eq("title", meeting["title"]).execute()
+            except Exception as exc:
+                logger.warning("Failed to persist generated meeting heading for %s: %s", mid, exc)
         logger.info(
             "extraction ready meeting=%s items=%d flagged=%d latency_ms=%d",
             mid, len(rows), sum(r["uncertainty_flag"] for r in rows), sum(c.latency_ms for c in calls),
