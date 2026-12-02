@@ -3,7 +3,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 GitHubAction = Literal[
-    "read_repository", "read_issues", "create_issues", "comment", "create_branch", "open_pull_request"
+    "read_repository", "read_issues", "read_pull_requests", "create_issues", "comment",
+    "create_branch", "open_pull_request"
 ]
 
 
@@ -30,4 +31,4 @@ class GitHubMappingUpdate(BaseModel):
 class GitHubAccessUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     level: Literal["none", "read", "write"]
-    denied_actions: list[GitHubAction] = Field(default_factory=list, max_length=6)
+    denied_actions: list[GitHubAction] = Field(default_factory=list, max_length=7)
