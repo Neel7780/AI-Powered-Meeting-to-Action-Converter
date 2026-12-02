@@ -1,22 +1,16 @@
 import React from 'react';
 import { Share2 } from 'lucide-react';
+import { taskBoardStatusLabels, type TaskBoardStatus } from '@/lib/taskBoardStatus';
 
 export interface WhatsAppShareButtonProps {
   taskTitle: string;
   deadlineUtc?: string | null;
   priority: string;
-  status: string;
+  status: TaskBoardStatus;
   assigneeName?: string | null;
   meetingTitle?: string | null;
   className?: string;
 }
-
-const statusDisplayMap: Record<string, string> = {
-  todo: 'To Do',
-  in_progress: 'In Progress',
-  blocked: 'Blocked',
-  done: 'Done',
-};
 
 export const WhatsAppShareButton: React.FC<WhatsAppShareButtonProps> = ({
   taskTitle,
@@ -30,7 +24,7 @@ export const WhatsAppShareButton: React.FC<WhatsAppShareButtonProps> = ({
   const getWhatsAppUrl = () => {
     let message = `*ActionPulse Task Assignment*\n\n`;
     message += `*Task:* ${taskTitle}\n`;
-    message += `*Status:* ${statusDisplayMap[status] || status}\n`;
+    message += `*Status:* ${taskBoardStatusLabels[status]}\n`;
     message += `*Priority:* ${priority.toUpperCase()}\n`;
 
     if (deadlineUtc) {

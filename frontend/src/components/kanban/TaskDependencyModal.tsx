@@ -12,6 +12,7 @@ import {
   Sparkles,
   MessageSquare,
 } from 'lucide-react';
+import { getTaskBoardStatus, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
 import { Button } from '@/components/ui/button';
 
 export interface TaskDependencyModalProps {
@@ -162,7 +163,7 @@ function TaskDependencyContent({ onClose, task, allTasks, githubRepositories = [
                 ? 'bg-red-50 text-red-700 dark:bg-red-500/15 dark:text-red-400'
                 : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-400'
             }`}>
-              Status: {task.status.replace('_', ' ').toUpperCase()}
+              Status: {taskBoardStatusLabels[getTaskBoardStatus(task.status)]}
             </span>
           </div>
           <h3 className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-white line-clamp-1">
@@ -264,7 +265,7 @@ function TaskDependencyContent({ onClose, task, allTasks, githubRepositories = [
               <option value="">-- No Dependency (Independent Task) --</option>
               {eligiblePrerequisites.map((t) => (
                 <option key={t.id} value={t.id}>
-                  [{t.status.toUpperCase()}] {t.title.slice(0, 65)}{t.title.length > 65 ? '...' : ''}
+                  [{taskBoardStatusLabels[getTaskBoardStatus(t.status)]}] {t.title.slice(0, 65)}{t.title.length > 65 ? '...' : ''}
                 </option>
               ))}
             </select>
@@ -292,7 +293,7 @@ function TaskDependencyContent({ onClose, task, allTasks, githubRepositories = [
                     {currentBlockingTask.status === 'done' ? (
                       <><CheckCircle2 className="size-3" /> Completed</>
                     ) : (
-                      <><Clock className="size-3" /> In Progress (Blocking this task)</>
+                      <><Clock className="size-3" /> Incomplete (blocking this task)</>
                     )}
                   </span>
                 </div>

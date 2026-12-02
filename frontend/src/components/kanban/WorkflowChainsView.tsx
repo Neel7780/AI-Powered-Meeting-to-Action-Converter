@@ -12,6 +12,7 @@ import {
   Filter,
   Layers,
 } from 'lucide-react';
+import { getTaskBoardStatus, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
 import { Button } from '@/components/ui/button';
 
 export interface WorkflowChainsViewProps {
@@ -293,7 +294,7 @@ export const WorkflowChainsView: React.FC<WorkflowChainsViewProps> = ({
                       title="Click to toggle Done/Todo"
                     >
                       {chain.root.status === 'done' ? <CheckCircle2 className="size-3" /> : <Clock className="size-3" />}
-                      {chain.root.status.toUpperCase()}
+                      {taskBoardStatusLabels[getTaskBoardStatus(chain.root.status)]}
                     </button>
                     <span className="text-[10px] text-slate-400 dark:text-neutral-500">Click to edit</span>
                   </div>
@@ -379,7 +380,7 @@ export const WorkflowChainsView: React.FC<WorkflowChainsViewProps> = ({
                             title="Click to toggle Done/Todo"
                           >
                             {dep.status === 'done' ? <CheckCircle2 className="size-3" /> : <Clock className="size-3" />}
-                            {dep.status.toUpperCase()}
+                            {taskBoardStatusLabels[getTaskBoardStatus(dep.status)]}
                           </button>
                           <span className="text-[10px] text-slate-400 dark:text-neutral-500">Click to edit</span>
                         </div>
@@ -427,7 +428,7 @@ export const WorkflowChainsView: React.FC<WorkflowChainsViewProps> = ({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 mb-1">
                     <span className="text-[10px] font-mono uppercase text-slate-400 dark:text-neutral-500">
-                      {task.status}
+                      {taskBoardStatusLabels[getTaskBoardStatus(task.status)]}
                     </span>
                     {task.execution_type === 'agent' && (
                       <span className="inline-flex items-center gap-0.5 text-[10px] text-purple-600 dark:text-purple-400 font-medium">

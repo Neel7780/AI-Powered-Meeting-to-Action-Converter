@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { KanbanCard, type KanbanTaskItem, type TaskStatus } from './KanbanCard';
-import { CircleDot, Clock, AlertCircle, CheckCircle2 } from 'lucide-react';
+import type { TaskBoardStatus, TaskStatus } from '@/lib/taskBoardStatus';
+import { KanbanCard, type KanbanTaskItem } from './KanbanCard';
+import { CircleDot, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 export interface KanbanColumnProps {
-  status: TaskStatus;
+  status: TaskBoardStatus;
   title: string;
   tasks: KanbanTaskItem[];
   allTasks?: KanbanTaskItem[];
@@ -17,7 +18,7 @@ export interface KanbanColumnProps {
 }
 
 const columnMeta: Record<
-  TaskStatus,
+  TaskBoardStatus,
   {
     icon: React.ComponentType<{ className?: string }>;
     accentColor: string;
@@ -30,12 +31,6 @@ const columnMeta: Record<
     accentColor: 'text-slate-500 dark:text-neutral-400',
     borderGlow: 'border-slate-300 bg-slate-200/50 dark:border-white/20 dark:bg-neutral-900/30',
     headerBadge: 'bg-slate-200 text-slate-700 border-slate-300 dark:bg-neutral-800 dark:text-neutral-300 dark:border-neutral-700',
-  },
-  in_progress: {
-    icon: Clock,
-    accentColor: 'text-amber-600 dark:text-amber-400',
-    borderGlow: 'border-amber-400 bg-amber-50/50 dark:border-amber-500/40 dark:bg-amber-500/5',
-    headerBadge: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/20',
   },
   blocked: {
     icon: AlertCircle,

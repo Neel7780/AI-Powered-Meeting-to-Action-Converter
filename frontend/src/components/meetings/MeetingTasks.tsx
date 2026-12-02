@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { getTaskBoardStatus, taskBoardStatuses, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
 import { Plus } from 'lucide-react';
 import { KanbanColumn } from '../kanban/KanbanColumn';
 import { WorkflowChainsView } from '../kanban/WorkflowChainsView';
@@ -6,11 +7,6 @@ import { TaskDependencyModal } from '../kanban/TaskDependencyModal';
 import type { KanbanTaskItem, TaskStatus } from '../kanban/KanbanCard';
 import { Button } from '../ui/button';
 import { reviewApi } from '../../services/reviewApi';
-
-const columns: { status: TaskStatus; title: string }[] = [
-  { status: 'todo', title: 'To do' }, { status: 'in_progress', title: 'In progress' },
-  { status: 'blocked', title: 'Blocked' }, { status: 'done', title: 'Done' },
-];
 
 export function MeetingTasks({
   tasks,
@@ -82,9 +78,9 @@ export function MeetingTasks({
       {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
       {view === 'board' && !visibleTasks.length && <p className="text-sm text-neutral-400">No matching tasks.</p>}
       {view === 'board' ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {columns.map(({ status, title }) => <KanbanColumn key={status} status={status} title={title}
-            tasks={visibleTasks.filter((task) => task.status === status)} allTasks={tasks}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {taskBoardStatuses.map((status) => <KanbanColumn key={status} status={status} title={taskBoardStatusLabels[status]}
+            tasks={visibleTasks.filter((task) => getTaskBoardStatus(task.status) === status)} allTasks={tasks}
             canMoveTask={canMoveTask} onStatusChange={updateStatus} onDropTask={updateStatus} updatingTaskIds={updating}
             onOpenDependencyModal={(task) => setSelectedId(task.id)} />)}
         </div>

@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
+import { getTaskBoardStatus, taskBoardStatuses, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
 import { canMoveTask } from '@/lib/workspaceRoles';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { useAuth } from '@/context/AuthContext';
@@ -453,15 +454,9 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
     });
   }, [tasks, filterType, executionFilter, currentUserId, selectedMeetingId, searchQuery]);
 
-  // 7. Group into Kanban columns
-  const todoTasks = useMemo(() => filteredTasks.filter((t) => t.status === 'todo'), [filteredTasks]);
-  const inProgressTasks = useMemo(() => filteredTasks.filter((t) => t.status === 'in_progress'), [filteredTasks]);
-  const blockedTasks = useMemo(() => filteredTasks.filter((t) => t.status === 'blocked'), [filteredTasks]);
-  const doneTasks = useMemo(() => filteredTasks.filter((t) => t.status === 'done'), [filteredTasks]);
-
   const totalCount = filteredTasks.length;
-  const doneCount = doneTasks.length;
-  const blockedCount = blockedTasks.length;
+  const doneCount = filteredTasks.filter((task) => task.status === 'done').length;
+  const blockedCount = filteredTasks.filter((task) => task.status === 'blocked').length;
 
   const segmentClass = (on: boolean) =>
     `inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors ${
@@ -670,10 +665,10 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
 
       {/* Main Content Area */}
       {workspaceLoading || isLoading ? (
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-4">
-          {[1, 2, 3, 4].map((i) => (
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+          {taskBoardStatuses.map((status) => (
             <div
-              key={i}
+              key={status}
               className="flex h-[520px] animate-pulse flex-col gap-3 rounded-xl border border-white/10 dashboard-surface bg-[#040404] p-4"
             >
               <div className="h-6 w-24 rounded bg-white/5" />
@@ -700,63 +695,23 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           onStatusChange={handleStatusChange}
         />
       ) : (
-        /* Sprint 1 View: 4-Column Kanban Board */
-        <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:grid-cols-4">
-          <KanbanColumn
-            canMoveTask={canMove}
-            status="todo"
-            title="To Do"
-            tasks={todoTasks}
-            allTasks={tasks}
-            onStatusChange={handleStatusChange}
-            onDropTask={handleStatusChange}
-            onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
-            onOpenPrereqDialog={handleOpenPrereqDialog}
-            onRunGitHubAgent={handleOpenRunGitHubAgent}
-            updatingTaskIds={updatingTaskIds}
-          />
-
-          <KanbanColumn
-            canMoveTask={canMove}
-            status="in_progress"
-            title="In Progress"
-            tasks={inProgressTasks}
-            allTasks={tasks}
-            onStatusChange={handleStatusChange}
-            onDropTask={handleStatusChange}
-            onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
-            onOpenPrereqDialog={handleOpenPrereqDialog}
-            onRunGitHubAgent={handleOpenRunGitHubAgent}
-            updatingTaskIds={updatingTaskIds}
-          />
-
-          <KanbanColumn
-            canMoveTask={canMove}
-            status="blocked"
-            title="Blocked"
-            tasks={blockedTasks}
-            allTasks={tasks}
-            onStatusChange={handleStatusChange}
-            onDropTask={handleStatusChange}
-            onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
-            onOpenPrereqDialog={handleOpenPrereqDialog}
-            onRunGitHubAgent={handleOpenRunGitHubAgent}
-            updatingTaskIds={updatingTaskIds}
-          />
-
-          <KanbanColumn
-            canMoveTask={canMove}
-            status="done"
-            title="Done"
-            tasks={doneTasks}
-            allTasks={tasks}
-            onStatusChange={handleStatusChange}
-            onDropTask={handleStatusChange}
-            onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
-            onOpenPrereqDialog={handleOpenPrereqDialog}
-            onRunGitHubAgent={handleOpenRunGitHubAgent}
-            updatingTaskIds={updatingTaskIds}
-          />
+        <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:grid-cols-3">
+          {taskBoardStatuses.map((status) => (
+            <KanbanColumn
+              key={status}
+              canMoveTask={canMove}
+              status={status}
+              title={taskBoardStatusLabels[status]}
+              tasks={filteredTasks.filter((task) => getTaskBoardStatus(task.status) === status)}
+              allTasks={tasks}
+              onStatusChange={handleStatusChange}
+              onDropTask={handleStatusChange}
+              onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
+              onOpenPrereqDialog={handleOpenPrereqDialog}
+              onRunGitHubAgent={handleOpenRunGitHubAgent}
+              updatingTaskIds={updatingTaskIds}
+            />
+          ))}
         </div>
       )}
 
