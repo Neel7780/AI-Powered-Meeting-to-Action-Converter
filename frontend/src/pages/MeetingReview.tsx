@@ -131,7 +131,7 @@ export function MeetingReview({
 
   const update = async (item: ActionItemCandidate, changes: Partial<ActionItemCandidate>) => {
     try {
-      const updated = await reviewApi.updateActionItem(item.id, changes);
+      const updated = await reviewApi.editActionItem(item, changes, members);
       setCandidates((current) => current.map((candidate) => (candidate.id === item.id ? updated : candidate)));
     } catch {
       setMessage({ text: 'Could not update this action.', error: true });
