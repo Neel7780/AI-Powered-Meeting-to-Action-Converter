@@ -11,14 +11,168 @@ from app.core.deps import ADMIN_ROLES, OWNER_ROLES, CurrentUser, get_current_use
 from app.schemas.workspaces import (
     InviteCreateRequest,
     InviteCreateResponse,
+    JoinWorkspaceRequest,
+    JoinWorkspaceResponse,
     MemberRoleUpdateRequest,
     MemberRoleUpdateResponse,
+    WorkspaceInviteCodeResponse,
 )
 from app.services.email import send_invite_email
 from app.core.config import settings
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+INVITE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _generate_invite_code() -> str:
+    suffix = "".join(secrets.choice(INVITE_CODE_ALPHABET) for _ in range(6))
+    return f"ACTION-{suffix}"
+
+
+def _generate_unique_invite_code(db) -> str:
+    for _ in range(20):
+        candidate = _generate_invite_code()
+        existing = (
+            db.table("workspaces")
+            .select("id")
+            .eq("invite_code", candidate)
+            .execute()
+        )
+        if not existing.data:
+            return candidate
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Failed to generate a unique invitation code"
+    )
+
+
+@router.post("/join", response_model=JoinWorkspaceResponse)
+def join_workspace_by_code(
+    payload: JoinWorkspaceRequest,
+    user: CurrentUser = Depends(get_current_user)
+):
+    code = (payload.invite_code or "").strip().upper()
+    if not code:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a workspace invitation code"
+        )
+
+    db = get_supabase_client()
+    ws_res = (
+        db.table("workspaces")
+        .select("id, name")
+        .eq("invite_code", code)
+        .execute()
+    )
+    if not ws_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invalid or expired workspace invitation code"
+        )
+
+    ws = ws_res.data[0]
+    workspace_id = str(ws["id"])
+
+    existing_member = (
+        db.table("workspace_members")
+        .select("role")
+        .eq("workspace_id", workspace_id)
+        .eq("user_id", str(user.id))
+        .execute()
+    )
+    if existing_member.data:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You are already a member of this workspace"
+        )
+
+    try:
+        insert_res = db.table("workspace_members").insert({
+            "workspace_id": workspace_id,
+            "user_id": str(user.id),
+            "role": "member"
+        }).execute()
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "unique" in msg or "duplicate" in msg or "23505" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You are already a member of this workspace"
+            ) from exc
+        raise
+
+    if not insert_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to join workspace"
+        )
+
+    return JoinWorkspaceResponse(
+        workspace_id=workspace_id,
+        workspace_name=ws["name"],
+        role="member"
+    )
+
+
+@router.get("/{workspace_id}/invite-code", response_model=WorkspaceInviteCodeResponse)
+def get_workspace_invite_code(
+    workspace_id: UUID,
+    user: CurrentUser = Depends(get_current_user)
+):
+    require_role(workspace_id, ADMIN_ROLES, user)
+
+    db = get_supabase_client()
+    ws_res = (
+        db.table("workspaces")
+        .select("id, invite_code")
+        .eq("id", str(workspace_id))
+        .execute()
+    )
+    if not ws_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found"
+        )
+
+    invite_code = ws_res.data[0].get("invite_code")
+    if not invite_code:
+        invite_code = _generate_unique_invite_code(db)
+        db.table("workspaces").update({"invite_code": invite_code}).eq("id", str(workspace_id)).execute()
+
+    return WorkspaceInviteCodeResponse(
+        workspace_id=str(workspace_id),
+        invite_code=invite_code
+    )
+
+
+@router.post("/{workspace_id}/invite-code/regenerate", response_model=WorkspaceInviteCodeResponse)
+def regenerate_workspace_invite_code(
+    workspace_id: UUID,
+    user: CurrentUser = Depends(get_current_user)
+):
+    require_role(workspace_id, ADMIN_ROLES, user)
+
+    db = get_supabase_client()
+    new_code = _generate_unique_invite_code(db)
+    update_res = (
+        db.table("workspaces")
+        .update({"invite_code": new_code})
+        .eq("id", str(workspace_id))
+        .execute()
+    )
+    if not update_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found"
+        )
+
+    return WorkspaceInviteCodeResponse(
+        workspace_id=str(workspace_id),
+        invite_code=new_code
+    )
 
 @router.post("/{workspace_id}/invites", response_model=InviteCreateResponse, status_code=status.HTTP_201_CREATED)
 def create_invite(

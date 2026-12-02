@@ -140,3 +140,55 @@ def test_chat_tables_service_role_and_authenticated_permissions(service_db, anon
     finally:
         if user:
             service_db.auth.admin.delete_user(user.user.id)
+
+
+def test_workspace_invite_code_rpc_and_rls(service_db, anon_db):
+    """Verify workspace invite code generation, joining as member, duplicate rejection, and admin-only regeneration."""
+    owner_email = f"owner_{uuid.uuid4()}@example.com"
+    member_email = f"member_{uuid.uuid4()}@example.com"
+    password = "password123"
+    owner = None
+    member = None
+
+    try:
+        owner = service_db.auth.admin.create_user({"email": owner_email, "password": password, "email_confirm": True})
+        member = service_db.auth.admin.create_user({"email": member_email, "password": password, "email_confirm": True})
+
+        # Owner creates workspace and retrieves invite code
+        anon_db.auth.sign_in_with_password({"email": owner_email, "password": password})
+        ws_id = anon_db.rpc("create_workspace", {"p_name": "Classroom WS"}).execute().data
+        code = anon_db.rpc("get_workspace_invite_code", {"p_workspace_id": ws_id}).execute().data
+        assert isinstance(code, str) and code.startswith("ACTION-")
+
+        # Member signs in and joins via code
+        anon_db.auth.sign_out()
+        anon_db.auth.sign_in_with_password({"email": member_email, "password": password})
+        joined = anon_db.rpc("join_workspace_by_code", {"p_invite_code": code.lower()}).execute().data
+        assert joined["workspace_id"] == ws_id
+        assert joined["role"] == "member"
+
+        # Duplicate join fails
+        with pytest.raises(Exception):
+            anon_db.rpc("join_workspace_by_code", {"p_invite_code": code}).execute()
+
+        # Regular member cannot read or regenerate invite code
+        with pytest.raises(Exception):
+            anon_db.rpc("get_workspace_invite_code", {"p_workspace_id": ws_id}).execute()
+        with pytest.raises(Exception):
+            anon_db.rpc("regenerate_workspace_invite_code", {"p_workspace_id": ws_id}).execute()
+
+        # Owner regenerates code -> old code stops working
+        anon_db.auth.sign_out()
+        anon_db.auth.sign_in_with_password({"email": owner_email, "password": password})
+        new_code = anon_db.rpc("regenerate_workspace_invite_code", {"p_workspace_id": ws_id}).execute().data
+        assert new_code != code
+
+        anon_db.auth.sign_out()
+        anon_db.auth.sign_in_with_password({"email": member_email, "password": password})
+        with pytest.raises(Exception):
+            anon_db.rpc("join_workspace_by_code", {"p_invite_code": code}).execute()
+    finally:
+        if owner:
+            service_db.auth.admin.delete_user(owner.user.id)
+        if member:
+            service_db.auth.admin.delete_user(member.user.id)

@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import AddMemberModal from "../components/workspace/AddMemberModal";
+import WorkspaceInviteCodeCard from "../components/workspace/WorkspaceInviteCodeCard";
 import { Button } from "../components/ui/button";
 import { Notice } from "../components/ui/notice";
 import { useAuth } from "../context/AuthContext";
@@ -618,6 +619,13 @@ export default function TeamPage() {
           </span>
         </div>
       </div>
+
+      {/* Workspace Invitation Code (Google Classroom Style) */}
+      <WorkspaceInviteCodeCard
+        workspaceId={workspaceId}
+        workspaceName={currentWorkspace.name}
+        isAdmin={isAdmin}
+      />
 
       {/* Main Panel: Members Directory */}
       <section className="panel overflow-hidden">

@@ -7,7 +7,13 @@ import {
   type ReactNode,
 } from "react";
 
-import { supabase } from "../lib/supabase";
+import { isSupabaseConfigured, supabase } from "../lib/supabase";
+import {
+  classifyInviteCodeError,
+  normalizeInviteCode,
+  validateInviteCodeInput,
+  WorkspaceInviteCodeError,
+} from "../lib/workspaceInviteCode";
 import { useAuth } from "./AuthContext";
 
 export type AppRole = "owner" | "admin" | "organiser" | "member";
@@ -16,6 +22,12 @@ export interface Workspace {
   id: string;
   name: string;
   role?: AppRole;
+}
+
+export interface JoinWorkspaceResult {
+  workspaceId: string;
+  workspaceName: string;
+  role: AppRole;
 }
 
 interface WorkspaceMembership {
@@ -32,6 +44,7 @@ interface WorkspaceContextType {
   clearWorkspace: () => void;
   refreshWorkspaces: () => Promise<void>;
   createWorkspace: (name: string) => Promise<void>;
+  joinWorkspaceByCode: (inviteCode: string) => Promise<JoinWorkspaceResult>;
 }
 
 const WorkspaceContext = createContext<
@@ -262,6 +275,56 @@ export function WorkspaceProvider({
     await refreshWorkspaces();
   };
 
+  const joinWorkspaceByCode = async (inviteCode: string): Promise<JoinWorkspaceResult> => {
+    const validationError = validateInviteCodeInput(inviteCode);
+    if (validationError) {
+      throw new WorkspaceInviteCodeError(validationError, "validation");
+    }
+
+    if (!user) {
+      throw new WorkspaceInviteCodeError("You must be logged in to join a workspace.", "unauthorized");
+    }
+
+    if (!isSupabaseConfigured || user.id === "00000000-0000-0000-0000-000000000001") {
+      throw new WorkspaceInviteCodeError(
+        "Joining a workspace by code requires an active Supabase connection.",
+        "network"
+      );
+    }
+
+    const normalizedCode = normalizeInviteCode(inviteCode);
+    const { data, error } = await supabase.rpc("join_workspace_by_code", {
+      p_invite_code: normalizedCode,
+    });
+
+    if (error) {
+      throw classifyInviteCodeError(error);
+    }
+
+    const payload = (data ?? {}) as {
+      workspace_id?: string;
+      workspace_name?: string;
+      role?: AppRole;
+    };
+
+    if (!payload.workspace_id) {
+      throw new WorkspaceInviteCodeError("Workspace could not be joined.", "network");
+    }
+
+    const result: JoinWorkspaceResult = {
+      workspaceId: payload.workspace_id,
+      workspaceName: payload.workspace_name || "Workspace",
+      role: payload.role ?? "member",
+    };
+
+    localStorage.setItem("currentWorkspaceId", result.workspaceId);
+    localStorage.setItem("currentWorkspaceName", result.workspaceName);
+    localStorage.setItem("currentWorkspaceRole", result.role);
+
+    await refreshWorkspaces();
+    return result;
+  };
+
   useEffect(() => {
     if (!authLoading) {
       refreshWorkspaces();
@@ -334,6 +397,7 @@ export function WorkspaceProvider({
         clearWorkspace,
         refreshWorkspaces,
         createWorkspace,
+        joinWorkspaceByCode,
       }}
     >
       {children}

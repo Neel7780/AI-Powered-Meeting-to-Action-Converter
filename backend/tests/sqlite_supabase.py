@@ -33,6 +33,7 @@ CREATE TABLE profiles (
 CREATE TABLE workspaces (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 120),
+  invite_code TEXT UNIQUE,
   retention_days INTEGER NOT NULL DEFAULT 90 CHECK (retention_days IN (30, 90, 180, 365)),
   created_by TEXT REFERENCES profiles(id) ON DELETE SET NULL,
   created_at {TS}, updated_at {TS}

@@ -18,3 +18,18 @@ class MemberRoleUpdateResponse(BaseModel):
     workspace_id: str
     user_id: str
     role: str
+
+
+class JoinWorkspaceRequest(BaseModel):
+    invite_code: str
+
+
+class JoinWorkspaceResponse(BaseModel):
+    workspace_id: str
+    workspace_name: str
+    role: Literal["member"]
+
+
+class WorkspaceInviteCodeResponse(BaseModel):
+    workspace_id: str
+    invite_code: str

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Notice } from '../components/ui/notice';
+import WorkspaceInviteCodeCard from '../components/workspace/WorkspaceInviteCodeCard';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { canAdministerWorkspace } from '../lib/workspaceRoles';
 import {
   githubApi, type AccessLevel, type GitHubAction, type GitHubGrant, type GitHubMember, type GitHubSettingsData,
 } from '../services/githubApi';
@@ -65,7 +67,8 @@ function MemberAccess({ member, grant, actions, appPermissions, busy, onSave }: 
 }
 
 export default function GitHubSettings() {
-  const { currentWorkspace, loading: workspaceLoading } = useWorkspace();
+  const { currentWorkspace, currentRole, loading: workspaceLoading } = useWorkspace();
+  const isAdmin = canAdministerWorkspace(currentRole);
   const location = useLocation();
   const workspaceId = currentWorkspace?.id;
   const [data, setData] = useState<GitHubSettingsData | null>(null);
@@ -114,13 +117,18 @@ export default function GitHubSettings() {
     <div className="mx-auto max-w-6xl space-y-8 p-4 text-white sm:p-6 lg:p-8" data-ui>
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-medium tracking-tight">GitHub settings</h1>
-          <p className="mt-2 text-sm text-neutral-300">{currentWorkspace?.name} · Repository connections and member access</p>
+          <h1 className="text-2xl font-medium tracking-tight">Workspace &amp; GitHub settings</h1>
+          <p className="mt-2 text-sm text-neutral-300">{currentWorkspace?.name} · Invitation code, repository connections, and member access</p>
         </div>
         {data?.can_manage && <Button disabled={busy || !data.configured} onClick={() => {
           void run(async () => { window.location.assign((await githubApi.discover(workspaceId)).url); }, '');
         }}>Connect GitHub</Button>}
       </header>
+      <WorkspaceInviteCodeCard
+        workspaceId={workspaceId}
+        workspaceName={currentWorkspace?.name ?? 'Workspace'}
+        isAdmin={isAdmin}
+      />
       {error && <Notice tone="error">{error}</Notice>}
       {success && <Notice tone="success">{success}</Notice>}
       {!data && <Button variant="secondary" disabled={busy} onClick={() => void run(load, 'Settings refreshed.')}>Retry</Button>}

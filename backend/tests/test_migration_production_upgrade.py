@@ -130,3 +130,22 @@ def test_simulate_production_migration_runner_upgrade():
     # Verify chat migration versions were recorded successfully
     assert "20261121000000" in schema_migrations_table
     assert "20261122000000" in schema_migrations_table
+    assert "20261202120000" in schema_migrations_table
+
+
+def test_workspace_invite_codes_migration_security():
+    """Verify 20261202120000_workspace_invite_codes.sql has no explicit begin/commit and enforces RPC security."""
+    mig = MIGRATIONS_DIR / "20261202120000_workspace_invite_codes.sql"
+    assert mig.exists(), f"Missing {mig}"
+
+    sql = mig.read_text(encoding="utf-8")
+    sql_lower = sql.lower()
+
+    assert "begin;" not in sql_lower
+    assert "commit;" not in sql_lower
+    assert "join_workspace_by_code" in sql_lower
+    assert "regenerate_workspace_invite_code" in sql_lower
+    assert "get_workspace_invite_code" in sql_lower
+    assert "private.user_is_workspace_admin" in sql_lower
+    assert "revoke execute on function public.join_workspace_by_code(text) from public, anon;" in sql_lower
+    assert "grant execute on function public.join_workspace_by_code(text) to authenticated;" in sql_lower

@@ -26,7 +26,7 @@ const titles: Record<string, string> = {
   "/team": "Team",
   "/settings": "Account settings",
   "/settings/account": "Account settings",
-  "/settings/github": "GitHub settings",
+  "/settings/github": "Workspace settings",
 };
 
 /** Slim, translucent top bar (Notion-style breadcrumb). Workspace + account controls live in the sidebar. */
