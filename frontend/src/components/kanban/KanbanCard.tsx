@@ -1,5 +1,8 @@
 import { useState, type DragEvent } from 'react';
-import { ArrowUpRight, CalendarDays, CheckCircle2, CircleUserRound } from 'lucide-react';
+import { ArrowUpRight, Bot, CalendarDays, CheckCircle2, CircleUserRound } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { useAuth } from '@/context/AuthContext';
+import { agentStateLabel, agentTaskHref } from '@/services/agentTasksApi';
 import type { TaskStatus } from '@/lib/taskBoardStatus';
 
 export type { TaskStatus } from '@/lib/taskBoardStatus';
@@ -43,6 +46,7 @@ export interface KanbanTaskItem {
     id: string;
     title: string;
     starts_at?: string;
+    ai_processing?: boolean;
   } | null;
 }
 
@@ -55,6 +59,7 @@ interface KanbanCardProps {
 }
 
 export function getTaskAssignee(task: KanbanTaskItem) {
+  if (task.execution_type === 'agent') return { name: 'AI Agent', avatarUrl: undefined };
   const profile = (task.task_assignees?.find((assignee) => assignee.is_primary) ?? task.task_assignees?.[0])?.profiles;
   const name = profile?.display_name || profile?.email?.split('@')[0] || task.external_owner_label;
   return { name: name || 'Unassigned', avatarUrl: profile?.avatar_url };
@@ -67,6 +72,11 @@ export function getTaskDeadline(task: KanbanTaskItem) {
 }
 
 export function KanbanCard({ task, canMove, onOpenDetails, isUpdating, submitted = false }: KanbanCardProps) {
+  const { user } = useAuth();
+  const directAgent = task.execution_type === 'agent';
+  const canUseAgent = task.meetings?.ai_processing === true && Boolean(user && (
+    directAgent ? task.created_by === user.id : task.task_assignees?.some(({ user_id }) => user_id === user.id)
+  ));
   const [isDragging, setIsDragging] = useState(false);
   const { name, avatarUrl } = getTaskAssignee(task);
   const deadline = getTaskDeadline(task);
@@ -114,6 +124,15 @@ export function KanbanCard({ task, canMove, onOpenDetails, isUpdating, submitted
           ) : 'No deadline'}
         </span>
       </div>
+
+      {(directAgent || canUseAgent) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-700 dark:text-indigo-300">
+          {directAgent && <span className="inline-flex items-center gap-1.5"><Bot className="size-4" aria-hidden /> {task.status === 'done' ? 'Done' : task.status === 'blocked' ? 'Blocked' : agentStateLabel(task.agent_run_status)}</span>}
+          {canUseAgent && <Link className="font-semibold hover:underline" to={agentTaskHref(task.workspace_id, task.id)}>
+            {directAgent ? 'Open agent task' : 'Work with AI Agent'}
+          </Link>}
+        </div>
+      )}
 
       <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-1.5 dark:border-white/10">
         {submitted && (

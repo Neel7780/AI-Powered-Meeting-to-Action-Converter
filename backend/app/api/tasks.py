@@ -11,14 +11,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from starlette.concurrency import run_in_threadpool
 
 from app.api.meetings import _check_private_meeting_access
 from app.core.deps import ORGANISER_ROLES, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
 from app.core.supabase import get_supabase_client
-from app.schemas.chat import ChatResponse
 from app.services import github
-from app.services.github_chat import ensure_task_meeting_visible, execute_github_task
+from app.services.github_chat import ensure_task_meeting_visible
 from app.services.slack.events import enqueue_outbox_event, transition_task_status, workspace_has_active_slack
 from app.services.slack.outbox_worker import process_slack_outbox
 
@@ -73,7 +71,7 @@ def update_task_dependency(
     # 1. Fetch target task
     target_resp = (
         client.table("tasks")
-        .select("id, workspace_id, status, blocked_by, external_owner_label, execution_type, github_repository_id")
+        .select("id, workspace_id, meeting_id, created_by, status, blocked_by, execution_type, github_repository_id")
         .eq("id", str(task_id))
         .eq("workspace_id", str(workspace_id))
         .execute()
@@ -150,27 +148,22 @@ def update_task_dependency(
         "updated_at": now_iso,
     }
 
-    effective_execution_type = payload.execution_type or target_task.get("execution_type")
+    effective_execution_type = target_task.get("execution_type") or payload.execution_type
     effective_repo_id = target_task.get("github_repository_id")
-    if payload.execution_type == "agent":
-        update_payload["execution_type"] = "agent"
-        update_payload["external_owner_label"] = "AI Agent"
+    if target_task.get("execution_type") == "agent" and payload.execution_type == "human":
+        raise HTTPException(409, "Reassign this task in AI Assistant.")
+    if payload.execution_type == "agent" or payload.github_repository_id is not None:
+        if effective_execution_type != "agent":
+            raise HTTPException(422, "Assign the AI Agent from the meeting assignment form or action item review.")
+        if target_task.get("created_by") != str(user.id):
+            raise HTTPException(403, "Only the person who assigned the AI Agent can select its repository.")
+        meeting = ensure_task_meeting_visible(client, workspace_id, user.id, target_task)
+        if not meeting or not meeting.get("ai_processing"):
+            raise HTTPException(409, "AI processing is disabled for this task's meeting.")
         if payload.github_repository_id is not None:
             github.repository_context(workspace_id, user.id, payload.github_repository_id)
             update_payload["github_repository_id"] = payload.github_repository_id
             effective_repo_id = payload.github_repository_id
-    elif payload.execution_type == "human":
-        update_payload["execution_type"] = "human"
-        update_payload["github_repository_id"] = None
-        effective_repo_id = None
-        if target_task.get("external_owner_label") == "AI Agent":
-            update_payload["external_owner_label"] = None
-    elif payload.github_repository_id is not None:
-        if effective_execution_type != "agent":
-            raise HTTPException(422, "Only AI agent tasks can bind a GitHub repository.")
-        github.repository_context(workspace_id, user.id, payload.github_repository_id)
-        update_payload["github_repository_id"] = payload.github_repository_id
-        effective_repo_id = payload.github_repository_id
 
     try:
         updated_resp = client.table("tasks").update(update_payload).eq("id", str(task_id)).execute()
@@ -221,50 +214,19 @@ def update_task_dependency(
     )
 
 
-class RunGitHubAgentRequest(BaseModel):
-    repository_id: int | None = Field(default=None, gt=0, le=2**53 - 1)
-
-
 @router.post(
     "/{workspace_id}/tasks/{task_id}/run-github-agent",
-    response_model=ChatResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Run the LangChain GitHub agent for an AI-assigned task",
+    status_code=status.HTTP_410_GONE,
+    deprecated=True,
+    summary="Retired task GitHub execution endpoint",
 )
-async def run_task_github_agent(
+def run_task_github_agent(
     workspace_id: UUID,
     task_id: UUID,
-    payload: RunGitHubAgentRequest | None = None,
     user: CurrentUser = Depends(get_current_user),
-) -> ChatResponse:
+) -> None:
     require_role(workspace_id, WORKSPACE_ROLES, user)
-    client = get_supabase_client()
-    rows = (
-        client.table("tasks")
-        .select("id, workspace_id, meeting_id, execution_type, github_repository_id")
-        .eq("id", str(task_id))
-        .eq("workspace_id", str(workspace_id))
-        .execute()
-        .data
-        or []
-    )
-    if not rows:
-        raise HTTPException(404, "Task not found in this workspace")
-    await run_in_threadpool(
-        ensure_task_meeting_visible,
-        client,
-        workspace_id,
-        user.id,
-        rows[0],
-        not_found_detail="Task not found in this workspace",
-    )
-    if rows[0].get("execution_type") != "agent":
-        raise HTTPException(422, "Only tasks assigned to the AI agent can be run on GitHub.")
-    repo_id = (payload.repository_id if payload else None) or rows[0].get("github_repository_id")
-    if not repo_id:
-        raise HTTPException(422, "Select a connected GitHub repository for this task.")
-    github.authorize_repository(workspace_id, user.id, int(repo_id), "open_pull_request")
-    return await execute_github_task(workspace_id, user.id, task_id, int(repo_id))
+    raise HTTPException(410, "Start GitHub work from the task conversation in AI Assistant.")
 
 
 class TaskStatusUpdateRequest(BaseModel):
@@ -308,7 +270,7 @@ def update_task_status(
 
     target_resp = (
         client.table("tasks")
-        .select("id, meeting_id, status, blocked_by")
+        .select("id, meeting_id, status, blocked_by, execution_type")
         .eq("id", str(task_id))
         .eq("workspace_id", str(workspace_id))
         .execute()
@@ -330,6 +292,9 @@ def update_task_status(
     if not meeting_resp.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
     _check_private_meeting_access(client, meeting_resp.data[0], user)
+
+    if target_task.get("execution_type") == "agent":
+        raise HTTPException(409, "Manage AI-assigned tasks in AI Assistant.")
 
     if role not in ORGANISER_ROLES:
         assignment = (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
+import { agentTaskHref } from '../services/agentTasksApi';
 import { 
   CheckCheck, 
   LoaderCircle, 
@@ -28,6 +29,7 @@ import { Button } from '../components/ui/button';
 export interface MeetingReviewProps {
   meetingId?: string;
   workspaceId?: string;
+  aiProcessing?: boolean;
   onChanged?: () => Promise<void>;
   onOpenSource?: (itemId: string) => void;
   onNavigateBack?: () => void;
@@ -37,6 +39,7 @@ export interface MeetingReviewProps {
 export function MeetingReview({
   meetingId: propMeetingId,
   workspaceId: propWorkspaceId,
+  aiProcessing,
   onChanged,
   onOpenSource,
 }: MeetingReviewProps) {
@@ -68,7 +71,9 @@ export function MeetingReview({
   const [taskDueDate, setTaskDueDate] = useState('');
   const [isAssigning, setIsAssigning] = useState(false);
 
-  const isNoAiMode = meeting?.ai_processing === false;
+  const allowsAgent = (aiProcessing ?? meeting?.ai_processing) === true;
+  const isNoAiMode = (aiProcessing ?? meeting?.ai_processing) === false;
+  const assigningAgent = allowsAgent && taskAssigneeId === 'ai_agent';
 
   const loadReview = useCallback(async () => {
     setLoading(true);
@@ -86,15 +91,12 @@ export function MeetingReview({
       setMeeting(details);
       setManualTasks(tasks);
       setGitHubRepositories(ghAccess?.repositories || []);
-      if (people.length > 0 && !taskAssigneeId) {
-        setTaskAssigneeId(people[0].user_id || people[0].id);
-      }
     } catch {
       setLoadError('Could not load suggested actions.');
     } finally {
       setLoading(false);
     }
-  }, [meetingId, workspaceId, taskAssigneeId]);
+  }, [meetingId, workspaceId]);
 
   useEffect(() => {
     void loadReview();
@@ -158,17 +160,18 @@ export function MeetingReview({
       const created = await reviewApi.createManualTask(meetingId, workspaceId, {
         title: taskTitle.trim(),
         description: taskDescription.trim() || undefined,
-        assignee_user_id: taskAssigneeId || undefined,
+        assignee_user_id: taskAssigneeId && taskAssigneeId !== 'ai_agent' ? taskAssigneeId : undefined,
+        execution_type: assigningAgent ? 'agent' : 'human',
         priority: taskPriority,
         deadline_utc: taskDueDate ? new Date(taskDueDate).toISOString() : undefined,
-        source_excerpt: 'Manual task assignment (No-AI mode)',
       });
       setManualTasks((prev) => [created, ...prev]);
       setTaskTitle('');
       setTaskDescription('');
       setTaskDueDate('');
       setShowAssignModal(false);
-      setMessage({ text: 'Task successfully assigned to participant.' });
+      setTaskAssigneeId('');
+      setMessage({ text: assigningAgent ? 'Task assigned to the AI Agent.' : 'Task created.' });
       if (onChanged) void onChanged();
     } catch (err) {
       setMessage({ text: (err as Error).message || 'Failed to assign task.', error: true });
@@ -308,11 +311,15 @@ export function MeetingReview({
                   </div>
                   {task.description && <p className="text-xs text-neutral-400">{task.description}</p>}
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-400">
-                    <span>Assignee: <strong className="text-neutral-200">{task.assignee?.full_name || 'Assigned member'}</strong></span>
+                    <span>Assignee: <strong className="text-neutral-200">{task.execution_type === 'agent' ? 'AI Agent' : task.assignee?.full_name || 'Unassigned'}</strong></span>
                     {task.deadline_utc && <span>Due: {new Date(task.deadline_utc).toLocaleDateString()}</span>}
                   </div>
                 </div>
-                <Button
+                {task.execution_type === 'agent' ? (
+                  <Link className="text-xs font-medium text-indigo-300 hover:underline" to={agentTaskHref(workspaceId, task.id)}>
+                    Open agent task
+                  </Link>
+                ) : <Button
                   size="sm"
                   variant="ghost"
                   onClick={() => handleDeleteManualTask(task.id)}
@@ -320,7 +327,7 @@ export function MeetingReview({
                   aria-label={`Delete task ${task.title}`}
                 >
                   <Trash2 className="size-4" />
-                </Button>
+                </Button>}
               </li>
             ))}
           </ul>
@@ -520,6 +527,7 @@ export function MeetingReview({
                     onChange={(e) => setTaskAssigneeId(e.target.value)}
                   >
                     <option value="">Unassigned</option>
+                    {allowsAgent && <option value="ai_agent">AI Agent</option>}
                     {members.map((m) => (
                       <option key={m.user_id || m.id} value={m.user_id || m.id}>
                         {m.full_name} ({m.email})

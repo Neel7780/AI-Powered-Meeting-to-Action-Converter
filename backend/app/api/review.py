@@ -11,6 +11,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 
+from app.api.meetings import _check_private_meeting_access
 from app.core.deps import (
     ORGANISER_ROLES,
     CurrentUser,
@@ -67,6 +68,10 @@ def approve_items(
     workspace_id = meeting["workspace_id"]
 
     client = get_supabase_client()
+    if any(item.execution_type == "agent" for item in payload.items):
+        _check_private_meeting_access(client, meeting, user)
+        if meeting.get("ai_processing") is False:
+            raise HTTPException(409, "AI processing is disabled for this meeting.")
     requested_ids = [str(item.id) for item in payload.items]
 
     # 2. Fetch target candidate items from database
@@ -203,7 +208,7 @@ def approve_items(
                 ),
             }
             if is_agent:
-                task_insert["execution_type"] = "agent"
+                task_insert.update(execution_type="agent", agent_run_status="idle")
                 if dumped.get("github_repository_id") is not None:
                     task_insert["github_repository_id"] = dumped["github_repository_id"]
 

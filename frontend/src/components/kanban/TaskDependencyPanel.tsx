@@ -5,9 +5,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  Bot,
-  User,
-  Sparkles,
 } from 'lucide-react';
 import { getTaskBoardStatus, taskBoardStatusLabels, type TaskBoardStatus } from '@/lib/taskBoardStatus';
 import { Button } from '@/components/ui/button';
@@ -16,22 +13,12 @@ export interface TaskDependencyPanelProps {
   onDone: () => void;
   task: KanbanTaskItem;
   allTasks: KanbanTaskItem[];
-  githubRepositories?: Array<{ repository_id: number; full_name: string }>;
-  onUpdateDependency: (
-    taskId: string,
-    blockedById: string | null,
-    executionType?: 'human' | 'agent',
-    githubRepositoryId?: number | null
-  ) => Promise<void> | void;
+  onUpdateDependency: (taskId: string, blockedById: string | null) => Promise<void> | void;
   onStatusChange?: (newStatus: TaskBoardStatus) => Promise<void> | void;
 }
 
-export function TaskDependencyPanel({ onDone, task, allTasks, githubRepositories = [], onUpdateDependency, onStatusChange }: TaskDependencyPanelProps) {
+export function TaskDependencyPanel({ onDone, task, allTasks, onUpdateDependency, onStatusChange }: TaskDependencyPanelProps) {
   const [selectedBlockedBy, setSelectedBlockedBy] = useState<string>(task.blocked_by || '');
-  const [executionType, setExecutionType] = useState<'human' | 'agent'>(
-    task.execution_type === 'agent' ? 'agent' : 'human'
-  );
-  const [githubRepoId, setGithubRepoId] = useState<number | null>(task.github_repository_id ?? null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -68,7 +55,7 @@ export function TaskDependencyPanel({ onDone, task, allTasks, githubRepositories
     setIsSaving(true);
     setError('');
     try {
-      await onUpdateDependency(task.id, blockedBy, executionType, executionType === 'agent' ? githubRepoId : null);
+      await onUpdateDependency(task.id, blockedBy);
       onDone();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Could not update the dependency.');
@@ -81,72 +68,6 @@ export function TaskDependencyPanel({ onDone, task, allTasks, githubRepositories
     <>
       {/* Form Body */}
       <div className="space-y-6">
-        {/* 1. Execution Routing (Human vs AI Agent) */}
-        <div>
-          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-neutral-300 mb-2">
-            Task Execution Mode
-          </label>
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => setExecutionType('human')}
-              className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-all ${
-                executionType === 'human'
-                  ? 'border-indigo-500 bg-indigo-50/60 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-950/20'
-                  : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-white/10 dark:bg-transparent dark:hover:bg-white/5'
-              }`}
-            >
-              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
-                <User className="size-4" />
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-slate-900 dark:text-white">Team member</p>
-                <p className="text-[11px] text-slate-500 dark:text-neutral-400">Assign to a workspace member</p>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setExecutionType('agent')}
-              className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-all ${
-                executionType === 'agent'
-                  ? 'border-purple-500 bg-purple-50/60 ring-2 ring-purple-500/20 dark:border-purple-400 dark:bg-purple-950/20'
-                  : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-white/10 dark:bg-transparent dark:hover:bg-white/5'
-              }`}
-            >
-              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-purple-100 text-purple-700 dark:bg-purple-900/50 dark:text-purple-300">
-                <Bot className="size-4" />
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-purple-900 dark:text-purple-300 flex items-center gap-1">
-                  AI assistance <Sparkles className="size-3 text-purple-500" />
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-neutral-400">Mark for AI assistance</p>
-              </div>
-            </button>
-          </div>
-          {executionType === 'agent' && githubRepositories.length > 0 && (
-            <div className="mt-3">
-              <label htmlFor="agent-repo-select" className="block text-[11px] font-medium text-slate-600 dark:text-neutral-300 mb-1">
-                Target GitHub Repository (Optional)
-              </label>
-              <select
-                id="agent-repo-select"
-                value={githubRepoId ?? ''}
-                onChange={(e) => setGithubRepoId(e.target.value ? Number(e.target.value) : null)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 focus:border-purple-500 focus:outline-none dark:border-white/15 dark:bg-[#141418] dark:text-white"
-              >
-                <option value="">-- Choose when running GitHub Agent --</option>
-                {githubRepositories.map((repo) => (
-                  <option key={repo.repository_id} value={repo.repository_id}>
-                    {repo.full_name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
-
         {/* 2. Prerequisite Dependency Selector (Blocked By) */}
         <div>
           <div className="flex items-center justify-between mb-2">

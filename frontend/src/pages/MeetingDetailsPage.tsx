@@ -200,7 +200,7 @@ function MeetingWorkspace({ data, reload, userId }: { data: MeetingData; reload:
       )}
       {(tab === 'review' || reviewOpened) && canReview && !processing && (
         <div hidden={tab !== 'review'}>
-          <MeetingReview meetingId={meeting.id} workspaceId={meeting.workspace_id} onChanged={reload}
+          <MeetingReview meetingId={meeting.id} workspaceId={meeting.workspace_id} aiProcessing={meeting.ai_processing} onChanged={reload}
             onOpenSource={(itemId) => setSearchParams({ tab: 'transcript', suggestion: itemId }, { state })} />
         </div>
       )}
@@ -231,6 +231,7 @@ function MeetingDetails({ id, userId }: { id: string; userId: string }) {
     void reload();
     const channel = supabase.channel(`meeting-details:${id}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'meetings', filter: `id=eq.${id}` }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks', filter: `meeting_id=eq.${id}` }, reload)
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
   }, [id, reload]);

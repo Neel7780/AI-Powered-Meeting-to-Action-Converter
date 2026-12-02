@@ -108,6 +108,7 @@ export interface ManualTask {
   deadline_utc?: string | null;
   source_excerpt?: string;
   assignee_user_id?: string | null;
+  execution_type?: 'human' | 'agent';
   assignee?: WorkspaceMember | null;
   created_at?: string;
 }

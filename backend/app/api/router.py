@@ -16,6 +16,7 @@ from app.api import (
     meetings,
     review,
     slack,
+    task_agent,
     task_submissions,
     tasks,
     velocity,
@@ -37,6 +38,7 @@ api_router.include_router(followup.router, prefix="/meetings", tags=["Follow-Up"
 
 # Sprint 2 Tasks & Dependencies (Task 6)
 api_router.include_router(tasks.router, prefix="/workspaces", tags=["Tasks"])
+api_router.include_router(task_agent.router, prefix="/workspaces", tags=["Agent Tasks"])
 api_router.include_router(task_submissions.router, prefix="/workspaces", tags=["Task submissions"])
 
 # Sprint 2 Analytics (Task 7)
