@@ -65,16 +65,19 @@ export interface MeetingDetails {
 export type FollowUpTone = 'executive' | 'action_focused' | 'chat';
 
 export interface FollowUpParticipant {
+  participant_id?: string | null;
   user_id?: string | null;
   name: string;
   email?: string | null;
   is_organiser: boolean;
+  is_attendee?: boolean;
   task_count: number;
 }
 
 export interface DraftFollowUpResponse {
   meeting_id: string;
   meeting_title: string;
+  target_participant_id?: string | null;
   target_user_id?: string | null;
   target_name?: string | null;
   tone: FollowUpTone;
