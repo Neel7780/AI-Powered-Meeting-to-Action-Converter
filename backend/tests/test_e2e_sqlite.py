@@ -191,6 +191,45 @@ def test_owner_inherits_admin_permissions_and_can_use_workspace_task_routes(worl
     assert world.db.rows("tasks", id=task_id)[0]["meeting_id"] == future_meeting_id
 
 
+@pytest.mark.parametrize(
+    ("role", "assigned", "private", "expected"),
+    [
+        ("owner", False, False, 200),
+        ("admin", False, False, 200),
+        ("organiser", False, False, 200),
+        ("owner", False, True, 200),
+        ("admin", False, True, 200),
+        ("member", True, True, 200),
+        ("member", False, False, 403),
+    ],
+)
+def test_meeting_task_status_permissions(world, role, assigned, private, expected):
+    meeting_id = world.create_meeting(ai_processing=not private)
+    world.db.table("workspace_members").update({"role": role}).eq(
+        "workspace_id", world.workspace
+    ).eq("user_id", world.aman).execute()
+    task_id = str(uuid.uuid4())
+    world.db.table("tasks").insert({
+        "id": task_id,
+        "workspace_id": world.workspace,
+        "meeting_id": meeting_id,
+        "title": "Publish the meeting notes",
+        "source_excerpt": "Manual task assignment",
+        "created_by": world.priya,
+    }).execute()
+    if assigned:
+        world.db.table("task_assignees").insert({"task_id": task_id, "user_id": world.aman}).execute()
+
+    path = f"/api/workspaces/{world.workspace}/tasks/{task_id}/status"
+    headers = {"Authorization": f"Bearer {world.aman}"}
+    for new_status in ("in_progress", "done", "blocked", "todo"):
+        response = world.client.patch(path, headers=headers, json={"status": new_status})
+        assert response.status_code == expected, response.text
+        saved = world.db.rows("tasks", id=task_id)[0]
+        assert saved["status"] == (new_status if expected == 200 else "todo")
+        assert bool(saved["completed_at"]) == (expected == 200 and new_status == "done")
+
+
 def test_full_flow_extract_approve_tasks_emails(world, monkeypatch):
     calls = []
     monkeypatch.setattr("app.services.llm.runner.extract",

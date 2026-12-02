@@ -14,10 +14,12 @@ const columns: { status: TaskStatus; title: string }[] = [
 
 export function MeetingTasks({
   tasks,
+  canMoveTask,
   onRefresh,
   onAssignTask,
 }: {
   tasks: KanbanTaskItem[];
+  canMoveTask: (task: KanbanTaskItem) => boolean;
   onRefresh: () => Promise<void>;
   onAssignTask?: () => void;
 }) {
@@ -35,7 +37,7 @@ export function MeetingTasks({
 
   const updateStatus = async (id: string, status: TaskStatus) => {
     const task = tasks.find((item) => item.id === id);
-    if (!task || task.status === status || updating.has(id)) return;
+    if (!task || !canMoveTask(task) || task.status === status || updating.has(id)) return;
     setUpdating((previous) => new Set(previous).add(id));
     setError('');
     try {
@@ -83,12 +85,12 @@ export function MeetingTasks({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {columns.map(({ status, title }) => <KanbanColumn key={status} status={status} title={title}
             tasks={visibleTasks.filter((task) => task.status === status)} allTasks={tasks}
-            onStatusChange={updateStatus} onDropTask={updateStatus} updatingTaskIds={updating}
+            canMoveTask={canMoveTask} onStatusChange={updateStatus} onDropTask={updateStatus} updatingTaskIds={updating}
             onOpenDependencyModal={(task) => setSelectedId(task.id)} />)}
         </div>
-      ) : <WorkflowChainsView tasks={tasks} onStatusChange={updateStatus} onOpenDependencyModal={(task) => setSelectedId(task.id)} />}
+      ) : <WorkflowChainsView tasks={tasks} canMoveTask={canMoveTask} onStatusChange={updateStatus} onOpenDependencyModal={(task) => setSelectedId(task.id)} />}
       {selected && <TaskDependencyModal isOpen task={selected} allTasks={tasks} onClose={() => setSelectedId(undefined)}
-        onStatusChange={updateStatus} onUpdateDependency={async (id, prerequisite, executionType) => {
+        onStatusChange={canMoveTask(selected) ? updateStatus : undefined} onUpdateDependency={async (id, prerequisite, executionType) => {
           try {
             await reviewApi.updateTaskDependency(selected.workspace_id, id, prerequisite, executionType);
             await onRefresh();

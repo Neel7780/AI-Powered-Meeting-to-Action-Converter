@@ -12,6 +12,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
+from app.api.meetings import _check_private_meeting_access
 from app.core.deps import ORGANISER_ROLES, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
 from app.core.supabase import get_supabase_client
 
@@ -184,7 +185,7 @@ class TaskStatusUpdateResponse(BaseModel):
     "/{workspace_id}/tasks/{task_id}/status",
     response_model=TaskStatusUpdateResponse,
     status_code=status.HTTP_200_OK,
-    summary="Update task status with automatic dependency cascading and RLS resolution",
+    summary="Update task status with automatic dependency cascading",
 )
 def update_task_status(
     workspace_id: UUID,
@@ -194,17 +195,17 @@ def update_task_status(
 ) -> TaskStatusUpdateResponse:
     """Update task status in workspace.
 
-    Verifies workspace membership, checks that prerequisites are met before advancing to in_progress/done,
-    and automatically cascades downstream dependencies:
+    Allows workspace owners, admins, organisers and task assignees with meeting access.
+    Checks prerequisites before advancing and automatically cascades downstream dependencies:
     - If status is 'done', any downstream task blocked_by this task is unblocked to 'todo'.
     - If status moves back from 'done', any downstream task is re-blocked.
     """
-    require_role(workspace_id, WORKSPACE_ROLES, user)
+    role = require_role(workspace_id, WORKSPACE_ROLES, user)
     client = get_supabase_client()
 
     target_resp = (
         client.table("tasks")
-        .select("id, workspace_id, status, blocked_by")
+        .select("id, meeting_id, status, blocked_by")
         .eq("id", str(task_id))
         .eq("workspace_id", str(workspace_id))
         .execute()
@@ -215,6 +216,32 @@ def update_task_status(
             detail="Task not found in this workspace",
         )
     target_task = target_resp.data[0]
+    meeting_resp = (
+        client.table("meetings")
+        .select("id, visibility, organiser_id")
+        .eq("id", target_task["meeting_id"])
+        .eq("workspace_id", str(workspace_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not meeting_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    _check_private_meeting_access(client, meeting_resp.data[0], user)
+
+    if role not in ORGANISER_ROLES:
+        assignment = (
+            client.table("task_assignees")
+            .select("task_id")
+            .eq("task_id", str(task_id))
+            .eq("user_id", str(user.id))
+            .execute()
+        )
+        if not assignment.data:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only workspace owners, admins, organisers or task assignees can move this task",
+            )
+
     previous_status = target_task.get("status", "todo")
     new_status = payload.status
 

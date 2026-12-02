@@ -7,6 +7,7 @@ export interface KanbanColumnProps {
   title: string;
   tasks: KanbanTaskItem[];
   allTasks?: KanbanTaskItem[];
+  canMoveTask: (task: KanbanTaskItem) => boolean;
   onStatusChange: (taskId: string, newStatus: TaskStatus) => Promise<void> | void;
   onDropTask: (taskId: string, targetStatus: TaskStatus) => Promise<void> | void;
   onOpenDependencyModal?: (task: KanbanTaskItem) => void;
@@ -54,6 +55,7 @@ export const KanbanColumn: React.FC<KanbanColumnProps> = ({
   title,
   tasks,
   allTasks = [],
+  canMoveTask,
   onStatusChange,
   onDropTask,
   onOpenDependencyModal,
@@ -120,7 +122,7 @@ export const KanbanColumn: React.FC<KanbanColumnProps> = ({
             key={task.id}
             task={task}
             allTasks={allTasks}
-            onStatusChange={onStatusChange}
+            onStatusChange={canMoveTask(task) ? onStatusChange : undefined}
             onOpenDependencyModal={onOpenDependencyModal}
             onOpenPrereqDialog={onOpenPrereqDialog}
             isUpdating={updatingTaskIds.has(task.id)}
