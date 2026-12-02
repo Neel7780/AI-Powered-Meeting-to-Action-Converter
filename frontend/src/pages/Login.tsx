@@ -47,7 +47,10 @@ export default function Login() {
   });
 
   // Sign in state
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(() => {
+    const prefill = (location.state as { email?: unknown } | null)?.email;
+    return typeof prefill === "string" ? prefill : "";
+  });
   const [password, setPassword] = useState("");
 
   // Forgot password & reset state
