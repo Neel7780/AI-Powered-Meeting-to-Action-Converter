@@ -11,12 +11,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from app.core.deps import ORGANISER_ROLES, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
 from app.core.supabase import get_supabase_client
 from app.schemas.chat import ChatResponse
 from app.services import github
-from app.services.github_chat import execute_github_task
+from app.services.github_chat import ensure_task_meeting_visible, execute_github_task
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +219,14 @@ async def run_task_github_agent(
     )
     if not rows:
         raise HTTPException(404, "Task not found in this workspace")
+    await run_in_threadpool(
+        ensure_task_meeting_visible,
+        client,
+        workspace_id,
+        user.id,
+        rows[0],
+        not_found_detail="Task not found in this workspace",
+    )
     if rows[0].get("execution_type") != "agent":
         raise HTTPException(422, "Only tasks assigned to the AI agent can be run on GitHub.")
     repo_id = (payload.repository_id if payload else None) or rows[0].get("github_repository_id")

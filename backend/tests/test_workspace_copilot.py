@@ -877,3 +877,192 @@ def test_execute_github_task_refuses_no_ai_or_unconsented_meeting(
     assert exc.value.status_code == 409
     agent_spy.assert_not_called()
     reserve_spy.assert_not_called()
+
+
+def test_github_task_requires_private_meeting_visibility(workspace_client, github_context, monkeypatch):
+    client, _ = workspace_client
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    organiser_id = uuid4()
+    outsider_id = uuid4()
+    participant_id = uuid4()
+    meeting_id = uuid4()
+    agent_task_id = uuid4()
+    human_task_id = uuid4()
+    missing_task_id = uuid4()
+
+    tasks_data = [
+        {
+            "id": str(agent_task_id),
+            "workspace_id": str(WORKSPACE),
+            "meeting_id": str(meeting_id),
+            "title": "Fix private auth bug",
+            "description": "Confidential details",
+            "source_excerpt": "Secret meeting transcript excerpt.",
+            "execution_type": "agent",
+            "github_repository_id": REPO,
+            "agent_run_status": "idle",
+            "status": "todo",
+        },
+        {
+            "id": str(human_task_id),
+            "workspace_id": str(WORKSPACE),
+            "meeting_id": str(meeting_id),
+            "title": "Human private task",
+            "description": "Confidential manual item",
+            "source_excerpt": "Secret human transcript excerpt.",
+            "execution_type": "human",
+            "github_repository_id": None,
+            "agent_run_status": "idle",
+            "status": "todo",
+        },
+    ]
+    meetings_data = [{
+        "id": str(meeting_id),
+        "workspace_id": str(WORKSPACE),
+        "title": "Private Security Review",
+        "ai_processing": True,
+        "visibility": "private",
+        "organiser_id": str(organiser_id),
+        "lifecycle": "active",
+    }]
+    participants_data = [{
+        "id": str(uuid4()),
+        "meeting_id": str(meeting_id),
+        "user_id": str(participant_id),
+    }]
+    consents_data = [{
+        "id": str(uuid4()),
+        "meeting_id": str(meeting_id),
+        "status": "attested",
+    }]
+    task_assignees_data: list[dict] = []
+    drafts_data: list[dict] = []
+    task_updates: list[dict] = []
+
+    class FakeTable:
+        def __init__(self, name: str):
+            self.name = name
+            self.filters: dict[str, str] = {}
+            self.payload = None
+            self.op = "select"
+
+        def select(self, *_args):
+            self.op = "select"
+            return self
+
+        def insert(self, payload):
+            self.op = "insert"
+            self.payload = payload
+            return self
+
+        def update(self, payload):
+            self.op = "update"
+            self.payload = payload
+            return self
+
+        def eq(self, key, value):
+            self.filters[key] = str(value)
+            return self
+
+        def limit(self, *_args):
+            return self
+
+        def execute(self):
+            tables = {
+                "tasks": tasks_data,
+                "meetings": meetings_data,
+                "meeting_participants": participants_data,
+                "task_assignees": task_assignees_data,
+                "consents": consents_data,
+                "github_chat_drafts": drafts_data,
+            }
+            rows = tables.get(self.name, [])
+            if self.op == "insert" and self.name == "github_chat_drafts":
+                row = {"id": str(DRAFT), **self.payload}
+                drafts_data.append(row)
+                return MagicMock(data=[row])
+            if self.op == "update" and self.name == "tasks":
+                task_updates.append(dict(self.payload))
+                updated = []
+                for row in tasks_data:
+                    if all(str(row.get(k)) == v for k, v in self.filters.items()):
+                        row.update(self.payload)
+                        updated.append(row)
+                return MagicMock(data=updated)
+            filtered = [r for r in rows if all(str(r.get(k)) == v for k, v in self.filters.items())]
+            return MagicMock(data=filtered)
+
+    db = MagicMock()
+    db.table.side_effect = FakeTable
+    agent_spy = Mock(return_value=AIMessage(
+        content="",
+        tool_calls=[{
+            "id": "tc_private",
+            "name": "propose_implement_issue",
+            "args": {
+                "branch_name": "feat/private-fix",
+                "base_branch": "main",
+                "pr_title": "Fix private auth bug",
+                "body": "Fixes bug.",
+                "changes": [{"path": "auth.py", "operation": "upsert", "content": "ok = True\n"}],
+            },
+        }],
+    ))
+    reserve_spy = Mock()
+    monkeypatch.setattr("app.api.tasks.require_role", Mock(return_value="member"))
+    monkeypatch.setattr("app.api.tasks.get_supabase_client", lambda: db)
+    monkeypatch.setattr(github_chat, "get_supabase_client", lambda: db)
+    monkeypatch.setattr("app.api.tasks.github.authorize_repository", Mock(return_value=github_context))
+    monkeypatch.setattr(github, "authorize_repository", Mock(return_value=github_context))
+    monkeypatch.setattr(github, "repository_context", Mock(return_value=github_context))
+    monkeypatch.setattr(github, "read_installation_token", AsyncMock(return_value="read-only"))
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=[
+        {"id": REPO, "full_name": "team/project", "default_branch": "main"},
+        {}, {}, {}, {},
+    ]))
+    monkeypatch.setattr(github_chat, "invoke_github_agent_step", agent_spy)
+    monkeypatch.setattr(github_chat, "reserve_chat_turn", reserve_spy)
+
+    # 1. Outsider workspace member with repo write access gets the exact missing-task response.
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=outsider_id, email="outsider@example.com")
+    missing_resp = client.post(
+        f"/api/workspaces/{WORKSPACE}/tasks/{missing_task_id}/run-github-agent",
+        json={"repository_id": REPO},
+    )
+    assert missing_resp.status_code == 404
+
+    with pytest.raises(HTTPException) as missing_exec_exc:
+        asyncio.run(github_chat.execute_github_task(WORKSPACE, outsider_id, missing_task_id, REPO))
+    assert missing_exec_exc.value.status_code == 404
+
+    for hidden_task_id, body in ((agent_task_id, {"repository_id": REPO}), (human_task_id, {})):
+        outsider_resp = client.post(
+            f"/api/workspaces/{WORKSPACE}/tasks/{hidden_task_id}/run-github-agent",
+            json=body,
+        )
+        assert outsider_resp.status_code == missing_resp.status_code == 404
+        assert outsider_resp.json() == missing_resp.json()
+
+        with pytest.raises(HTTPException) as outsider_exec_exc:
+            asyncio.run(github_chat.execute_github_task(WORKSPACE, outsider_id, hidden_task_id, REPO))
+        assert outsider_exec_exc.value.status_code == missing_exec_exc.value.status_code == 404
+        assert outsider_exec_exc.value.detail == missing_exec_exc.value.detail
+
+    agent_spy.assert_not_called()
+    reserve_spy.assert_not_called()
+    assert task_updates == []
+    assert drafts_data == []
+    assert tasks_data[0]["agent_run_status"] == "idle"
+    assert tasks_data[0]["status"] == "todo"
+
+    # 2. Authorized private-meeting member with repo write access can execute the agent task.
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=participant_id, email="member@example.com")
+    auth_resp = client.post(
+        f"/api/workspaces/{WORKSPACE}/tasks/{agent_task_id}/run-github-agent",
+        json={"repository_id": REPO},
+    )
+    assert auth_resp.status_code == 200, auth_resp.text
+    assert auth_resp.json()["github_draft"]["task_id"] == str(agent_task_id)
+    agent_spy.assert_called_once()
+    reserve_spy.assert_called_once_with(WORKSPACE, participant_id)
+    assert tasks_data[0]["agent_run_status"] == "drafted"

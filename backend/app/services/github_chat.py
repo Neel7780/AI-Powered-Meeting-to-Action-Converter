@@ -6,6 +6,7 @@ from collections.abc import Sequence
 import json
 import logging
 import re
+from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
@@ -13,6 +14,8 @@ from fastapi import HTTPException
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from starlette.concurrency import run_in_threadpool
 
+from app.api.meetings import _check_private_meeting_access
+from app.core.deps import CurrentUser
 from app.core.supabase import get_supabase_client
 from app.schemas.chat import (
     ChatMessage,
@@ -1081,6 +1084,39 @@ def _record_task_pr(workspace_id: str, task_id: str, repository_id: int, pr_url:
         logger.warning("Could not link PR to task %s: %s", task_id, type(exc).__name__)
 
 
+def ensure_task_meeting_visible(
+    db: Any,
+    workspace_id: UUID,
+    user_id: UUID,
+    task: dict,
+    *,
+    not_found_detail: str = "Task not found in this workspace.",
+) -> dict | None:
+    """Enforce source-meeting visibility before returning task errors or calling Bedrock."""
+    meeting_id = task.get("meeting_id")
+    if not meeting_id:
+        return None
+    m_rows = (
+        db.table("meetings")
+        .select("id, title, ai_processing, visibility, organiser_id, lifecycle")
+        .eq("id", str(meeting_id))
+        .eq("workspace_id", str(workspace_id))
+        .execute()
+        .data
+        or []
+    )
+    if not m_rows or (isinstance(m_rows[0], dict) and m_rows[0].get("lifecycle", "active") != "active"):
+        raise HTTPException(404, not_found_detail)
+    meeting = m_rows[0]
+    try:
+        _check_private_meeting_access(db, meeting, CurrentUser(id=user_id, email=""))
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(404, not_found_detail) from None
+        raise
+    return meeting
+
+
 async def execute_github_task(
     workspace_id: UUID,
     user_id: UUID,
@@ -1101,6 +1137,7 @@ async def execute_github_task(
     if not rows:
         raise HTTPException(404, "Task not found in this workspace.")
     task = rows[0]
+    meeting = await run_in_threadpool(ensure_task_meeting_visible, db, workspace_id, user_id, task)
     if task.get("execution_type") != "agent":
         raise HTTPException(422, "Only tasks assigned to the AI agent can be run on GitHub.")
 
@@ -1108,16 +1145,7 @@ async def execute_github_task(
     if not meeting_id:
         raise HTTPException(409, "Running an AI task on GitHub requires an AI-enabled source meeting with active consent.")
 
-    m_rows = await run_in_threadpool(
-        lambda: db.table("meetings")
-        .select("id, title, ai_processing")
-        .eq("id", str(meeting_id))
-        .eq("workspace_id", str(workspace_id))
-        .execute()
-        .data
-        or []
-    )
-    if not m_rows or not m_rows[0].get("ai_processing"):
+    if not meeting or not meeting.get("ai_processing"):
         raise HTTPException(409, "AI processing is disabled for this task's source meeting.")
 
     consent_rows = await run_in_threadpool(
@@ -1131,7 +1159,7 @@ async def execute_github_task(
     )
     if not consent_rows:
         raise HTTPException(409, "No active AI consent for this task's source meeting.")
-    meeting_title = m_rows[0].get("title")
+    meeting_title = meeting.get("title")
 
     context = await run_in_threadpool(github.authorize_repository, workspace_id, user_id, repository_id, "open_pull_request")
     await check_operation(workspace_id, user_id, repository_id, "create_branch", context)
