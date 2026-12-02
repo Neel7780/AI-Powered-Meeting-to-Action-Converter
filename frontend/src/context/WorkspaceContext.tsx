@@ -15,6 +15,7 @@ export type AppRole = "owner" | "admin" | "organiser" | "member";
 export interface Workspace {
   id: string;
   name: string;
+  role?: AppRole;
 }
 
 interface WorkspaceMembership {
@@ -28,6 +29,7 @@ interface WorkspaceContextType {
   currentRole: AppRole | null;
   loading: boolean;
   switchWorkspace: (workspaceId: string) => void;
+  clearWorkspace: () => void;
   refreshWorkspaces: () => Promise<void>;
   createWorkspace: (name: string) => Promise<void>;
 }
@@ -43,7 +45,39 @@ interface WorkspaceProviderProps {
 const DEFAULT_DEMO_WORKSPACE: Workspace = {
   id: "00000000-0000-0000-0000-000000000002",
   name: "ActionPulse Engineering Workspace",
+  role: "owner",
 };
+
+function persistActiveWorkspace(workspace: Workspace | null, role: AppRole | null) {
+  if (workspace) {
+    localStorage.setItem("currentWorkspaceId", workspace.id);
+    localStorage.setItem("currentWorkspaceName", workspace.name || "");
+    if (role) {
+      localStorage.setItem("currentWorkspaceRole", role);
+    } else {
+      localStorage.removeItem("currentWorkspaceRole");
+    }
+    window.dispatchEvent(
+      new CustomEvent("actionpulse:workspace-changed", {
+        detail: {
+          workspaceId: workspace.id,
+          workspaceName: workspace.name || "",
+          role: role || "",
+        },
+      })
+    );
+    return;
+  }
+
+  localStorage.removeItem("currentWorkspaceId");
+  localStorage.removeItem("currentWorkspaceName");
+  localStorage.removeItem("currentWorkspaceRole");
+  window.dispatchEvent(
+    new CustomEvent("actionpulse:workspace-changed", {
+      detail: { workspaceId: "", workspaceName: "", role: "" },
+    })
+  );
+}
 
 export function WorkspaceProvider({
   children,
@@ -58,23 +92,28 @@ export function WorkspaceProvider({
     useState<AppRole | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
 
   const refreshWorkspaces = useCallback(async () => {
     if (!user) {
       setWorkspaces([]);
       setCurrentWorkspace(null);
       setCurrentRole(null);
+      setLoadedUserId(null);
       setLoading(false);
       return;
     }
 
-    // Dev test user gets demo workspace directly (with local dev persistence)
+    // Dev test user gets demo workspace list (with local dev persistence, no auto-select fallback)
     if (user.id === "00000000-0000-0000-0000-000000000001") {
       const storedDev = localStorage.getItem("actionpulse_dev_workspaces");
       let devWorkspaces: Workspace[] = [DEFAULT_DEMO_WORKSPACE];
       if (storedDev) {
         try {
-          devWorkspaces = JSON.parse(storedDev);
+          devWorkspaces = (JSON.parse(storedDev) as Workspace[]).map((w) => ({
+            ...w,
+            role: w.role ?? "owner",
+          }));
         } catch {
           // ignore corrupted data
         }
@@ -83,22 +122,13 @@ export function WorkspaceProvider({
 
       const savedWorkspaceId = localStorage.getItem("currentWorkspaceId");
       const selected =
-        devWorkspaces.find((w) => w.id === savedWorkspaceId) || devWorkspaces[0];
+        devWorkspaces.find((w) => w.id === savedWorkspaceId) ?? null;
 
+      const nextRole = selected ? (selected.role ?? "owner") : null;
       setCurrentWorkspace(selected);
-      setCurrentRole("owner");
-      localStorage.setItem("currentWorkspaceId", selected.id);
-      localStorage.setItem("currentWorkspaceName", selected.name || "");
-      localStorage.setItem("currentWorkspaceRole", "owner");
-      window.dispatchEvent(
-        new CustomEvent("actionpulse:workspace-changed", {
-          detail: {
-            workspaceId: selected.id,
-            workspaceName: selected.name || "",
-            role: "owner",
-          },
-        })
-      );
+      setCurrentRole(nextRole);
+      persistActiveWorkspace(selected, nextRole);
+      setLoadedUserId(user.id);
       setLoading(false);
       return;
     }
@@ -134,87 +164,40 @@ export function WorkspaceProvider({
         }
 
         if (Array.isArray(membership.workspace)) {
-          loadedWorkspaces.push(...membership.workspace);
+          membership.workspace.forEach((ws) => {
+            loadedWorkspaces.push({ ...ws, role: membership.role });
+          });
         } else {
-          loadedWorkspaces.push(membership.workspace);
+          loadedWorkspaces.push({ ...membership.workspace, role: membership.role });
         }
       });
 
       setWorkspaces(loadedWorkspaces);
 
-      if (loadedWorkspaces.length === 0) {
-        setCurrentWorkspace(null);
-        setCurrentRole(null);
-        localStorage.removeItem("currentWorkspaceId");
-        localStorage.removeItem("currentWorkspaceName");
-        localStorage.removeItem("currentWorkspaceRole");
-        window.dispatchEvent(
-          new CustomEvent("actionpulse:workspace-changed", {
-            detail: { workspaceId: "", workspaceName: "", role: "" },
-          })
-        );
-        return;
-      }
-
-      const savedWorkspaceId =
-        localStorage.getItem("currentWorkspaceId");
-
+      const savedWorkspaceId = localStorage.getItem("currentWorkspaceId");
       const selectedWorkspace =
         loadedWorkspaces.find(
           (workspace) => workspace.id === savedWorkspaceId
-        ) || loadedWorkspaces[0];
+        ) ?? null;
 
-      setCurrentWorkspace(selectedWorkspace);
-
-      const selectedMembership = memberships.find(
-        (membership) => {
-          if (!membership.workspace) {
-            return false;
-          }
-
-          if (Array.isArray(membership.workspace)) {
-            return membership.workspace.some(
-              (workspace) =>
-                workspace.id === selectedWorkspace.id
-            );
-          }
-
-          return (
-            membership.workspace.id === selectedWorkspace.id
-          );
-        }
-      );
-
-      setCurrentRole(selectedMembership?.role || null);
-
-      localStorage.setItem(
-        "currentWorkspaceId",
-        selectedWorkspace.id
-      );
-      localStorage.setItem(
-        "currentWorkspaceName",
-        selectedWorkspace.name || ""
-      );
-      if (selectedMembership?.role) {
-        localStorage.setItem("currentWorkspaceRole", selectedMembership.role);
-      } else {
-        localStorage.removeItem("currentWorkspaceRole");
+      if (!selectedWorkspace) {
+        setCurrentWorkspace(null);
+        setCurrentRole(null);
+        persistActiveWorkspace(null, null);
+        return;
       }
-      window.dispatchEvent(
-        new CustomEvent("actionpulse:workspace-changed", {
-          detail: {
-            workspaceId: selectedWorkspace.id,
-            workspaceName: selectedWorkspace.name || "",
-            role: selectedMembership?.role || "",
-          },
-        })
-      );
+
+      const nextRole = selectedWorkspace.role ?? null;
+      setCurrentWorkspace(selectedWorkspace);
+      setCurrentRole(nextRole);
+      persistActiveWorkspace(selectedWorkspace, nextRole);
     } catch (error) {
       console.error("Failed to load workspaces from Supabase:", error);
       setWorkspaces([]);
       setCurrentWorkspace(null);
       setCurrentRole(null);
     } finally {
+      setLoadedUserId(user.id);
       setLoading(false);
     }
   }, [user]);
@@ -235,6 +218,7 @@ export function WorkspaceProvider({
       const newWs: Workspace = {
         id: `dev-ws-${Date.now()}`,
         name: trimmedName,
+        role: "owner",
       };
       const storedDev = localStorage.getItem("actionpulse_dev_workspaces");
       let devList: Workspace[] = [DEFAULT_DEMO_WORKSPACE];
@@ -247,21 +231,10 @@ export function WorkspaceProvider({
       }
       devList.push(newWs);
       localStorage.setItem("actionpulse_dev_workspaces", JSON.stringify(devList));
-      localStorage.setItem("currentWorkspaceId", newWs.id);
-      localStorage.setItem("currentWorkspaceName", newWs.name);
-      localStorage.setItem("currentWorkspaceRole", "owner");
       setWorkspaces(devList);
       setCurrentWorkspace(newWs);
       setCurrentRole("owner");
-      window.dispatchEvent(
-        new CustomEvent("actionpulse:workspace-changed", {
-          detail: {
-            workspaceId: newWs.id,
-            workspaceName: newWs.name,
-            role: "owner",
-          },
-        })
-      );
+      persistActiveWorkspace(newWs, "owner");
       return;
     }
 
@@ -295,6 +268,12 @@ export function WorkspaceProvider({
     }
   }, [authLoading, refreshWorkspaces]);
 
+  const clearWorkspace = useCallback(() => {
+    setCurrentWorkspace(null);
+    setCurrentRole(null);
+    persistActiveWorkspace(null, null);
+  }, []);
+
   const switchWorkspace = (workspaceId: string) => {
     const workspace = workspaces.find(
       (item) => item.id === workspaceId
@@ -304,29 +283,12 @@ export function WorkspaceProvider({
       return;
     }
 
+    const initialRole = workspace.role ?? (user?.id === "00000000-0000-0000-0000-000000000001" ? "owner" : null);
     setCurrentWorkspace(workspace);
-
-    localStorage.setItem(
-      "currentWorkspaceId",
-      workspace.id
-    );
-    localStorage.setItem(
-      "currentWorkspaceName",
-      workspace.name || ""
-    );
+    setCurrentRole(initialRole);
+    persistActiveWorkspace(workspace, initialRole);
 
     if (user?.id === "00000000-0000-0000-0000-000000000001") {
-      setCurrentRole("owner");
-      localStorage.setItem("currentWorkspaceRole", "owner");
-      window.dispatchEvent(
-        new CustomEvent("actionpulse:workspace-changed", {
-          detail: {
-            workspaceId: workspace.id,
-            workspaceName: workspace.name || "",
-            role: "owner",
-          },
-        })
-      );
       return;
     }
 
@@ -350,23 +312,16 @@ export function WorkspaceProvider({
         return;
       }
 
-      setCurrentRole(data.role as AppRole);
-      if (data.role) {
-        localStorage.setItem("currentWorkspaceRole", data.role);
-      }
-      window.dispatchEvent(
-        new CustomEvent("actionpulse:workspace-changed", {
-          detail: {
-            workspaceId: workspace.id,
-            workspaceName: workspace.name || "",
-            role: data.role || "",
-          },
-        })
-      );
+      const freshRole = data.role as AppRole;
+      setCurrentRole(freshRole);
+      persistActiveWorkspace(workspace, freshRole);
     };
 
     loadRole();
   };
+
+  const effectiveLoading =
+    loading || (!authLoading && Boolean(user) && loadedUserId !== user?.id);
 
   return (
     <WorkspaceContext.Provider
@@ -374,8 +329,9 @@ export function WorkspaceProvider({
         workspaces,
         currentWorkspace,
         currentRole,
-        loading,
+        loading: effectiveLoading,
         switchWorkspace,
+        clearWorkspace,
         refreshWorkspaces,
         createWorkspace,
       }}
