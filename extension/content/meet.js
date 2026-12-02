@@ -2,8 +2,14 @@ runActionPulseMeeting({
   joined: "button[jsname='CQylAd'], button[data-tooltip*='Leave call' i], button[aria-label*='Leave call' i]",
   ended: "[data-call-ended], [jsname='r8qRAd']",
   captions: "div[jsname='r4nke'], .a4bvKc, div[jscontroller='D1tHje']",
-  title: () => document.querySelector("[data-meeting-title]")?.getAttribute("data-meeting-title")
-    || document.title.replace(/\s*[-–]\s*Google Meet$/i, "").trim(),
+  title: () => {
+    const clean = (raw) => {
+      const value = (raw || "").replace(/\s*[-–]\s*Google Meet$/i, "").trim();
+      return /^meet(?:\s*[-–:|]\s*[a-z]{2,5}-[a-z]{3,5}-[a-z]{2,5})?$/i.test(value) ? "" : value;
+    };
+    return clean(document.querySelector("[data-meeting-title]")?.getAttribute("data-meeting-title"))
+      || clean(document.title);
+  },
   read(container) {
     const primary = [...container.querySelectorAll(".nM7Ebe")];
     const blocks = primary.length ? primary : [...container.querySelectorAll(".T4LgNb, .VbkSUe")];

@@ -29,7 +29,6 @@ export default function ForwardMessageModal({
   const filteredConversations = useMemo(() => {
     const q = search.trim().toLowerCase();
     return conversations.filter((c) => {
-      // Don't forward back to the exact same conversation
       if (c.id === message.conversation_id) return false;
       const name = (c.name || '').toLowerCase();
       return name.includes(q);
@@ -72,53 +71,50 @@ export default function ForwardMessageModal({
       role="dialog"
       aria-modal="true"
       aria-label="Forward message"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl transition animate-in fade-in zoom-in-95 dark:border-slate-800 dark:bg-slate-900"
+        className="w-full max-w-md rounded-xl border border-white/12 bg-[#0b0b0e] p-5 text-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
-          <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-            Forward Message
-          </h3>
+        <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+          <h3 className="text-sm font-semibold text-white">Forward Message</h3>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+            className="rounded-md p-1 text-neutral-400 transition-colors hover:bg-white/[0.07] hover:text-white"
+            aria-label="Close modal"
           >
-            <X className="h-5 w-5" />
+            <X className="size-4" />
           </button>
         </div>
 
         {/* Message Preview */}
-        <div className="my-3 rounded-xl border border-indigo-100 bg-indigo-50/50 p-3 text-xs dark:border-indigo-900/40 dark:bg-indigo-950/30">
-          <p className="font-semibold text-indigo-900 dark:text-indigo-300">
+        <div className="my-3 rounded-r-md border-l-2 border-white/30 bg-white/[0.04] p-3 text-xs">
+          <p className="font-semibold text-white">
             {message.sender?.display_name || 'Member'}
           </p>
-          <p className="mt-1 line-clamp-3 text-slate-700 dark:text-slate-300">
-            {message.content}
-          </p>
+          <p className="mt-1 line-clamp-3 text-neutral-300">{message.content}</p>
         </div>
 
         {/* Search destination */}
         <div className="relative my-3">
-          <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          <Search className="absolute left-3 top-2.5 size-4 text-neutral-500" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search channels or DMs..."
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-100 dark:border-slate-800 dark:bg-slate-800 dark:text-white"
+            className="field pl-9 text-xs"
           />
         </div>
 
         {/* Conversation List */}
-        <div className="max-h-48 overflow-y-auto space-y-1">
+        <div className="max-h-48 space-y-1 overflow-y-auto">
           {filteredConversations.length === 0 ? (
-            <p className="py-4 text-center text-xs text-slate-400">
+            <p className="py-4 text-center text-xs text-neutral-500">
               No conversations found.
             </p>
           ) : (
@@ -131,21 +127,21 @@ export default function ForwardMessageModal({
                   key={conv.id}
                   type="button"
                   onClick={() => setSelectedConvId(conv.id)}
-                  className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition ${
+                  className={`flex w-full items-center justify-between rounded-md border px-3 py-2 text-left text-xs transition-colors ${
                     isSelected
-                      ? 'bg-indigo-50 font-semibold text-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200'
-                      : 'text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/60'
+                      ? 'border-white/20 bg-white/[0.08] font-medium text-white'
+                      : 'border-transparent text-neutral-300 hover:bg-white/[0.04]'
                   }`}
                 >
-                  <div className="flex items-center gap-2 truncate">
+                  <div className="flex min-w-0 items-center gap-2">
                     {isChannel ? (
-                      <Hash className="h-4 w-4 shrink-0 text-slate-400" />
+                      <Hash className="size-3.5 shrink-0 text-neutral-400" />
                     ) : (
-                      <MessageSquare className="h-4 w-4 shrink-0 text-indigo-500" />
+                      <MessageSquare className="size-3.5 shrink-0 text-neutral-400" />
                     )}
                     <span className="truncate">{conv.name || 'Direct Message'}</span>
                   </div>
-                  {isSelected && <Check className="h-4 w-4 text-indigo-600" />}
+                  {isSelected && <Check className="size-3.5 shrink-0 text-white" />}
                 </button>
               );
             })
@@ -159,21 +155,23 @@ export default function ForwardMessageModal({
             value={comment}
             onChange={(e) => setComment(e.target.value)}
             placeholder="Add an optional comment..."
-            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:border-slate-800 dark:bg-slate-800 dark:text-white"
+            className="field text-xs"
           />
         </div>
 
         {/* Error message */}
         {errorMessage && (
-          <p className="mt-2 text-xs text-red-600">{errorMessage}</p>
+          <p className="mt-2 rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-300">
+            {errorMessage}
+          </p>
         )}
 
         {/* Actions */}
-        <div className="mt-4 flex items-center justify-end gap-2">
+        <div className="mt-4 flex items-center justify-end gap-2 border-t border-white/[0.06] pt-3">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl border border-slate-200 px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="rounded-md border border-white/15 px-3.5 py-1.5 text-xs font-medium text-neutral-300 transition-colors hover:bg-white/[0.06] hover:text-white"
           >
             Cancel
           </button>
@@ -181,19 +179,19 @@ export default function ForwardMessageModal({
             type="button"
             disabled={!selectedConvId || isForwarding || isSuccess}
             onClick={handleForward}
-            className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md bg-white px-4 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-neutral-200 disabled:opacity-40"
           >
             {isForwarding ? (
               <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Forwarding...
+                <Loader2 className="size-3.5 animate-spin" /> Forwarding...
               </>
             ) : isSuccess ? (
               <>
-                <Check className="h-3.5 w-3.5" /> Sent!
+                <Check className="size-3.5" /> Sent
               </>
             ) : (
               <>
-                <Send className="h-3.5 w-3.5" /> Forward
+                <Send className="size-3.5" /> Forward
               </>
             )}
           </button>
@@ -202,4 +200,3 @@ export default function ForwardMessageModal({
     </div>
   );
 }
-

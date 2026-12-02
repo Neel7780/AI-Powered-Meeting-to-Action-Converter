@@ -57,6 +57,7 @@ export async function fetchSprintVelocity(
       .from('meetings')
       .select('id, title, starts_at, created_at')
       .eq('workspace_id', workspaceId)
+      .eq('lifecycle', 'active')
       .order('starts_at', { ascending: true });
 
     if (meetingsError) {
@@ -71,7 +72,7 @@ export async function fetchSprintVelocity(
     }
 
     // 2. Fetch all tasks in workspace
-    const { data: tasksData, error: tasksError } = await supabase
+    const { data: workspaceTasks, error: tasksError } = await supabase
       .from('tasks')
       .select(`
         id,
@@ -98,10 +99,12 @@ export async function fetchSprintVelocity(
       `)
       .eq('workspace_id', workspaceId);
 
-    if (tasksError || !tasksData) {
+    if (tasksError || !workspaceTasks) {
       throw new Error(tasksError?.message || 'Failed to load workspace tasks');
     }
 
+    const activeMeetingIds = new Set(meetingsData.map((meeting) => meeting.id));
+    const tasksData = workspaceTasks.filter((task) => activeMeetingIds.has(task.meeting_id));
     const taskMap = new Map<string, any>();
     tasksData.forEach((t) => taskMap.set(t.id, t));
 

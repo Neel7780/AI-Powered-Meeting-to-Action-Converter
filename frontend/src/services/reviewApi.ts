@@ -482,6 +482,7 @@ export const reviewApi = {
           .from('meetings')
           .select('*')
           .eq('id', meetingId)
+          .eq('lifecycle', 'active')
           .maybeSingle();
 
         if (error) throw error;

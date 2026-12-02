@@ -69,10 +69,10 @@ export default function EmojiPickerPopover({
   return (
     <div
       ref={popoverRef}
-      className="absolute bottom-14 right-4 z-50 w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl sm:w-88"
+      className="absolute bottom-14 right-4 z-50 w-80 rounded-xl border border-white/12 bg-[#0d0d11] p-3 text-white shadow-2xl sm:w-88"
     >
       {/* Category Tabs */}
-      <div className="flex border-b border-slate-100 pb-2">
+      <div className="flex border-b border-white/[0.08] pb-2">
         {EMOJI_CATEGORIES.map((cat, idx) => (
           <button
             key={cat.name}
@@ -81,10 +81,10 @@ export default function EmojiPickerPopover({
               setActiveTab(idx);
               setFilter('');
             }}
-            className={`flex-1 py-1 text-xs font-medium transition ${
+            className={`flex-1 py-1 text-xs font-medium transition-colors ${
               activeTab === idx && !filter
-                ? 'border-b-2 border-indigo-600 text-indigo-600 font-semibold'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'border-b-2 border-white font-semibold text-white'
+                : 'text-neutral-500 hover:text-neutral-200'
             }`}
           >
             {cat.name.split(' ')[0]}
@@ -102,20 +102,20 @@ export default function EmojiPickerPopover({
               onSelect(emoji);
               onClose();
             }}
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-xl transition hover:scale-125 hover:bg-slate-100 active:scale-95"
+            className="flex size-9 items-center justify-center rounded-md text-xl transition-transform hover:scale-110 hover:bg-white/[0.08] active:scale-95"
           >
             {emoji}
           </button>
         ))}
       </div>
 
-      {/* Quick Reaction Row */}
-      <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2 text-xs text-slate-400">
+      {/* Footer */}
+      <div className="mt-2 flex items-center justify-between border-t border-white/[0.08] pt-2 text-[11px] text-neutral-500">
         <span>Click emoji to insert</span>
         <button
           type="button"
           onClick={onClose}
-          className="text-slate-400 hover:text-slate-600"
+          className="text-neutral-400 transition-colors hover:text-white"
         >
           Close
         </button>
@@ -123,4 +123,3 @@ export default function EmojiPickerPopover({
     </div>
   );
 }
-

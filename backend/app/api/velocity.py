@@ -130,12 +130,14 @@ def get_sprint_velocity(
     # 1. Fetch meetings in workspace chronologically
     meetings_resp = (
         client.table("meetings")
-        .select("id, title, starts_at, created_at, visibility, organiser_id")
+        .select("id, title, starts_at, created_at, visibility, organiser_id, lifecycle")
         .eq("workspace_id", str(workspace_id))
         .order("starts_at", desc=False)
         .execute()
     )
-    meetings_data = meetings_resp.data or []
+    meetings_data = [
+        meeting for meeting in (meetings_resp.data or []) if meeting.get("lifecycle", "active") == "active"
+    ]
 
     # 2. Fetch tasks in workspace
     tasks_resp = (
@@ -156,7 +158,7 @@ def get_sprint_velocity(
     tasks_data = [
         t
         for t in raw_tasks_data
-        if t.get("meeting_id") is None or str(t.get("meeting_id")) in visible_meeting_ids
+        if str(t.get("meeting_id")) in visible_meeting_ids
     ]
     task_map = {t["id"]: t for t in tasks_data}
 

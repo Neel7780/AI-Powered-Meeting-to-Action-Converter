@@ -78,7 +78,7 @@ export function SpeakerMapping({ extractAfterSave, onSaved }: {
     const started = Date.now();
     (async () => {
       while (!cancelled) {
-        const { data, error: loadError } = await supabase.from('meetings').select('status').eq('id', meetingId).single();
+        const { data, error: loadError } = await supabase.from('meetings').select('status').eq('id', meetingId).eq('lifecycle', 'active').single();
         if (cancelled) return;
         if (loadError) { setError(loadError.message); setPhase('failed'); return; }
         if (data?.status === 'failed') {
@@ -117,7 +117,7 @@ export function SpeakerMapping({ extractAfterSave, onSaved }: {
       await postApi(`/api/meetings/${meetingId}/extract`, {});
       for (let i = 0; i < 90; i++) {
         await sleep(2000);
-        const { data } = await supabase.from('meetings').select('status').eq('id', meetingId).single();
+        const { data } = await supabase.from('meetings').select('status').eq('id', meetingId).eq('lifecycle', 'active').single();
         if (data?.status === 'ready') { await onSaved(true); return; }
         if (data?.status === 'failed') throw new Error('AI extraction failed. Please try again.');
       }

@@ -1197,3 +1197,225 @@ def test_get_meeting_chapters_forbidden_for_guest_role():
         app.dependency_overrides.pop(get_current_user, None)
 
 
+def _mock_delete_db(
+    role: str | None,
+    meeting_row: dict | None,
+    *,
+    is_participant: bool = False,
+    has_task_assignment: bool = False,
+):
+    db = MagicMock()
+
+    wm_mock = MagicMock()
+    wm_mock.select.return_value = wm_mock
+    wm_mock.eq.return_value = wm_mock
+    wm_mock.execute.return_value = MagicMock(data=[{"role": role}] if role else [])
+
+    meetings_mock = MagicMock()
+    meetings_mock.select.return_value = meetings_mock
+    meetings_mock.eq.return_value = meetings_mock
+    meetings_mock.update.return_value = meetings_mock
+    meetings_mock.execute.return_value = MagicMock(data=[meeting_row] if meeting_row else [])
+
+    mp_mock = MagicMock()
+    mp_mock.select.return_value = mp_mock
+    mp_mock.eq.return_value = mp_mock
+    mp_mock.limit.return_value = mp_mock
+    mp_mock.execute.return_value = MagicMock(data=[{"id": "mp-1"}] if is_participant else [])
+
+    ta_mock = MagicMock()
+    ta_mock.select.return_value = ta_mock
+    ta_mock.eq.return_value = ta_mock
+    ta_mock.limit.return_value = ta_mock
+    ta_mock.execute.return_value = MagicMock(data=[{"task_id": "t-1"}] if has_task_assignment else [])
+
+    def table_router(name: str):
+        if name == "workspace_members":
+            return wm_mock
+        if name == "meetings":
+            return meetings_mock
+        if name == "meeting_participants":
+            return mp_mock
+        if name == "task_assignees":
+            return ta_mock
+        return MagicMock()
+
+    db.table.side_effect = table_router
+    return db, meetings_mock
+
+
+@pytest.mark.parametrize("role", ["owner", "admin"])
+def test_delete_meeting_allows_owner_and_admin(role):
+    workspace_id = uuid4()
+    meeting_id = uuid4()
+    caller_id = uuid4()
+    meeting_row = {
+        "id": str(meeting_id),
+        "workspace_id": str(workspace_id),
+        "organiser_id": str(uuid4()),
+        "visibility": "workspace",
+        "lifecycle": "active",
+    }
+    db, meetings_mock = _mock_delete_db(role, meeting_row)
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=caller_id, email=f"{role}@example.com")
+    try:
+        with patch("app.core.deps.get_supabase_client", return_value=db), \
+             patch("app.api.meetings.get_supabase_client", return_value=db):
+            resp = client.delete(f"/api/workspaces/{workspace_id}/meetings/{meeting_id}")
+            assert resp.status_code == 204
+            meetings_mock.eq.assert_any_call("lifecycle", "active")
+            meetings_mock.update.assert_called_once_with({"lifecycle": "deleted"})
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.mark.parametrize("role", ["organiser", "member"])
+def test_delete_meeting_forbidden_for_non_admin_roles(role):
+    workspace_id = uuid4()
+    meeting_id = uuid4()
+    caller_id = uuid4()
+    meeting_row = {
+        "id": str(meeting_id),
+        "workspace_id": str(workspace_id),
+        "organiser_id": str(caller_id),
+        "visibility": "workspace",
+        "lifecycle": "active",
+    }
+    db, meetings_mock = _mock_delete_db(role, meeting_row)
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=caller_id, email=f"{role}@example.com")
+    try:
+        with patch("app.core.deps.get_supabase_client", return_value=db), \
+             patch("app.api.meetings.get_supabase_client", return_value=db):
+            resp = client.delete(f"/api/workspaces/{workspace_id}/meetings/{meeting_id}")
+            assert resp.status_code == 403
+            meetings_mock.update.assert_not_called()
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_delete_meeting_denied_for_other_workspace_admin():
+    workspace_id = uuid4()
+    meeting_id = uuid4()
+    caller_id = uuid4()
+    db, meetings_mock = _mock_delete_db(None, None)
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=caller_id, email="other-admin@example.com")
+    try:
+        with patch("app.core.deps.get_supabase_client", return_value=db), \
+             patch("app.api.meetings.get_supabase_client", return_value=db):
+            resp = client.delete(f"/api/workspaces/{workspace_id}/meetings/{meeting_id}")
+            assert resp.status_code == 404
+            meetings_mock.update.assert_not_called()
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_delete_meeting_denied_for_private_meeting_without_access():
+    workspace_id = uuid4()
+    meeting_id = uuid4()
+    caller_id = uuid4()
+    meeting_row = {
+        "id": str(meeting_id),
+        "workspace_id": str(workspace_id),
+        "organiser_id": str(uuid4()),
+        "visibility": "private",
+        "lifecycle": "active",
+    }
+    db, meetings_mock = _mock_delete_db(
+        "admin",
+        meeting_row,
+        is_participant=False,
+        has_task_assignment=False,
+    )
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=caller_id, email="admin@example.com")
+    try:
+        with patch("app.core.deps.get_supabase_client", return_value=db), \
+             patch("app.api.meetings.get_supabase_client", return_value=db):
+            resp = client.delete(f"/api/workspaces/{workspace_id}/meetings/{meeting_id}")
+            assert resp.status_code == 404
+            meetings_mock.update.assert_not_called()
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_delete_meeting_allowed_for_private_meeting_participant_admin():
+    workspace_id = uuid4()
+    meeting_id = uuid4()
+    caller_id = uuid4()
+    meeting_row = {
+        "id": str(meeting_id),
+        "workspace_id": str(workspace_id),
+        "organiser_id": str(uuid4()),
+        "visibility": "private",
+        "lifecycle": "active",
+    }
+    db, meetings_mock = _mock_delete_db("admin", meeting_row, is_participant=True)
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=caller_id, email="admin@example.com")
+    try:
+        with patch("app.core.deps.get_supabase_client", return_value=db), \
+             patch("app.api.meetings.get_supabase_client", return_value=db):
+            resp = client.delete(f"/api/workspaces/{workspace_id}/meetings/{meeting_id}")
+            assert resp.status_code == 204
+            meetings_mock.update.assert_called_once_with({"lifecycle": "deleted"})
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_deleted_meeting_blocked_from_detail_summary_chapters_and_chat():
+    workspace_id = uuid4()
+    meeting_id = uuid4()
+    caller_id = uuid4()
+    deleted_meeting = {
+        "id": str(meeting_id),
+        "workspace_id": str(workspace_id),
+        "title": "Deleted Sync",
+        "starts_at": "2026-10-05T10:00:00Z",
+        "timezone": "UTC",
+        "organiser_id": str(caller_id),
+        "visibility": "workspace",
+        "status": "ready",
+        "lifecycle": "deleted",
+        "created_at": "2026-10-05T09:00:00Z",
+    }
+
+    db = MagicMock()
+    wm_mock = MagicMock()
+    wm_mock.select.return_value = wm_mock
+    wm_mock.eq.return_value = wm_mock
+    wm_mock.execute.return_value = MagicMock(data=[{"role": "admin"}])
+
+    meetings_mock = MagicMock()
+    meetings_mock.select.return_value = meetings_mock
+    meetings_mock.eq.return_value = meetings_mock
+    meetings_mock.neq.return_value = meetings_mock
+    meetings_mock.order.return_value = meetings_mock
+    meetings_mock.limit.return_value = meetings_mock
+    meetings_mock.execute.return_value = MagicMock(data=[deleted_meeting])
+
+    db.table.side_effect = lambda name: wm_mock if name == "workspace_members" else meetings_mock
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=caller_id, email="admin@example.com")
+    try:
+        with patch("app.core.deps.get_supabase_client", return_value=db), \
+             patch("app.api.meetings.get_supabase_client", return_value=db), \
+             patch("app.api.chat.get_supabase_client", return_value=db):
+            assert client.get(f"/api/meetings/{meeting_id}").status_code == 404
+            assert client.get(f"/api/meetings/{meeting_id}/tasks").status_code == 404
+            assert client.get(f"/api/meetings/{meeting_id}/summary").status_code == 404
+            assert client.get(f"/api/meetings/{meeting_id}/chapters").status_code == 404
+            assert client.post(
+                "/api/chat/message",
+                json={"workspace_id": str(workspace_id), "meeting_id": str(meeting_id), "query": "Summary?"},
+            ).status_code == 404
+            chat_list = client.get(f"/api/chat/workspaces/{workspace_id}/meetings")
+            assert chat_list.status_code == 200
+            assert chat_list.json() == []
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+

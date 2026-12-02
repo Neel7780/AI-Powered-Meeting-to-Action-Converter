@@ -26,6 +26,7 @@ def test_get_sprint_velocity_success():
     ws_id = str(uuid4())
     m1_id = str(uuid4())
     m2_id = str(uuid4())
+    deleted_id = str(uuid4())
 
     now = datetime.now(UTC)
     m1_time = (now - timedelta(days=7)).isoformat()
@@ -34,6 +35,7 @@ def test_get_sprint_velocity_success():
     meetings_mock = [
         {"id": m1_id, "title": "Sprint 1 Kickoff", "starts_at": m1_time, "created_at": m1_time},
         {"id": m2_id, "title": "Sprint 1 Review", "starts_at": m2_time, "created_at": m2_time},
+        {"id": deleted_id, "title": "Deleted meeting", "lifecycle": "deleted"},
     ]
 
     t1_created = (now - timedelta(days=10)).isoformat()
@@ -80,6 +82,13 @@ def test_get_sprint_velocity_success():
             "external_owner_label": "Neel",
             "source_excerpt": "Quote 3",
         },
+        {
+            "id": str(uuid4()),
+            "meeting_id": deleted_id,
+            "title": "Unfinished task from a deleted meeting",
+            "status": "todo",
+            "created_at": t1_created,
+        },
     ]
 
     def mock_table(table_name: str):
@@ -114,7 +123,8 @@ def test_get_sprint_velocity_success():
     assert len(data["selected_diff"]["carried_over_tasks"]) == 1
     assert len(data["selected_diff"]["new_action_items"]) == 1
     assert data["selected_diff"]["velocity_score"] == 50.0
-    assert len(data["chronic_spillovers"]) >= 1
+    assert [task["title"] for task in data["chronic_spillovers"]] == ["Task Spillover"]
+    assert data["kpis"]["overall_spillover_rate"] == 66.7
     assert data["kpis"]["total_meetings_analyzed"] == 2
     assert data["kpis"]["avg_turnaround_days"] == 7.0
 

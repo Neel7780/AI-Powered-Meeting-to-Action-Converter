@@ -15,6 +15,7 @@ import {
   FileIcon,
   Loader2,
   AlertCircle,
+  Reply,
 } from 'lucide-react';
 
 import { useChat } from '../../context/ChatContext';
@@ -76,7 +77,6 @@ export default function MessageComposer({
     'pdf', 'txt', 'csv', 'doc', 'docx', 'xls', 'xlsx', 'zip', 'mp3', 'wav', 'mp4'
   ];
 
-  // Revoke any remaining object URLs on unmount to avoid memory leaks
   useEffect(() => {
     const urls = previewUrlsRef.current;
     return () => {
@@ -85,7 +85,6 @@ export default function MessageComposer({
     };
   }, []);
 
-  // Auto resize textarea
   useEffect(() => {
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
@@ -99,7 +98,6 @@ export default function MessageComposer({
     setText(val);
     setErrorMessage('');
 
-    // Check for @mention trigger right before cursor
     const beforeCursor = val.slice(0, cursor);
     const mentionMatch = beforeCursor.match(/@([a-zA-Z0-9_\-\s]{0,20})$/);
     if (mentionMatch) {
@@ -109,7 +107,6 @@ export default function MessageComposer({
       setMentionQuery(null);
     }
 
-    // Trigger typing indicator with 1.5s throttle
     const now = Date.now();
     if (now - typingThrottleRef.current > 1500) {
       sendTypingIndicator();
@@ -118,10 +115,9 @@ export default function MessageComposer({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // If mention picker is active, don't submit on enter
     if (mentionQuery !== null) {
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter' || e.key === 'Tab') {
-        return; // Handled by MentionPicker
+        return;
       }
       if (e.key === 'Escape') {
         setMentionQuery(null);
@@ -171,7 +167,6 @@ export default function MessageComposer({
 
     setAttachedFiles((prev) => [...prev, ...newUploads]);
 
-    // Upload files
     for (let i = 0; i < newUploads.length; i++) {
       const item = newUploads[i];
       try {
@@ -240,7 +235,6 @@ export default function MessageComposer({
   const handleSend = async () => {
     if (isSending) return;
 
-    // Check if files are still uploading
     const stillUploading = attachedFiles.some((f) => !f.uploadedData && !f.error);
     if (stillUploading) {
       setErrorMessage('Please wait for files to finish uploading.');
@@ -303,8 +297,8 @@ export default function MessageComposer({
 
   return (
     <div
-      className={`relative border-t border-slate-200 bg-white p-3 transition sm:p-4 ${
-        isDragging ? 'bg-indigo-50/50 ring-2 ring-indigo-500' : ''
+      className={`relative border-t border-white/[0.06] bg-[#08080a] p-3 transition-colors sm:px-5 sm:py-3.5 ${
+        isDragging ? 'bg-white/[0.03] ring-1 ring-inset ring-white/30' : ''
       }`}
       onDragOver={(e) => {
         e.preventDefault();
@@ -317,195 +311,204 @@ export default function MessageComposer({
         handleFiles(e.dataTransfer.files);
       }}
     >
-      {/* Replying Banner */}
-      {replyingTo && (
-        <div className="mb-2 flex items-center justify-between rounded-xl bg-indigo-50 px-3 py-1.5 text-xs text-indigo-700">
-          <div className="flex items-center gap-2 truncate">
-            <span className="font-semibold">Replying to {replyingTo.senderName}:</span>
-            <span className="truncate text-slate-600">{replyingTo.excerpt}</span>
-          </div>
-          <button
-            type="button"
-            onClick={onCancelReply}
-            className="rounded p-1 text-slate-400 hover:text-slate-700"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Attachment Previews */}
-      {attachedFiles.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-2">
-          {attachedFiles.map((item, idx) => (
-            <div
-              key={idx}
-              className={`relative flex items-center gap-2 rounded-xl border p-1.5 pr-3 text-xs shadow-sm ${
-                item.error
-                  ? 'border-red-200 bg-red-50 text-red-700'
-                  : 'border-slate-200 bg-slate-50 text-slate-700'
-              }`}
+      <div className="mx-auto max-w-5xl">
+        {/* Replying Banner */}
+        {replyingTo && (
+          <div className="mb-2 flex items-center justify-between rounded-md border border-white/10 bg-[#0d0d12] px-3 py-1.5 text-xs text-neutral-300">
+            <div className="flex min-w-0 items-center gap-2">
+              <Reply className="size-3.5 shrink-0 text-neutral-400" />
+              <span className="shrink-0 font-semibold text-white">
+                Replying to {replyingTo.senderName}:
+              </span>
+              <span className="truncate text-neutral-400">{replyingTo.excerpt}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onCancelReply}
+              className="rounded p-1 text-neutral-400 transition-colors hover:bg-white/[0.08] hover:text-white"
+              aria-label="Cancel reply"
             >
-              {item.isImage && item.previewUrl ? (
-                <img
-                  src={item.previewUrl}
-                  alt={item.file.name}
-                  className="h-9 w-9 rounded-lg object-cover"
-                />
-              ) : (
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-100 text-indigo-600">
-                  <FileIcon className="h-4 w-4" />
-                </div>
-              )}
+              <X className="size-3.5" />
+            </button>
+          </div>
+        )}
 
-              <div className="max-w-[130px]">
-                <p className="truncate font-medium">{item.file.name}</p>
-                {item.error ? (
-                  <p className="text-[10px] text-red-600">{item.error}</p>
-                ) : !item.uploadedData ? (
-                  <div className="w-full">
-                    <div className="flex items-center gap-1 text-[10px] text-slate-500">
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" /> Uploading {item.progress}%
-                    </div>
-                    <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-200">
-                      <div
-                        className="h-full rounded-full bg-indigo-600 transition-all duration-300"
-                        style={{ width: `${item.progress}%` }}
-                      />
-                    </div>
-                  </div>
+        {/* Attachment Previews */}
+        {attachedFiles.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-2">
+            {attachedFiles.map((item, idx) => (
+              <div
+                key={idx}
+                className={`relative flex items-center gap-2 rounded-lg border p-1.5 pr-2.5 text-xs ${
+                  item.error
+                    ? 'border-red-500/30 bg-red-500/10 text-red-300'
+                    : 'border-white/10 bg-[#0c0c10] text-neutral-200'
+                }`}
+              >
+                {item.isImage && item.previewUrl ? (
+                  <img
+                    src={item.previewUrl}
+                    alt={item.file.name}
+                    className="size-9 rounded border border-white/10 object-cover"
+                  />
                 ) : (
-                  <p className="text-[10px] text-slate-400">
-                    {(item.file.size / 1024).toFixed(0)} KB
-                  </p>
+                  <div className="flex size-9 items-center justify-center rounded border border-white/10 bg-white/[0.04] text-neutral-300">
+                    <FileIcon className="size-4" />
+                  </div>
                 )}
+
+                <div className="max-w-[140px]">
+                  <p className="truncate font-medium text-white">{item.file.name}</p>
+                  {item.error ? (
+                    <p className="text-[10px] text-red-400">{item.error}</p>
+                  ) : !item.uploadedData ? (
+                    <div className="w-full">
+                      <div className="flex items-center gap-1 font-mono text-[10px] text-neutral-400">
+                        <Loader2 className="size-2.5 animate-spin" /> {item.progress}%
+                      </div>
+                      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-white transition-all duration-300"
+                          style={{ width: `${item.progress}%` }}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="font-mono text-[10px] text-neutral-500">
+                      {(item.file.size / 1024).toFixed(0)} KB
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => removeAttachment(item.file)}
+                  className="ml-1 rounded p-1 text-neutral-400 transition-colors hover:bg-white/[0.08] hover:text-white"
+                  aria-label={`Remove ${item.file.name}`}
+                >
+                  <X className="size-3.5" />
+                </button>
               </div>
+            ))}
+          </div>
+        )}
+
+        {/* Error Alert */}
+        {errorMessage && (
+          <div className="mb-2 flex items-center gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300">
+            <AlertCircle className="size-3.5 shrink-0 text-red-400" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
+        {/* Mention Picker Popover */}
+        {mentionQuery !== null && (
+          <MentionPicker
+            query={mentionQuery}
+            members={workspaceMembers}
+            onSelect={(member) => {
+              const displayName = member.display_name || member.email?.split('@')[0] || 'Member';
+              const before = text.slice(0, mentionStartIndex);
+              const after = text.slice(textareaRef.current?.selectionStart || text.length);
+              const newText = `${before}@${displayName} ${after}`;
+              setText(newText);
+              setMentionQuery(null);
+              setTimeout(() => {
+                if (textareaRef.current) {
+                  const newCursorPos = before.length + displayName.length + 2;
+                  textareaRef.current.selectionStart = newCursorPos;
+                  textareaRef.current.selectionEnd = newCursorPos;
+                  textareaRef.current.focus();
+                }
+              }, 0);
+            }}
+            onClose={() => setMentionQuery(null)}
+          />
+        )}
+
+        {/* Main Composer Box */}
+        <div className="rounded-xl border border-white/10 bg-[#0c0c10] transition-colors focus-within:border-white/25 focus-within:ring-1 focus-within:ring-white/15">
+          <textarea
+            ref={textareaRef}
+            value={text}
+            onChange={handleTextChange}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            placeholder={`Message ${
+              activeConversation?.type === 'channel'
+                ? '#' + (activeConversation.name || 'channel')
+                : activeConversation?.name || 'conversation'
+            }... (@ to mention)`}
+            rows={1}
+            className="max-h-44 w-full resize-none rounded-t-xl border-none bg-transparent px-4 py-3 text-sm text-white placeholder-neutral-500 outline-none"
+          />
+
+          {/* Toolbar & Action Buttons */}
+          <div className="flex items-center justify-between border-t border-white/[0.06] px-3 py-2">
+            <div className="flex items-center gap-1">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => handleFiles(e.target.files)}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach File or Image (Max 10MB)"
+                aria-label="Attach File or Image"
+                className="rounded-md p-1.5 text-neutral-400 transition-colors hover:bg-white/[0.08] hover:text-white"
+              >
+                <Paperclip className="size-4" />
+              </button>
 
               <button
                 type="button"
-                onClick={() => removeAttachment(item.file)}
-                className="ml-1 rounded-full p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                onClick={() => {
+                  setShowEmojiPicker((v) => !v);
+                  setShowStickerPicker(false);
+                }}
+                title="Insert Emoji"
+                aria-label="Insert Emoji"
+                className="rounded-md p-1.5 text-neutral-400 transition-colors hover:bg-white/[0.08] hover:text-white"
               >
-                <X className="h-3.5 w-3.5" />
+                <Smile className="size-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowStickerPicker((v) => !v);
+                  setShowEmojiPicker(false);
+                }}
+                title="Send Team Sticker"
+                aria-label="Send Team Sticker"
+                className="rounded-md p-1.5 text-neutral-400 transition-colors hover:bg-white/[0.08] hover:text-white"
+              >
+                <Sticker className="size-4" />
               </button>
             </div>
-          ))}
-        </div>
-      )}
 
-      {/* Error Alert */}
-      {errorMessage && (
-        <div className="mb-2 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-1.5 text-xs text-red-600">
-          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-          <span>{errorMessage}</span>
-        </div>
-      )}
+            <div className="flex items-center gap-3">
+              <span className="hidden font-mono text-[10px] text-neutral-500 sm:inline">
+                Enter to send · Shift+Enter newline
+              </span>
 
-      {/* Mention Picker Popover */}
-      {mentionQuery !== null && (
-        <MentionPicker
-          query={mentionQuery}
-          members={workspaceMembers}
-          onSelect={(member) => {
-            const displayName = member.display_name || member.email?.split('@')[0] || 'Member';
-            const before = text.slice(0, mentionStartIndex);
-            const after = text.slice(textareaRef.current?.selectionStart || text.length);
-            const newText = `${before}@${displayName} ${after}`;
-            setText(newText);
-            setMentionQuery(null);
-            setTimeout(() => {
-              if (textareaRef.current) {
-                const newCursorPos = before.length + displayName.length + 2;
-                textareaRef.current.selectionStart = newCursorPos;
-                textareaRef.current.selectionEnd = newCursorPos;
-                textareaRef.current.focus();
-              }
-            }, 0);
-          }}
-          onClose={() => setMentionQuery(null)}
-        />
-      )}
-
-      {/* Main Composer Box */}
-      <div className="rounded-2xl border border-slate-300 bg-white shadow-sm transition focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-100">
-        <textarea
-          ref={textareaRef}
-          value={text}
-          onChange={handleTextChange}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          placeholder={`Message ${
-            activeConversation?.type === 'channel'
-              ? '#' + (activeConversation.name || 'channel')
-              : activeConversation?.name || 'conversation'
-          }...`}
-          rows={1}
-          className="max-h-44 w-full resize-none rounded-t-2xl border-none bg-transparent px-4 py-3 text-sm text-slate-800 placeholder-slate-400 outline-none"
-        />
-
-        {/* Toolbar & Action Buttons */}
-        <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2">
-          {/* Left Buttons: Attach, Emoji, Sticker */}
-          <div className="flex items-center gap-1">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => handleFiles(e.target.files)}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Attach File or Image (Max 10MB)"
-              className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-            >
-              <Paperclip className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowEmojiPicker((v) => !v);
-                setShowStickerPicker(false);
-              }}
-              title="Insert Emoji"
-              className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-            >
-              <Smile className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowStickerPicker((v) => !v);
-                setShowEmojiPicker(false);
-              }}
-              title="Send Team Sticker"
-              className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-            >
-              <Sticker className="h-4 w-4" />
-            </button>
-          </div>
-
-          {/* Right Button: Send */}
-          <div className="flex items-center gap-2">
-            <span className="hidden text-[11px] text-slate-400 sm:inline">
-              Enter to send, Shift+Enter for newline
-            </span>
-
-            <button
-              type="button"
-              disabled={isSending || (!text.trim() && attachedFiles.length === 0)}
-              onClick={handleSend}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {isSending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Send className="h-4 w-4" />
-              )}
-            </button>
+              <button
+                type="button"
+                disabled={isSending || (!text.trim() && attachedFiles.length === 0)}
+                onClick={handleSend}
+                aria-label="Send message"
+                className="inline-flex size-8 items-center justify-center rounded-md bg-white text-black transition-colors hover:bg-neutral-200 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-neutral-500"
+              >
+                {isSending ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Send className="size-4" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>

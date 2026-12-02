@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { Loader2, MessageSquare } from 'lucide-react';
 import Navbar from '../components/layout/Navbar';
 import Sidebar from '../components/layout/Sidebar';
 import { ChatProvider, useChat } from '../context/ChatContext';
+import { useAuth } from '../context/AuthContext';
 import { useWorkspace } from '../context/WorkspaceContext';
 import ChatSidebar from '../components/chat/ChatSidebar';
 import ConversationHeader from '../components/chat/ConversationHeader';
@@ -12,6 +14,8 @@ import ConversationDetailsDrawer from '../components/chat/ConversationDetailsDra
 import ChatSearchModal from '../components/chat/ChatSearchModal';
 import ChatNotificationToast from '../components/chat/ChatNotificationToast';
 import type { WorkspaceMessage } from '../types/workspaceChat';
+
+export type DetailsDrawerTab = 'about' | 'members' | 'files' | 'pinned';
 
 function WorkspaceChatInner() {
   const { conversationId } = useParams<{ conversationId?: string }>();
@@ -25,6 +29,14 @@ function WorkspaceChatInner() {
   } = useChat();
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [showMobileChannels, setShowMobileChannels] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
+  const [detailsTab, setDetailsTab] = useState<DetailsDrawerTab>('about');
+  const [replyingTo, setReplyingTo] = useState<{
+    id: string;
+    senderName: string;
+    excerpt: string;
+  } | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -52,14 +64,6 @@ function WorkspaceChatInner() {
     }
   }, [conversationId, conversations, loadingConversations, setActiveConversationId, navigate]);
 
-  const [showMobileChannels, setShowMobileChannels] = useState(false);
-  const [showDetails, setShowDetails] = useState(false);
-  const [replyingTo, setReplyingTo] = useState<{
-    id: string;
-    senderName: string;
-    excerpt: string;
-  } | null>(null);
-
   const handleReply = (message: WorkspaceMessage) => {
     setReplyingTo({
       id: message.id,
@@ -68,12 +72,25 @@ function WorkspaceChatInner() {
     });
   };
 
+  const openDetailsTab = (tab: DetailsDrawerTab) => {
+    if (showDetails && detailsTab === tab) {
+      setShowDetails(false);
+    } else {
+      setDetailsTab(tab);
+      setShowDetails(true);
+    }
+  };
+
   if (workspaceLoading) {
     return (
-      <div className="flex h-full items-center justify-center bg-white text-slate-900">
+      <div className="flex h-full w-full items-center justify-center bg-[#050507] text-white">
         <div className="text-center">
-          <div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-slate-200 border-t-indigo-600" />
-          <p className="mt-3 text-sm text-slate-500">Loading chat...</p>
+          <div className="mx-auto flex size-10 items-center justify-center rounded-lg border border-white/10 bg-[#0b0b0e]">
+            <Loader2 className="size-5 animate-spin text-neutral-300" />
+          </div>
+          <p className="mt-3 font-mono text-[11px] uppercase tracking-wider text-neutral-500">
+            Loading workspace chat
+          </p>
         </div>
       </div>
     );
@@ -81,11 +98,17 @@ function WorkspaceChatInner() {
 
   if (!currentWorkspace) {
     return (
-      <div className="flex h-full items-center justify-center bg-white p-8 text-center text-slate-900">
-        <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-bold text-slate-900">No workspace selected</h2>
-          <p className="mt-2 text-sm text-slate-500">
-            Please create or switch to a workspace to access team chat.
+      <div className="relative flex h-full w-full items-center justify-center bg-[#050507] p-6 text-center text-white">
+        <div aria-hidden="true" className="hero-atmosphere pointer-events-none absolute inset-0 opacity-40" />
+        <div className="panel relative max-w-md p-6">
+          <div className="mx-auto mb-3 flex size-10 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-neutral-300">
+            <MessageSquare className="size-5" />
+          </div>
+          <h2 className="text-base font-semibold tracking-tight text-white">
+            No workspace selected
+          </h2>
+          <p className="mt-1.5 text-sm text-neutral-400">
+            Create or select a workspace from the navigation sidebar to open Workspace Chat.
           </p>
         </div>
       </div>
@@ -93,9 +116,15 @@ function WorkspaceChatInner() {
   }
 
   return (
-    <div className="relative flex h-full flex-1 overflow-hidden bg-white text-slate-900">
+    <div className="relative flex h-full flex-1 overflow-hidden bg-[#050507] text-white">
+      {/* Subtle ActionPulse grid atmosphere behind conversation stage */}
+      <div
+        aria-hidden="true"
+        className="app-grid pointer-events-none absolute inset-0 opacity-50"
+      />
+
       {/* Desktop Chat Sidebar */}
-      <div className="hidden lg:block lg:shrink-0">
+      <div className="relative z-10 hidden lg:block lg:shrink-0">
         <ChatSidebar onOpenSearch={() => setIsSearchOpen(true)} />
       </div>
 
@@ -104,10 +133,11 @@ function WorkspaceChatInner() {
         <div className="fixed inset-0 z-50 lg:hidden">
           <button
             type="button"
-            className="absolute inset-0 bg-black/40"
+            aria-label="Close channels sidebar"
+            className="absolute inset-0 bg-black/75 backdrop-blur-sm"
             onClick={() => setShowMobileChannels(false)}
           />
-          <div className="relative z-10 h-full w-72 bg-white shadow-2xl">
+          <div className="relative z-10 h-full w-72 border-r border-white/10 bg-[#070709] shadow-2xl">
             <ChatSidebar
               onSelectConversation={() => setShowMobileChannels(false)}
               onOpenSearch={() => {
@@ -120,10 +150,15 @@ function WorkspaceChatInner() {
       )}
 
       {/* Center Conversation Area */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
         <ConversationHeader
           onToggleSidebar={() => setShowMobileChannels((v) => !v)}
-          onToggleDetails={() => setShowDetails((v) => !v)}
+          onToggleDetails={() => {
+            setDetailsTab('about');
+            setShowDetails((v) => !v);
+          }}
+          onOpenPinned={() => openDetailsTab('pinned')}
+          onOpenMembers={() => openDetailsTab('members')}
           isDetailsOpen={showDetails}
           onOpenSearch={() => setIsSearchOpen(true)}
         />
@@ -141,10 +176,12 @@ function WorkspaceChatInner() {
       {/* Right Details Panel — Desktop side panel & Mobile slide-over overlay */}
       {showDetails && (
         <>
-          <div className="hidden lg:block lg:shrink-0">
+          <div className="relative z-10 hidden lg:block lg:shrink-0">
             <ConversationDetailsDrawer
               isOpen={showDetails}
               onClose={() => setShowDetails(false)}
+              activeTab={detailsTab}
+              onTabChange={setDetailsTab}
             />
           </div>
 
@@ -152,13 +189,15 @@ function WorkspaceChatInner() {
             <button
               type="button"
               aria-label="Close conversation details"
-              className="absolute inset-0 bg-black/40"
+              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
               onClick={() => setShowDetails(false)}
             />
-            <div className="relative z-10 h-full max-w-[90vw] bg-white shadow-2xl">
+            <div className="relative z-10 h-full max-w-[90vw] border-l border-white/10 bg-[#09090c] shadow-2xl">
               <ConversationDetailsDrawer
                 isOpen={showDetails}
                 onClose={() => setShowDetails(false)}
+                activeTab={detailsTab}
+                onTabChange={setDetailsTab}
               />
             </div>
           </div>
@@ -178,6 +217,9 @@ function WorkspaceChatInner() {
 }
 
 export default function WorkspaceChatPage() {
+  const { user } = useAuth();
+  const { currentWorkspace } = useWorkspace();
+  const chatScope = `${user?.id ?? ''}/${currentWorkspace?.id ?? ''}`;
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
 
   return (
@@ -196,7 +238,7 @@ export default function WorkspaceChatPage() {
             <button
               type="button"
               aria-label="Close navigation"
-              className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
               onClick={() => setShowMobileSidebar(false)}
             />
             <aside className="rise-in relative z-10 h-full w-72 border-r border-white/10 shadow-2xl">
@@ -207,7 +249,7 @@ export default function WorkspaceChatPage() {
 
         {/* Workspace Chat Main Content Area */}
         <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <ChatProvider>
+          <ChatProvider key={chatScope}>
             <WorkspaceChatInner />
           </ChatProvider>
         </main>
@@ -215,4 +257,3 @@ export default function WorkspaceChatPage() {
     </div>
   );
 }
-

@@ -54,6 +54,9 @@ export default function SprintVelocityPage() {
   const selectedCurrentId = selection.workspaceId === workspaceId ? selection.currentId : undefined;
 
   const requestSeqRef = useRef(0);
+  const queryKey = JSON.stringify([workspaceId, selectedBaseId, selectedCurrentId]);
+  const activeQueryKey = useRef(queryKey);
+  activeQueryKey.current = queryKey;
 
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useLocation();
@@ -72,6 +75,7 @@ export default function SprintVelocityPage() {
 
   const loadData = useCallback(
     async (isManual = false) => {
+      if (activeQueryKey.current !== queryKey) return;
       const targetWorkspaceId = workspaceId;
       if (!targetWorkspaceId) {
         setLoading(false);
@@ -79,27 +83,28 @@ export default function SprintVelocityPage() {
       }
 
       const requestId = ++requestSeqRef.current;
+      const isCurrent = () => requestId === requestSeqRef.current && activeQueryKey.current === queryKey;
       if (isManual) setRefreshing(true);
       else setLoading(true);
       setError(null);
 
       try {
         const resp = await fetchSprintVelocity(targetWorkspaceId, selectedBaseId, selectedCurrentId);
-        if (requestId !== requestSeqRef.current) return;
+        if (!isCurrent()) return;
         setData(resp);
       } catch (err) {
-        if (requestId !== requestSeqRef.current) return;
+        if (!isCurrent()) return;
         const msg = err instanceof Error ? err.message : 'Failed to load sprint velocity metrics.';
         setError(msg);
         setData({ ...EMPTY_VELOCITY_DATA, workspace_id: targetWorkspaceId });
       } finally {
-        if (requestId === requestSeqRef.current) {
+        if (isCurrent()) {
           setLoading(false);
           setRefreshing(false);
         }
       }
     },
-    [workspaceId, selectedBaseId, selectedCurrentId]
+    [workspaceId, selectedBaseId, selectedCurrentId, queryKey]
   );
 
   useEffect(() => {
@@ -307,7 +312,7 @@ export default function SprintVelocityPage() {
       )}
 
       {/* 3. Tab Contents with Live Data */}
-      {!error && data.available_meetings.length > 0 && (
+      {!error && data.workspace_id === workspaceId && data.available_meetings.length > 0 && (
         <>
           {/* TAB 1: OVERVIEW */}
           {tab === 'overview' && (

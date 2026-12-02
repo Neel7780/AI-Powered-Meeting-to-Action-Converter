@@ -86,16 +86,16 @@ export const MeetingChaptersTab: React.FC<ChaptersTabProps> = ({
                 onClick={() => handleChapterClick(chap)}
                 className={`relative rounded-xl p-3.5 transition-all duration-200 border cursor-pointer group ${
                   isActive
-                    ? 'bg-gradient-to-r from-teal-950/40 via-[#131922] to-[#0f131a] border-teal-500/50 ring-1 ring-teal-500/30 shadow-lg'
-                    : 'bg-[#0f1217] hover:bg-[#141820] border-white/10 hover:border-teal-500/30'
+                    ? 'dashboard-tinted-gradient bg-gradient-to-r from-teal-950/40 via-[#131922] to-[#0f131a] border-teal-500/50 ring-1 ring-teal-500/30 shadow-lg'
+                    : 'dashboard-surface dashboard-surface-hover dashboard-line bg-[#0f1217] hover:bg-[#141820] border-white/10 hover:border-teal-500/30'
                 }`}
               >
                 {/* Timeline node */}
                 <span
                   className={`absolute -left-6 top-4 grid size-5 -translate-x-1/2 place-items-center rounded-full text-[10px] font-mono font-bold transition-all ${
                     isActive
-                      ? 'bg-teal-400 text-black ring-4 ring-teal-500/20 shadow-sm'
-                      : 'border border-white/20 bg-[#0d0f14] text-neutral-400 group-hover:border-teal-400 group-hover:text-teal-300'
+                      ? 'bg-teal-400 text-slate-950 ring-4 ring-teal-500/20 shadow-sm'
+                      : 'dashboard-surface dashboard-line border border-white/20 bg-[#0d0f14] text-neutral-400 group-hover:border-teal-400 group-hover:text-teal-300'
                   }`}
                 >
                   {formattedIndex}
@@ -124,7 +124,7 @@ export const MeetingChaptersTab: React.FC<ChaptersTabProps> = ({
                       className={`flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
                         isActive
                           ? 'bg-teal-500 text-slate-950'
-                          : 'bg-white/5 text-teal-300 border border-teal-800/40 hover:bg-teal-950/60'
+                          : 'dashboard-surface dashboard-surface-hover dashboard-line bg-white/5 text-teal-300 border border-teal-800/40 hover:bg-teal-950/60'
                       }`}
                       title="Seek player to chapter start"
                     >
@@ -152,7 +152,7 @@ export const MeetingChaptersTab: React.FC<ChaptersTabProps> = ({
                 </p>
 
                 {/* Associated speakers & Key Metrics Footer */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t dashboard-line border-white/5 text-[11px]">
                   {/* Speakers */}
                   {chap.speakers && chap.speakers.length > 0 && (
                     <div className="flex items-center gap-1.5 text-neutral-400">

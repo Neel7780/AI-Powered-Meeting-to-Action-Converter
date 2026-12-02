@@ -4,6 +4,7 @@ import {
   ArrowDown,
   Hash,
   Loader2,
+  MessageSquare,
   RefreshCw,
   User as UserIcon,
 } from 'lucide-react';
@@ -34,12 +35,15 @@ function getDateLabel(isoString: string): string {
 export default function MessageList({ onReply }: MessageListProps) {
   const {
     messages,
+    loadingConversations,
     loadingMessages,
     loadingOlderMessages,
     hasMoreMessages,
+    conversationsError,
     messagesError,
     loadOlderMessages,
     retryLoadMessages,
+    refreshConversations,
     activeConversation,
     typingUsers,
     searchQuery,
@@ -49,7 +53,6 @@ export default function MessageList({ onReply }: MessageListProps) {
   const lastMessageIdRef = useRef<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
-  // Auto scroll to bottom
   const scrollToBottom = (smooth = true) => {
     if (containerRef.current) {
       containerRef.current.scrollTo({
@@ -73,7 +76,6 @@ export default function MessageList({ onReply }: MessageListProps) {
 
     if (!containerRef.current) return;
     if (prevLatestId === null) {
-      // Initial load of conversation: jump straight to latest messages
       scrollToBottom(false);
       return;
     }
@@ -109,7 +111,6 @@ export default function MessageList({ onReply }: MessageListProps) {
     }
   };
 
-  // Filter messages if search query exists
   const filteredMessages = searchQuery.trim()
     ? messages.filter((m) =>
         m.content.toLowerCase().includes(searchQuery.trim().toLowerCase())
@@ -118,15 +119,15 @@ export default function MessageList({ onReply }: MessageListProps) {
 
   const typingNames = Object.values(typingUsers);
 
-  if (loadingMessages) {
+  if (loadingMessages || (loadingConversations && !activeConversation)) {
     return (
-      <div className="flex-1 space-y-4 p-6">
+      <div className="flex-1 space-y-5 overflow-y-auto bg-transparent p-6">
         {[1, 2, 3, 4, 5].map((i) => (
-          <div key={i} className="flex gap-3 animate-pulse">
-            <div className="h-10 w-10 rounded-2xl bg-slate-200" />
+          <div key={i} className="flex gap-3">
+            <div className="skeleton size-9 shrink-0 rounded-lg" />
             <div className="flex-1 space-y-2">
-              <div className="h-4 w-32 rounded bg-slate-200" />
-              <div className="h-3 w-3/4 rounded bg-slate-100" />
+              <div className="skeleton h-3.5 w-32" />
+              <div className="skeleton h-3 w-3/4" />
             </div>
           </div>
         ))}
@@ -138,78 +139,112 @@ export default function MessageList({ onReply }: MessageListProps) {
     <div
       ref={containerRef}
       onScroll={handleScroll}
-      className="relative flex-1 overflow-y-auto px-2 py-4 sm:px-4"
+      className="relative flex-1 overflow-y-auto px-2 py-4 sm:px-5"
     >
-      {/* Error State with Retry */}
-      {messagesError && messages.length === 0 ? (
+      {/* Workspace / Conversation Load Error State */}
+      {!activeConversation && conversationsError ? (
         <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-red-50 text-red-600">
-            <AlertCircle className="h-6 w-6" />
+          <div className="panel max-w-sm p-6">
+            <div className="mx-auto flex size-11 items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 text-red-400">
+              <AlertCircle className="size-5" />
+            </div>
+            <h3 className="mt-3 text-sm font-semibold text-white">Failed to load chats</h3>
+            <p className="mt-1 text-xs leading-relaxed text-neutral-400">{conversationsError}</p>
+            <button
+              type="button"
+              onClick={() => void refreshConversations()}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-white px-4 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-neutral-200"
+            >
+              <RefreshCw className="size-3.5" />
+              Retry
+            </button>
           </div>
-          <h3 className="mt-3 text-base font-bold text-slate-900">Could not load messages</h3>
-          <p className="mt-1 max-w-sm text-xs text-slate-500">{messagesError}</p>
-          <button
-            type="button"
-            onClick={() => void retryLoadMessages()}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Retry
-          </button>
+        </div>
+      ) : !activeConversation ? (
+        <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+          <div className="flex size-12 items-center justify-center rounded-lg border border-white/10 bg-[#0b0b0e] text-neutral-300">
+            <MessageSquare className="size-5" />
+          </div>
+          <h3 className="mt-4 text-base font-semibold tracking-tight text-white">
+            No conversation selected
+          </h3>
+          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-neutral-400">
+            Choose a channel or direct message from the sidebar, or create a new channel to start collaborating.
+          </p>
+        </div>
+      ) : messagesError && messages.length === 0 ? (
+        <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+          <div className="panel max-w-sm p-6">
+            <div className="mx-auto flex size-11 items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 text-red-400">
+              <AlertCircle className="size-5" />
+            </div>
+            <h3 className="mt-3 text-sm font-semibold text-white">Could not load messages</h3>
+            <p className="mt-1 text-xs leading-relaxed text-neutral-400">{messagesError}</p>
+            <button
+              type="button"
+              onClick={() => void retryLoadMessages()}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-white px-4 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-neutral-200"
+            >
+              <RefreshCw className="size-3.5" />
+              Retry
+            </button>
+          </div>
         </div>
       ) : filteredMessages.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-indigo-50 text-indigo-600 shadow-sm">
+          <div className="flex size-12 items-center justify-center rounded-lg border border-white/10 bg-[#0b0b0e] text-neutral-300">
             {activeConversation?.type === 'channel' ? (
-              <Hash className="h-8 w-8" />
+              <Hash className="size-5" />
             ) : (
-              <UserIcon className="h-8 w-8" />
+              <UserIcon className="size-5" />
             )}
           </div>
 
-          <h3 className="mt-4 text-lg font-bold text-slate-900">
-            {activeConversation?.type === 'channel'
-              ? `Welcome to #${activeConversation.name}!`
-              : `This is the start of your direct messages with ${
-                  activeConversation?.name || 'this team member'
-                }`}
+          <h3 className="mt-4 text-base font-semibold tracking-tight text-white">
+            {searchQuery.trim()
+              ? `No messages match "${searchQuery.trim()}"`
+              : activeConversation?.type === 'channel'
+                ? `Welcome to #${activeConversation.name}`
+                : `Start of conversation with ${activeConversation?.name || 'team member'}`}
           </h3>
 
-          <p className="mt-1 max-w-sm text-sm text-slate-500">
-            {activeConversation?.type === 'channel'
-              ? activeConversation.description ||
-                'This channel is ready for your team discussions, meeting follow-ups, and action items.'
-              : 'Send a message, share files, or ping them with a team sticker to collaborate.'}
+          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-neutral-400">
+            {searchQuery.trim()
+              ? 'Try another keyword or clear the conversation filter.'
+              : activeConversation?.type === 'channel'
+                ? activeConversation.description ||
+                  'This channel is ready for team discussions, meeting follow-ups, and decisions.'
+                : 'Send a message, attach files, or drop a sticker to collaborate.'}
           </p>
         </div>
       ) : (
-        <div className="space-y-1">
+        <div className="mx-auto max-w-5xl space-y-0.5">
           {messagesError && (
-            <div className="mb-3 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <div className="mb-3 flex items-center justify-between rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
               <span className="flex items-center gap-1.5">
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <AlertCircle className="size-3.5 shrink-0 text-red-400" />
                 {messagesError}
               </span>
               <button
                 type="button"
                 onClick={() => void retryLoadMessages()}
-                className="inline-flex items-center gap-1 font-semibold underline hover:text-red-900"
+                className="inline-flex items-center gap-1 font-semibold text-white underline hover:text-neutral-200"
               >
-                <RefreshCw className="h-3 w-3" />
+                <RefreshCw className="size-3" />
                 Retry
               </button>
             </div>
           )}
 
           {hasMoreMessages && !searchQuery.trim() && (
-            <div className="mb-3 flex justify-center">
+            <div className="mb-4 flex justify-center">
               <button
                 type="button"
                 disabled={loadingOlderMessages}
                 onClick={() => void handleLoadOlder()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-600 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50/40 hover:text-indigo-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0b0b0e] px-4 py-1.5 text-xs font-medium text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.06] hover:text-white disabled:opacity-50"
               >
-                {loadingOlderMessages && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {loadingOlderMessages && <Loader2 className="size-3.5 animate-spin" />}
                 {loadingOlderMessages ? 'Loading older messages...' : 'Load older messages'}
               </button>
             </div>
@@ -221,7 +256,6 @@ export default function MessageList({ onReply }: MessageListProps) {
             const prevDateLabel = prevMsg ? getDateLabel(prevMsg.created_at) : null;
             const showDateHeader = currentDateLabel !== prevDateLabel;
 
-            // Grouping: same sender, same date, within 5 minutes, no parent quote
             const isGrouped =
               Boolean(prevMsg) &&
               !showDateHeader &&
@@ -234,11 +268,11 @@ export default function MessageList({ onReply }: MessageListProps) {
             return (
               <div key={msg.id}>
                 {showDateHeader && (
-                  <div className="relative my-4 flex items-center justify-center">
+                  <div className="relative my-5 flex items-center justify-center">
                     <div className="absolute inset-0 flex items-center">
-                      <div className="w-full border-t border-slate-200" />
+                      <div className="w-full border-t border-white/[0.06]" />
                     </div>
-                    <span className="relative rounded-full bg-white px-3 py-1 text-xs font-semibold text-slate-500 shadow-sm border border-slate-200">
+                    <span className="relative rounded-full border border-white/10 bg-[#09090c] px-3 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-neutral-400">
                       {currentDateLabel}
                     </span>
                   </div>
@@ -257,11 +291,11 @@ export default function MessageList({ onReply }: MessageListProps) {
 
       {/* Typing Indicator */}
       {typingNames.length > 0 && (
-        <div className="sticky bottom-2 left-4 mt-2 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3 py-1 text-xs text-slate-500 shadow-sm backdrop-blur">
+        <div className="sticky bottom-2 left-4 mt-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#0c0c10]/95 px-3 py-1 text-xs text-neutral-300 shadow-lg backdrop-blur-md">
           <span className="flex gap-1">
-            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-600 [animation-delay:-0.3s]" />
-            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-600 [animation-delay:-0.15s]" />
-            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-600" />
+            <span className="size-1.5 animate-bounce rounded-full bg-white [animation-delay:-0.3s]" />
+            <span className="size-1.5 animate-bounce rounded-full bg-white [animation-delay:-0.15s]" />
+            <span className="size-1.5 animate-bounce rounded-full bg-white" />
           </span>
           <span>
             {typingNames.join(', ')} {typingNames.length > 1 ? 'are' : 'is'} typing...
@@ -274,10 +308,11 @@ export default function MessageList({ onReply }: MessageListProps) {
         <button
           type="button"
           onClick={() => scrollToBottom(true)}
-          className="fixed bottom-24 right-8 z-30 flex h-10 w-10 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg transition hover:bg-indigo-700 hover:scale-105 active:scale-95"
+          className="fixed bottom-24 right-8 z-30 flex size-9 items-center justify-center rounded-full border border-white/15 bg-[#101015] text-white shadow-xl transition-colors hover:bg-white hover:text-black"
           title="Jump to recent messages"
+          aria-label="Jump to recent messages"
         >
-          <ArrowDown className="h-5 w-5" />
+          <ArrowDown className="size-4" />
         </button>
       )}
     </div>
