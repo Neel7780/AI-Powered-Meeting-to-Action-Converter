@@ -22,14 +22,14 @@ While functional testing verifies *what* the system does, non-functional testing
 
 ## 2. NFR Classification & Project Traceability
 
-Following the standard NFR taxonomy (Product, Organizational, and External requirements), all non-functional requirements defined in `doc/refined.md` map to verifiable system controls and test suites:
+Following the standard NFR taxonomy (Product, Organizational, and External requirements), the requirements in `doc/refined.md` map to automated checks, manual checks, and planned benchmarks. The targets below come from the SRS. Test evidence and pending measurements are recorded in Sections 4 and 6.
 
 | Category | Requirement ID | Name | Target / Constraint (`doc/refined.md`) | Verification Mechanism |
 | :--- | :--- | :--- | :--- | :--- |
 | **Product** | **NFR-01** | Processing Latency | `<= 45s` (p95) for a 30-min (~4,500-word) transcript; async `202` response + processing state | Async `/extract` endpoint (`202`), timer middleware, `test_extraction.py` |
-| **Product** | **NFR-02** | Extraction Quality (EN) | `>= 85%` precision and `>= 80%` recall on labelled English transcripts | Ground-truth validation & `test_extraction.py` / `test_refinement.py` |
-| **Product** | **NFR-03** | Assignee Accuracy | `>= 80%` owner identification accuracy when explicit assignments exist | `app/services/llm/validate.py` (`test_unknown_ref_clears_owner_keeps_name_and_flags`) |
-| **Product** | **NFR-04** | Hinglish / Indic Accuracy | `>= 70%` precision and recall on code-mixed / Hinglish transcripts | Multi-provider LLM adapter benchmarking (`bedrock`, `gemini`) |
+| **Product** | **NFR-02** | Extraction Quality (EN) | `>= 85%` precision and `>= 80%` recall on labelled English transcripts | Labelled-transcript benchmark (pending). Automated tests cover validation and refinement behavior. |
+| **Product** | **NFR-03** | Assignee Accuracy | `>= 80%` owner identification accuracy when explicit assignments exist | Labelled owner-accuracy benchmark (pending). `test_unknown_ref_clears_owner_keeps_name_and_flags` covers unresolved owners. |
+| **Product** | **NFR-04** | Hinglish / Indic Accuracy | `>= 70%` precision and recall on code-mixed / Hinglish transcripts | Code-mixed transcript benchmark (pending). The implementation supplies Bedrock and Gemini adapters. |
 | **Product** | **NFR-07** | Notification Backoff | Failed notifications retry at `+1m`, `+5m`, `+15m` with idempotency key | `test_email.py`, `test_e2e_sqlite.py` (no duplicate sends) |
 | **Product** | **NFR-09** | Notification Latency | `>= 95%` of assignment notifications dispatched within 2 minutes of approval | `notification_attempts` timestamps & `notify_tasks_assigned` |
 | **Product** | **NFR-10** | Notification Fatigue | Max 3 reminder/overdue nudges per user per day; excess merged into daily digest | Reminder scheduler unit tests (`test_email.py`, `test_internal.py`) |
@@ -48,7 +48,7 @@ Vague quality goals cannot be objectively tested. Below is how ActionPulse trans
 
 | Vague Goal (Untestable) | Verifiable Non-Functional Requirement (Testable) | Objective Pass Criterion |
 | :--- | :--- | :--- |
-| *"The system should be fast."* | **NFR-01:** Transcript extraction endpoint returns `202 Accepted` immediately and completes background extraction within `<= 45s` (p95) for ~4,500 words. | HTTP `202` on `POST /api/meetings/{id}/extract`; UI displays non-blocking preparation state. |
+| *"The system should be fast."* | **NFR-01:** Transcript extraction endpoint returns `202 Accepted` immediately and completes background extraction within `<= 45s` (p95) for ~4,500 words. | HTTP `202` and a non-blocking UI during processing. Measure p95 from submission to completion for warm backend runs and compare with 45 seconds. |
 | *"The system should be secure."* | **NFR-08 & FR-15:** Unauthenticated requests return `401`, cross-workspace queries return `0` rows via RLS, private meetings are hidden from non-participants, and `gitleaks` finds `0` secrets. | `test_rls.py`, `test_chat_security.py`, `test_velocity.py`, `test_cors.py`, and CI `gitleaks` pass. |
 | *"The system should be reliable."* | **NFR-07 & NFR-12:** `GET /health` reports DB status (`200`/`503`), `/internal/tick` degrades gracefully without `500`, and failed LLM calls mark `failed` and allow safe re-runs. | `test_health.py`, `test_internal.py`, and `test_failed_model_call_marks_meeting_failed_and_allows_rerun` pass. |
 | *"The system should be easy to use."* | **NFR-11:** Primary workflows work on `>= 375px` viewports, dense pages use isolated tab navigation, and errors expose actionable retry controls. | `/meetings/{id}` (`MeetingDetailsPage.tsx`) and `/velocity` (`SprintVelocityPage.tsx`) tab isolation & retry UI. |
@@ -59,17 +59,17 @@ Vague quality goals cannot be objectively tested. Below is how ActionPulse trans
 
 ### 4.1 Performance Testing
 **Objective:** Verify processing speed, non-blocking asynchronous execution, and UI responsiveness.
-- **Asynchronous AI Extraction (`NFR-01`):** `POST /api/meetings/{id}/extract` immediately dispatches background processing and returns `202 Accepted` (`test_e2e_sqlite.py`), preventing browser/proxy request timeouts on Render Free.
+- **Asynchronous AI Extraction (`NFR-01`):** `POST /api/meetings/{id}/extract` immediately dispatches background processing and returns `202 Accepted` (`test_e2e_sqlite.py`), so clients can continue while extraction runs in the background.
 - **Database & API Scoping:** `GET /api/workspaces/{workspace_id}/velocity` performs targeted column projections and batch `IN` queries for private-meeting participants and task assignees (`backend/app/api/velocity.py`), avoiding N+1 query bottlenecks.
 - **Frontend Request Sequencing:** `SprintVelocityPage.tsx` uses a monotonic `requestSeqRef` guard so rapid workspace switches or meeting-pair changes discard stale responses without redundant UI thrashing.
-- **Status:** **PASS** (verified via endpoint/unit tests and async `202` workflow).
+- **Result:** Automated tests verified asynchronous acceptance. End-to-end p95 timing remains pending.
 
 ### 4.2 Load & Stress Testing
 **Objective:** Evaluate system behavior under concurrent users, increasing transaction loads, and free-tier resource limits (`NFR-06`).
-- **Keep-Alive & Spin-Down Mitigation:** Render Free spins down after 15 minutes of inactivity. `POST /internal/tick` (`backend/app/api/internal.py`) performs a lightweight `profiles` query and triggers scheduled reminders (`process_all_meeting_notifications`). Tested in `test_internal.py` to confirm `200` on healthy DB and graceful `degraded` response (not `500`) under DB timeout stress.
+- **Keep-Alive & Spin-Down Mitigation:** The SRS calls for keep-alive checks to mitigate Render Free cold starts. `POST /internal/tick` (`backend/app/api/internal.py`) performs a lightweight `profiles` query and triggers scheduled reminders (`process_all_meeting_notifications`). Tested in `test_internal.py` to confirm `200` on healthy DB and graceful `degraded` response (not `500`) under DB timeout stress.
 - **Health Check Under Failure:** `GET /health` (`test_health.py`) returns `200 {"status": "healthy"}` when connected and `503 {"status": "unhealthy"}` on Postgres connection timeout.
-- **JMeter Load Test Plan (For Live Deployment Verification):**
-  - **Target Host:** `https://ai-powered-meeting-to-action-converter-9k2z.onrender.com`
+- **JMeter Load Test Plan (Pending):**
+  - **Target Host:** An isolated staging instance with seeded test data.
   - **Thread Group:** 25–50 concurrent virtual users, 30s ramp-up, 5-minute steady state.
   - **Samplers:** `GET /health`, `GET /api/workspaces/{id}/meetings`, `GET /api/workspaces/{id}/velocity`, `GET /api/workspaces/{id}/analytics`.
   - **Assertions:** Response Code `200` (or `401` for unauthenticated negative test), Response Time `< 2000ms` (p95 on warm instance), Error Rate `< 1%`.
@@ -78,8 +78,8 @@ Vague quality goals cannot be objectively tested. Below is how ActionPulse trans
 **Objective:** Verify system behavior with large transcripts, multi-meeting histories, and high task counts.
 - **Transcript Parser & Chunking:** `test_parsers.py` and `test_caption_cleaner.py` validate parsing of multi-segment transcripts (`.txt`, `.vtt`, `.srt`, `.docx`) and timestamp alignment.
 - **Audio Upload Constraints:** `test_audio.py` validates file type/size rejections and speaker diarization mapping (`SpeakerMapping.tsx`).
-- **Multi-Meeting Velocity & Kanban Data:** `SprintVelocityPage.tsx` and `backend/app/api/velocity.py` aggregate tasks across multiple meetings, computing trend histories and bounding chronic spillovers (`chronic_spillovers[:6]`) so UI rendering remains constant-time regardless of historical task volume.
-- **Status:** **PASS** (`test_parsers.py`, `test_audio.py`, `test_velocity.py`).
+- **Multi-Meeting Velocity & Kanban Data:** `SprintVelocityPage.tsx` and `backend/app/api/velocity.py` aggregate tasks across multiple meetings, computing trend histories and bounding chronic spillovers (`chronic_spillovers[:6]`) to bound the number of spillover rows shown.
+- **Result:** Parser, upload-validation, and multi-meeting aggregation tests passed. Maximum supported volume remains unmeasured.
 
 ### 4.4 Security Testing
 **Objective:** Protect against unauthorized access, cross-tenant data leaks, prompt injection, secret exposure, and CORS/header misconfigurations.
@@ -87,13 +87,13 @@ Vague quality goals cannot be objectively tested. Below is how ActionPulse trans
 | Security Control | Test File / Artifact | What Was Verified | Outcome |
 | :--- | :--- | :--- | :--- |
 | **Role-Based Access Control (RBAC)** | `test_review.py`, `test_workspaces.py`, `test_e2e_sqlite.py` | Non-organiser (`member`) attempting `POST .../approve` or workspace invite receives `403 Forbidden`. | **PASS** |
-| **Cross-Workspace RLS Isolation** | `test_rls.py` | User A querying User B's workspace via Supabase anon client receives `0` rows across `meetings` and `tasks`. | **PASS** *(requires `SUPABASE_ANON_KEY` in live env)* |
+| **Cross-Workspace RLS Isolation** | `test_rls.py` | User A querying User B's workspace via Supabase anon client receives `0` rows across `meetings` and `tasks`. | **SKIPPED** in the offline baseline. The live check requires configured Supabase test access. |
 | **Private-Meeting Visibility** | `test_velocity.py::test_get_sprint_velocity_private_meeting_visibility`, `test_meetings.py` | Workspace member without private-meeting access does not see private meetings, KPIs, trends, or `blocked_by_title` leaks; participant sees both public & private. | **PASS** |
 | **Workspace Chat Security** | `test_chat_security.py` | Enforces channel membership, DM privacy, and authorization boundaries across chat endpoints. | **PASS** |
 | **No-AI Mode Hard Blocking** | `test_no_ai_mode.py`, `test_e2e_sqlite.py` | When `ai_processing=false`, no consent row is created, `/extract` returns `409`, and the LLM is never invoked. | **PASS** |
-| **Prompt Injection Defense** | `test_e2e_sqlite.py`, `app/services/llm/prompt.py` | Transcripts containing injected instructions produce zero unauthorized tasks; outputs are strictly grounded to verbatim transcript quotes. | **PASS** |
-| **Token Hashing & Internal Secrets** | `test_e2e_sqlite.py`, `test_internal.py` | Workspace invite tokens store only SHA-256 hashes (never plaintext). `/internal/tick` rejects missing/invalid `X-Tick-Secret` with `401`. | **PASS** |
-| **CORS & Security Headers** | `test_cors.py`, `vercel.json` | Deployed Vercel origin passes preflight `200`; `https://evil.example` is rejected. `/github/callback` enforces `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. | **PASS** |
+| **Prompt Injection Defense** | `test_e2e_sqlite.py`, `app/services/llm/prompt.py` | Automated fixtures exercise review and source-quote validation. The prompt tells the model to treat transcript text as untrusted. | **PASS** |
+| **Token Hashing & Internal Secrets** | `test_e2e_sqlite.py`, `test_internal.py` | Email invitation tokens are stored as SHA-256 hashes. `/internal/tick` rejects missing/invalid `X-Tick-Secret` with `401`. | **PASS** |
+| **CORS & Security Headers** | `test_cors.py`, `vercel.json` | The configured Vercel origin passes the automated preflight check; `https://evil.example` is rejected. `/github/callback` enforces `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. | **PASS** |
 | **Client-Side Key Guard & Secret Scan** | `frontend/src/lib/supabase.ts`, `.github/workflows/ci.yml` | Runtime guard detects accidental `service_role` JWT in `VITE_SUPABASE_ANON_KEY`. `gitleaks` scans full Git history on every CI run. | **PASS** |
 
 ### 4.5 Stability, Reliability & Availability Testing (SRE)
@@ -110,7 +110,7 @@ Following **John D. Musa's Software Reliability Engineering (SRE)** process:
 #### Reliability & Recovery Verification
 - **Idempotent Notifications & Backoff (`NFR-07`, `NFR-10`):** `test_email.py` and `test_e2e_sqlite.py` verify that re-invoking `notify_tasks_assigned` sends **zero duplicate emails** and respects notification tracking rows.
 - **LLM Failure Recovery:** `test_failed_model_call_marks_meeting_failed_and_allows_rerun` verifies that if an LLM provider fails (e.g., rate limit/timeout), the meeting transitions cleanly to `failed`, logs failure details in `llm_runs` (`success = false`), and allows successful re-extraction afterward.
-- **Availability (`NFR-12`):** `GET /health` and `POST /internal/tick` provide deterministic health probes for Render and uptime monitors.
+- **Availability (`NFR-12`):** `GET /health` and `POST /internal/tick` provide health probes. The 99% demo-window target requires uptime history.
 
 ### 4.6 Robustness Testing (Exception Handling & Error Recovery)
 **Objective:** Verify graceful rejection of malformed inputs, database integrity enforcement, and clean UI error recovery.
@@ -125,7 +125,7 @@ Following **John D. Musa's Software Reliability Engineering (SRE)** process:
   - `MeetingDiffSelector.tsx` exports formatted Markdown progress reports to clipboard.
   - `test_calendar.py` verifies Google Calendar OAuth integration.
   - `test_github.py` verifies GitHub App webhook & repository linking.
-- **Cross-Browser & Extension Compatibility:** Tailwind responsive layout (`>= 375px`), light/dark dashboard theme (`Dashboard.tsx`, `frontend/tests/meetingLightThemeAndTitles.test.ts`), and Chrome Extension adapters (`extension/content/meet.js`, `teams.js`, `zoom.js`).
+- **Cross-Browser & Extension Compatibility:** Tailwind responsive layout (`>= 375px`), light/dark dashboard theme (`Dashboard.tsx`, `frontend/tests/meetingLightThemeAndTitles.test.ts`), and Chrome Extension adapters (`extension/content/meet.js`, `teams.js`, `zoom.js`). A manual browser and meeting-platform compatibility matrix remains pending.
 
 ### 4.8 Configuration & Back-to-Back Testing
 **Objective:** Verify behavior across different system configurations and environments.
@@ -144,12 +144,13 @@ Following **John D. Musa's Software Reliability Engineering (SRE)** process:
 
 In line with Software Engineering design trade-offs:
 1. **Functionality vs. Usability:** Instead of auto-publishing every AI-extracted item directly to the Kanban board, ActionPulse introduces a **Review Gate** (`MeetingReview.tsx`) to prevent hallucinated tasks from cluttering team boards (`CR-01`).
-2. **Cost vs. Robustness:** Operating on a **₹0 budget** (`NFR-05`, `NFR-06`) introduces Render Free cold-start spin-downs; this is mitigated using `POST /internal/tick` keep-alive pings and asynchronous `202` extraction jobs rather than paid dedicated instances.
+2. **Cost vs. Robustness:** Operating on a **₹0 budget** (`NFR-05`, `NFR-06`) introduces Render Free cold-start spin-downs; the project mitigates this with `POST /internal/tick` keep-alive pings and asynchronous `202` extraction jobs.
 3. **Privacy vs. Automation:** `No-AI Mode` (`ai_processing=false`) disables automated extraction completely when privacy is prioritized over convenience (`test_no_ai_mode.py`).
 
 ---
 
 ## 6. Known Limitations & Remaining Verification Scope
 
-1. **Live Environment Tests (`4 skipped` in offline pytest):** `test_rls.py` and live LLM extraction tests are skipped in offline CI without `SUPABASE_ANON_KEY` / LLM credentials and should be executed against staging/production credentials during final release verification.
-2. **Live Load & Accessibility Audits:** Automated JMeter load runs (25–50 concurrent users) and Lighthouse Accessibility CI (`>= 90` target) should be executed against the live deployed Vercel + Render URLs (`https://ai-powered-meeting-to-action-conver.vercel.app`).
+1. **Live RLS and LLM tests:** Run the skipped checks against the configured staging environment.
+2. **Benchmarks:** Record extraction p95, English and Hinglish precision and recall, owner accuracy, estimated token cost, and notification latency. Measure volume and load limits in staging, and use the demo-window monitoring logs to evaluate availability.
+3. **Accessibility and compatibility:** Run Lighthouse, check keyboard-only flows and tap targets, and record results for the browsers and meeting platforms covered by the SRS and extension.
