@@ -28,6 +28,9 @@ class Settings:
         p.strip() for p in os.getenv("LLM_PROVIDER_ALLOWLIST", "bedrock,gemini").split(",") if p.strip()
     ]
     AI_NOTICE_VERSION: str = os.getenv("AI_NOTICE_VERSION", "2026-09-v1")
+    CHAT_USER_DAILY_LIMIT: int = int(os.getenv("CHAT_USER_DAILY_LIMIT", "20"))
+    CHAT_GLOBAL_DAILY_LIMIT: int = int(os.getenv("CHAT_GLOBAL_DAILY_LIMIT", "300"))
+    CHAT_USER_MINUTE_LIMIT: int = int(os.getenv("CHAT_USER_MINUTE_LIMIT", "5"))
     STORAGE_BUCKET_TRANSCRIPTS: str = "meeting-transcripts"
 
     # Speaker diarization worker for offline (in-app recorded) meetings.
