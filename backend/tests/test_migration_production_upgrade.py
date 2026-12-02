@@ -182,3 +182,16 @@ def test_workspace_invite_codes_migration_security():
     assert "grant execute on function public.service_join_workspace_by_code(uuid, text) to service_role;" in sql_lower
     assert "grant execute on function public.service_get_workspace_invite_code(uuid, uuid) to service_role;" in sql_lower
     assert "grant execute on function public.service_regenerate_workspace_invite_code(uuid, uuid) to service_role;" in sql_lower
+
+
+def test_github_agent_migration_persists_expected_commit_sha():
+    mig = MIGRATIONS_DIR / "20261203100000_github_agent_ai_tasks.sql"
+    assert mig.exists(), f"Missing {mig}"
+
+    sql_lower = mig.read_text(encoding="utf-8").lower()
+    assert "add column if not exists expected_commit_sha text" in sql_lower
+    assert "github_chat_drafts_commit_sha_check" in sql_lower
+    assert "p_expected_commit_sha text default null" in sql_lower
+    assert "public.github_chat_release_draft(uuid, uuid, uuid, boolean, text)" in sql_lower
+    assert "from public, anon, authenticated;" in sql_lower
+    assert "to service_role;" in sql_lower

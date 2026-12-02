@@ -850,7 +850,13 @@ def save_implement_draft(
     )
 
 
-def _safe_release_draft(workspace_id: UUID, user_id: UUID, draft_id: UUID, branch_created: bool) -> None:
+def _safe_release_draft(
+    workspace_id: UUID,
+    user_id: UUID,
+    draft_id: UUID,
+    branch_created: bool,
+    expected_commit_sha: str | None = None,
+) -> None:
     try:
         github.rpc(
             "github_chat_release_draft",
@@ -858,9 +864,73 @@ def _safe_release_draft(workspace_id: UUID, user_id: UUID, draft_id: UUID, branc
             p_actor_id=str(user_id),
             p_draft_id=str(draft_id),
             p_branch_created=branch_created,
+            p_expected_commit_sha=expected_commit_sha if branch_created else None,
         )
     except Exception as exc:
         logger.warning("Could not release draft %s after failure: %s", draft_id, type(exc).__name__)
+
+
+def _safe_complete_draft(workspace_id: UUID, user_id: UUID, draft_id: UUID) -> None:
+    try:
+        github.rpc(
+            "github_chat_complete_draft",
+            p_workspace_id=str(workspace_id),
+            p_actor_id=str(user_id),
+            p_draft_id=str(draft_id),
+        )
+    except Exception as exc:
+        logger.warning("Could not invalidate draft %s: %s", draft_id, type(exc).__name__)
+
+
+def _branch_ref_matches(ref_payload: Any, branch_name: str, expected_commit_sha: str) -> bool:
+    if not isinstance(ref_payload, dict):
+        return False
+    ref_name = ref_payload.get("ref")
+    if ref_name is not None and ref_name != f"refs/heads/{branch_name}":
+        return False
+    obj = ref_payload.get("object")
+    if not isinstance(obj, dict):
+        return False
+    obj_type = obj.get("type")
+    if obj_type is not None and obj_type != "commit":
+        return False
+    actual_sha = str(obj.get("sha") or "").strip()
+    return bool(actual_sha) and actual_sha == expected_commit_sha
+
+
+def _reused_pr_matches(
+    pr_payload: Any,
+    branch_name: str,
+    base_branch: str,
+    expected_commit_sha: str,
+    repository_id: int,
+) -> bool:
+    if not isinstance(pr_payload, dict):
+        return False
+    state = pr_payload.get("state")
+    if state is not None and state != "open":
+        return False
+    head = pr_payload.get("head")
+    if not isinstance(head, dict):
+        return False
+    head_sha = str(head.get("sha") or "").strip()
+    if not head_sha or head_sha != expected_commit_sha:
+        return False
+    head_ref = head.get("ref")
+    if head_ref is not None and head_ref != branch_name:
+        return False
+    head_repo = head.get("repo")
+    if isinstance(head_repo, dict) and head_repo.get("id") is not None and head_repo.get("id") != repository_id:
+        return False
+    base = pr_payload.get("base")
+    if isinstance(base, dict):
+        base_ref = base.get("ref")
+        if base_ref is not None and base_ref != base_branch:
+            return False
+        base_repo = base.get("repo")
+        if isinstance(base_repo, dict) and base_repo.get("id") is not None and base_repo.get("id") != repository_id:
+            return False
+    return True
 
 
 async def confirm_draft(workspace_id: UUID, user_id: UUID, draft_id: UUID) -> ChatResponse:
@@ -928,6 +998,9 @@ async def _confirm_implement_issue(
     draft: dict,
 ) -> ChatResponse:
     branch_created = bool(draft.get("branch_created"))
+    expected_commit_sha = str(draft.get("expected_commit_sha") or "").strip() or None
+    recovered_branch = False
+    invalidate_draft = False
     branch_name = ""
     name = context.get("full_name", "")
     try:
@@ -955,13 +1028,39 @@ async def _confirm_implement_issue(
         await run_in_threadpool(audit_operation, workspace_id, user_id, repository_id, "implement_issue_attempted")
         await check_operation(workspace_id, user_id, repository_id, "open_pull_request", context)
 
-        # If recovering from a partial failure where the branch already exists, skip recreating it.
+        # On partial-failure recovery, verify the branch head still matches the approved commit before reusing it.
         if branch_created:
+            if not expected_commit_sha:
+                invalidate_draft = True
+                raise HTTPException(
+                    409,
+                    f"Cannot verify branch '{branch_name}' on {name} against the approved draft commit. "
+                    "This draft has been invalidated—request a fresh review.",
+                )
             existing_ref = await optional_github_get(
                 f"/repos/{name}/git/ref/heads/{quote(branch_name, safe='/')}", token,
             )
-            if not existing_ref:
+            if isinstance(existing_ref, list):
+                expected_ref_name = f"refs/heads/{branch_name}"
+                existing_ref = next(
+                    (
+                        item for item in existing_ref
+                        if isinstance(item, dict) and item.get("ref") == expected_ref_name
+                    ),
+                    None,
+                )
+            if existing_ref is None:
                 branch_created = False
+                expected_commit_sha = None
+            else:
+                if not _branch_ref_matches(existing_ref, branch_name, expected_commit_sha):
+                    invalidate_draft = True
+                    raise HTTPException(
+                        409,
+                        f"Branch '{branch_name}' on {name} changed after the approved commit was created. "
+                        "This draft has been invalidated—request a fresh review.",
+                    )
+                recovered_branch = True
 
         if not branch_created:
             ref_data = await github.request("GET", f"/repos/{name}/git/ref/heads/{quote(base_branch, safe='/')}", token)
@@ -988,11 +1087,25 @@ async def _confirm_implement_issue(
                 "POST", f"/repos/{name}/git/commits", token,
                 json={"message": pr_title, "tree": new_tree["sha"], "parents": [base_sha]},
             )
-            await github.request(
+            commit_sha = str((new_commit or {}).get("sha") or "").strip()
+            if not commit_sha:
+                raise HTTPException(
+                    502,
+                    "GitHub did not confirm the commit for the branch. Check the repository before trying again.",
+                )
+            ref_resp = await github.request(
                 "POST", f"/repos/{name}/git/refs", token,
-                json={"ref": f"refs/heads/{branch_name}", "sha": new_commit["sha"]},
+                json={"ref": f"refs/heads/{branch_name}", "sha": commit_sha},
             )
+            if isinstance(ref_resp, dict) and isinstance(ref_resp.get("object"), dict):
+                created_ref_sha = str(ref_resp["object"].get("sha") or "").strip()
+                if created_ref_sha and created_ref_sha != commit_sha:
+                    raise HTTPException(
+                        502,
+                        "GitHub did not confirm the expected branch head. Check the repository before trying again.",
+                    )
             branch_created = True
+            expected_commit_sha = commit_sha
 
         pr_body = (draft.get("body") or "").strip()
         issue_num = draft.get("issue_number")
@@ -1000,13 +1113,23 @@ async def _confirm_implement_issue(
             pr_body = f"{pr_body}\n\nCloses #{int(issue_num)}".strip()
 
         pr = None
-        if draft.get("branch_created") and "/" in name:
+        if recovered_branch and "/" in name:
             owner = name.split("/", 1)[0]
             existing_prs = await optional_github_get(
                 f"/repos/{name}/pulls?head={quote(f'{owner}:{branch_name}', safe='')}&base={quote(base_branch, safe='')}&state=open",
                 token,
             )
             if isinstance(existing_prs, list) and existing_prs:
+                if not all(
+                    _reused_pr_matches(item, branch_name, base_branch, expected_commit_sha, repository_id)
+                    for item in existing_prs
+                ):
+                    invalidate_draft = True
+                    raise HTTPException(
+                        409,
+                        f"Pull request for '{branch_name}' on {name} does not match the approved commit. "
+                        "This draft has been invalidated—request a fresh review.",
+                    )
                 pr = existing_prs[0]
 
         if pr is None:
@@ -1014,8 +1137,22 @@ async def _confirm_implement_issue(
                 "POST", f"/repos/{name}/pulls", token,
                 json={"title": pr_title, "head": branch_name, "base": base_branch, "body": pr_body},
             )
+            if isinstance(pr, dict) and isinstance(pr.get("head"), dict):
+                created_head_sha = str(pr["head"].get("sha") or "").strip()
+                if created_head_sha != expected_commit_sha:
+                    invalidate_draft = True
+                    raise HTTPException(
+                        409,
+                        f"Branch '{branch_name}' on {name} changed before the pull request finished opening. "
+                        "This draft has been invalidated—request a fresh review.",
+                    )
     except HTTPException as exc:
-        await run_in_threadpool(_safe_release_draft, workspace_id, user_id, draft_id, branch_created)
+        if invalidate_draft:
+            await run_in_threadpool(_safe_complete_draft, workspace_id, user_id, draft_id)
+            raise
+        await run_in_threadpool(
+            _safe_release_draft, workspace_id, user_id, draft_id, branch_created, expected_commit_sha,
+        )
         if branch_created and exc.status_code in (422, 502):
             raise HTTPException(
                 exc.status_code,
@@ -1027,7 +1164,9 @@ async def _confirm_implement_issue(
             ) from None
         raise
     except Exception:
-        await run_in_threadpool(_safe_release_draft, workspace_id, user_id, draft_id, branch_created)
+        await run_in_threadpool(
+            _safe_release_draft, workspace_id, user_id, draft_id, branch_created, expected_commit_sha,
+        )
         raise
 
     await run_in_threadpool(

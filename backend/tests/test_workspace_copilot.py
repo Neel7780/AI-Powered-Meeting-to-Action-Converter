@@ -587,6 +587,7 @@ def test_implement_issue_partial_failure_preserves_draft_and_recovers_pr(github_
         "body": "Adds helper.",
         "changes": [{"path": "app/main.py", "operation": "upsert", "content": "x = 1\n"}],
         "branch_created": False,
+        "expected_commit_sha": None,
         "in_flight_until": None,
         "deleted": False,
     }
@@ -601,7 +602,13 @@ def test_implement_issue_partial_failure_preserves_draft_and_recovers_pr(github_
             return dict(draft_state)
         if name == "github_chat_release_draft":
             draft_state["in_flight_until"] = None
-            draft_state["branch_created"] = draft_state["branch_created"] or bool(kwargs.get("p_branch_created"))
+            next_sha = (kwargs.get("p_expected_commit_sha") or "").strip() or None
+            if kwargs.get("p_branch_created") and (next_sha or draft_state.get("expected_commit_sha")):
+                draft_state["branch_created"] = True
+                draft_state["expected_commit_sha"] = next_sha or draft_state.get("expected_commit_sha")
+            else:
+                draft_state["branch_created"] = False
+                draft_state["expected_commit_sha"] = None
             return None
         if name == "github_chat_complete_draft":
             draft_state["deleted"] = True
@@ -650,6 +657,7 @@ def test_implement_issue_partial_failure_preserves_draft_and_recovers_pr(github_
     assert "feat/issue-12" in err.value.detail
     assert draft_state["deleted"] is False
     assert draft_state["branch_created"] is True
+    assert draft_state["expected_commit_sha"] == "commit-2"
     assert draft_state["in_flight_until"] is None
 
     attempt["step"] = 2
@@ -669,6 +677,312 @@ def test_implement_issue_partial_failure_preserves_draft_and_recovers_pr(github_
     with pytest.raises(HTTPException) as replay_err:
         asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
     assert replay_err.value.status_code == 409
+
+
+def _make_implement_draft_rpc(draft_state: dict, rpc_calls: list):
+    def fake_rpc(name, **kwargs):
+        rpc_calls.append((name, kwargs))
+        if name == "github_chat_acquire_draft":
+            if draft_state["deleted"] or draft_state["in_flight_until"] is not None:
+                return None
+            draft_state["in_flight_until"] = "locked"
+            return dict(draft_state)
+        if name == "github_chat_release_draft":
+            draft_state["in_flight_until"] = None
+            next_sha = (kwargs.get("p_expected_commit_sha") or "").strip() or None
+            if kwargs.get("p_branch_created") and (next_sha or draft_state.get("expected_commit_sha")):
+                draft_state["branch_created"] = True
+                draft_state["expected_commit_sha"] = next_sha or draft_state.get("expected_commit_sha")
+            else:
+                draft_state["branch_created"] = False
+                draft_state["expected_commit_sha"] = None
+            return None
+        if name == "github_chat_complete_draft":
+            draft_state["deleted"] = True
+            draft_state["in_flight_until"] = None
+            return None
+        raise AssertionError(f"Unexpected RPC {name}")
+
+    return fake_rpc
+
+
+def _base_implement_draft_state(**overrides) -> dict:
+    return {
+        "id": str(DRAFT),
+        "workspace_id": str(WORKSPACE),
+        "user_id": str(ACTOR),
+        "repository_id": REPO,
+        "installation_id": 123,
+        "repository_name": "team/project",
+        "action": "implement_issue",
+        "issue_number": 12,
+        "branch_name": "feat/issue-12",
+        "base_branch": "main",
+        "pr_title": "Implement #12",
+        "body": "Adds helper.",
+        "changes": [{"path": "app/main.py", "operation": "upsert", "content": "x = 1\n"}],
+        "branch_created": False,
+        "expected_commit_sha": None,
+        "in_flight_until": None,
+        "deleted": False,
+        **overrides,
+    }
+
+
+def test_implement_issue_recovery_stops_if_branch_head_changed(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    task_id = uuid4()
+    draft_state = _base_implement_draft_state(task_id=str(task_id))
+    rpc_calls = []
+    record_task_spy = Mock()
+    monkeypatch.setattr(github_chat, "_record_task_pr", record_task_spy)
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    attempt = {"step": 1, "calls": []}
+
+    async def fake_request(method, path, token, **kwargs):
+        attempt["calls"].append((attempt["step"], method, path))
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if attempt["step"] == 1:
+            if path == "/repos/team/project/git/ref/heads/main":
+                return {"object": {"sha": "base-sha"}}
+            if path == "/repos/team/project/git/commits/base-sha":
+                return {"tree": {"sha": "base-tree"}}
+            if path == "/repos/team/project/git/blobs":
+                return {"sha": "blob-1"}
+            if path == "/repos/team/project/git/trees":
+                return {"sha": "tree-2"}
+            if path == "/repos/team/project/git/commits":
+                return {"sha": "commit-2"}
+            if path == "/repos/team/project/git/refs":
+                return {"ref": "refs/heads/feat/issue-12", "object": {"sha": "commit-2"}}
+            if path == "/repos/team/project/pulls":
+                raise HTTPException(502, "GitHub error")
+        else:
+            if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+                return {"ref": "refs/heads/feat/issue-12", "object": {"type": "commit", "sha": "commit-tampered"}}
+        raise AssertionError(f"Unexpected call {attempt['step']} {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as first_err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert first_err.value.status_code == 502
+    assert draft_state["branch_created"] is True
+    assert draft_state["expected_commit_sha"] == "commit-2"
+    assert draft_state["deleted"] is False
+
+    attempt["step"] = 2
+    with pytest.raises(HTTPException) as changed_err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert changed_err.value.status_code == 409
+    assert "fresh review" in changed_err.value.detail.lower()
+    assert draft_state["deleted"] is True
+    assert draft_state["in_flight_until"] is None
+    step2_paths = [path for step, _method, path in attempt["calls"] if step == 2]
+    assert not any(path.startswith("/repos/team/project/pulls") for path in step2_paths)
+    record_task_spy.assert_not_called()
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_release_draft",
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
+
+    with pytest.raises(HTTPException) as replay_err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert replay_err.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("pr_head", "should_succeed"),
+    [
+        ({"sha": "commit-2", "ref": "feat/issue-12", "repo": {"id": REPO}}, True),
+        ({"sha": "commit-stale", "ref": "feat/issue-12", "repo": {"id": REPO}}, False),
+        (None, False),
+    ],
+)
+def test_implement_issue_recovery_verifies_reused_pr_head_sha(github_context, monkeypatch, pr_head, should_succeed):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    task_id = uuid4()
+    draft_state = _base_implement_draft_state(
+        branch_created=True,
+        expected_commit_sha="commit-2",
+        task_id=str(task_id),
+    )
+    rpc_calls = []
+    record_task_spy = Mock()
+    monkeypatch.setattr(github_chat, "_record_task_pr", record_task_spy)
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    calls = []
+
+    async def fake_request(method, path, token, **kwargs):
+        calls.append((method, path))
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+            return {"ref": "refs/heads/feat/issue-12", "object": {"type": "commit", "sha": "commit-2"}}
+        if method == "GET" and path.startswith("/repos/team/project/pulls?"):
+            pr_item = {
+                "number": 99,
+                "html_url": "https://github.com/team/project/pull/99",
+                "state": "open",
+                "base": {"ref": "main", "repo": {"id": REPO}},
+            }
+            if pr_head is not None:
+                pr_item["head"] = pr_head
+            return [pr_item]
+        raise AssertionError(f"Unexpected call {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    if should_succeed:
+        reply = asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+        assert reply.github_links[0].url == "https://github.com/team/project/pull/99"
+        record_task_spy.assert_called_once_with(
+            str(WORKSPACE), str(task_id), REPO, "https://github.com/team/project/pull/99",
+        )
+    else:
+        with pytest.raises(HTTPException) as err:
+            asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+        assert err.value.status_code == 409
+        assert "fresh review" in err.value.detail.lower()
+        record_task_spy.assert_not_called()
+
+    assert draft_state["deleted"] is True
+    assert not any(m == "POST" and p == "/repos/team/project/pulls" for m, p in calls)
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
+
+
+def test_implement_issue_recovery_rejects_missing_expected_commit_sha(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = _base_implement_draft_state(branch_created=True, expected_commit_sha=None)
+    rpc_calls = []
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    async def fake_request(method, path, token, **kwargs):
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        raise AssertionError(f"Unexpected call {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert err.value.status_code == 409
+    assert "fresh review" in err.value.detail.lower()
+    assert draft_state["deleted"] is True
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
+
+
+def test_implement_issue_recovery_recreates_deleted_branch_and_updates_commit_sha(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = _base_implement_draft_state(branch_created=True, expected_commit_sha="commit-2")
+    rpc_calls = []
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    attempt = {"step": 1}
+
+    async def fake_request(method, path, token, **kwargs):
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if attempt["step"] == 1:
+            if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+                raise github.GitHubError(404)
+            if path == "/repos/team/project/git/ref/heads/main":
+                return {"object": {"sha": "base-sha-2"}}
+            if path == "/repos/team/project/git/commits/base-sha-2":
+                return {"tree": {"sha": "base-tree-2"}}
+            if path == "/repos/team/project/git/blobs":
+                return {"sha": "blob-2"}
+            if path == "/repos/team/project/git/trees":
+                return {"sha": "tree-3"}
+            if path == "/repos/team/project/git/commits":
+                return {"sha": "commit-3"}
+            if path == "/repos/team/project/git/refs":
+                return {"ref": "refs/heads/feat/issue-12", "object": {"sha": "commit-3"}}
+            if path == "/repos/team/project/pulls":
+                raise HTTPException(502, "GitHub error")
+        else:
+            if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+                return {"ref": "refs/heads/feat/issue-12", "object": {"sha": "commit-3"}}
+            if method == "GET" and path.startswith("/repos/team/project/pulls?"):
+                return []
+            if method == "POST" and path == "/repos/team/project/pulls":
+                return {
+                    "number": 100,
+                    "html_url": "https://github.com/team/project/pull/100",
+                    "head": {"sha": "commit-3"},
+                }
+        raise AssertionError(f"Unexpected call {attempt['step']} {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert err.value.status_code == 502
+    assert draft_state["branch_created"] is True
+    assert draft_state["expected_commit_sha"] == "commit-3"
+
+    attempt["step"] = 2
+    reply = asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert reply.github_links[0].url == "https://github.com/team/project/pull/100"
+    assert draft_state["deleted"] is True
+
+
+def test_implement_issue_rejects_created_pr_when_head_sha_raced(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    task_id = uuid4()
+    draft_state = _base_implement_draft_state(
+        branch_created=True,
+        expected_commit_sha="commit-2",
+        task_id=str(task_id),
+    )
+    rpc_calls = []
+    record_task_spy = Mock()
+    monkeypatch.setattr(github_chat, "_record_task_pr", record_task_spy)
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    async def fake_request(method, path, token, **kwargs):
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+            return {"ref": "refs/heads/feat/issue-12", "object": {"sha": "commit-2"}}
+        if method == "GET" and path.startswith("/repos/team/project/pulls?"):
+            return []
+        if method == "POST" and path == "/repos/team/project/pulls":
+            return {
+                "number": 101,
+                "html_url": "https://github.com/team/project/pull/101",
+                "head": {"sha": "commit-raced"},
+            }
+        raise AssertionError(f"Unexpected call {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert err.value.status_code == 409
+    assert "fresh review" in err.value.detail.lower()
+    assert draft_state["deleted"] is True
+    record_task_spy.assert_not_called()
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
 
 
 def test_rolling_summarization_skips_short_history_and_folds_overflow(monkeypatch):

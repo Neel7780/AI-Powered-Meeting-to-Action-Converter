@@ -10,6 +10,7 @@ alter table public.github_chat_drafts
   add column if not exists changes jsonb,
   add column if not exists task_id uuid references public.tasks(id) on delete set null,
   add column if not exists branch_created boolean not null default false,
+  add column if not exists expected_commit_sha text,
   add column if not exists in_flight_until timestamptz;
 
 do $$
@@ -42,6 +43,15 @@ alter table public.github_chat_drafts
         and jsonb_typeof(changes) = 'array'
         and jsonb_array_length(changes) between 1 and 25
       )
+    ),
+  add constraint github_chat_drafts_commit_sha_check
+    check (
+      (not branch_created and expected_commit_sha is null)
+      or (
+        branch_created
+        and expected_commit_sha is not null
+        and length(btrim(expected_commit_sha)) between 1 and 128
+      )
     );
 
 -- 2. Draft lifecycle RPCs: one-shot claim for issues/comments, lock/release/complete for PRs
@@ -67,14 +77,27 @@ begin
   return to_jsonb(draft);
 end $$;
 
+drop function if exists public.github_chat_release_draft(uuid, uuid, uuid, boolean);
+
 create or replace function public.github_chat_release_draft(
-  p_workspace_id uuid, p_actor_id uuid, p_draft_id uuid, p_branch_created boolean default false
+  p_workspace_id uuid,
+  p_actor_id uuid,
+  p_draft_id uuid,
+  p_branch_created boolean default false,
+  p_expected_commit_sha text default null
 )
 returns void language plpgsql set search_path = '' as $$
+declare
+  next_sha text := nullif(btrim(p_expected_commit_sha), '');
 begin
   update public.github_chat_drafts
   set in_flight_until = null,
-      branch_created = branch_created or coalesce(p_branch_created, false),
+      expected_commit_sha = case
+        when coalesce(p_branch_created, false) then coalesce(next_sha, expected_commit_sha)
+        else null
+      end,
+      branch_created = coalesce(p_branch_created, false)
+        and coalesce(next_sha, expected_commit_sha) is not null,
       expires_at = greatest(expires_at, statement_timestamp() + interval '5 minutes')
   where id = p_draft_id and workspace_id = p_workspace_id and user_id = p_actor_id;
 end $$;
@@ -86,11 +109,11 @@ returns void language sql set search_path = '' as $$
 $$;
 
 revoke all on function public.github_chat_acquire_draft(uuid, uuid, uuid),
-  public.github_chat_release_draft(uuid, uuid, uuid, boolean),
+  public.github_chat_release_draft(uuid, uuid, uuid, boolean, text),
   public.github_chat_complete_draft(uuid, uuid, uuid)
   from public, anon, authenticated;
 grant execute on function public.github_chat_acquire_draft(uuid, uuid, uuid),
-  public.github_chat_release_draft(uuid, uuid, uuid, boolean),
+  public.github_chat_release_draft(uuid, uuid, uuid, boolean, text),
   public.github_chat_complete_draft(uuid, uuid, uuid)
   to service_role;
 
