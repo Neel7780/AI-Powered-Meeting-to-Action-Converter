@@ -32,6 +32,7 @@ import {
   getGitHubChatAccess,
   getWorkspaceChatMeetings,
   sendChatMessage,
+  sendChatMessageStream,
 } from '../../services/chatApi';
 import { useAuth } from '../../context/AuthContext';
 import type { ChatMessage, ChatMode, ChatSession, GitHubChatAccess, MeetingOption } from '../../types/chat';
@@ -144,6 +145,7 @@ export default function ChatInterface({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [meetings, setMeetings] = useState<MeetingOption[]>([]);
   const [selectedMeetingId, setSelectedMeetingId] = useState<string>('');
   const [githubAccess, setGitHubAccess] = useState<GitHubChatAccess | null>(null);
@@ -402,6 +404,9 @@ export default function ChatInterface({
 
     const targetSessionId = currentSessionId;
     const targetWorkspaceId = workspaceId;
+    const streamingId = `asst-${Date.now()}`;
+    const streamingTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    let streamedText = '';
 
     try {
       // Build history of previous turns
@@ -413,21 +418,62 @@ export default function ChatInterface({
           content: m.content.slice(0, 2000),
         }));
 
-      const res = await sendChatMessage({
-        workspace_id: workspaceId,
-        mode: targetMode,
-        meeting_id: targetMode === 'meetings' && selectedMeetingId ? selectedMeetingId : null,
-        repository_id: targetMode === 'github' ? repository?.repository_id : undefined,
-        query: text,
-        history: targetMode === 'github' ? [] : historyTurns,
-        session_id: targetMode === 'meetings' ? targetSessionId : null,
-      });
+      const res = targetMode === 'meetings'
+        ? await sendChatMessageStream(
+            {
+              workspace_id: workspaceId,
+              mode: 'meetings',
+              meeting_id: selectedMeetingId ? selectedMeetingId : null,
+              query: text,
+              history: historyTurns,
+              session_id: targetSessionId,
+            },
+            {
+              onToken: (delta) => {
+                streamedText += delta;
+                if (
+                  modeRef.current !== targetMode
+                  || activeSessionIdRef.current !== targetSessionId
+                  || workspaceIdRef.current !== targetWorkspaceId
+                ) {
+                  return;
+                }
+                setStreamingMessageId(streamingId);
+                setMessages((prev) => {
+                  const idx = prev.findIndex((m) => m.id === streamingId);
+                  if (idx === -1) {
+                    return [
+                      ...prev,
+                      {
+                        id: streamingId,
+                        role: 'assistant',
+                        content: streamedText,
+                        timestamp: streamingTimestamp,
+                      },
+                    ];
+                  }
+                  const next = [...prev];
+                  next[idx] = { ...next[idx], content: streamedText };
+                  return next;
+                });
+              },
+            }
+          )
+        : await sendChatMessage({
+            workspace_id: workspaceId,
+            mode: targetMode,
+            meeting_id: null,
+            repository_id: targetMode === 'github' ? repository?.repository_id : undefined,
+            query: text,
+            history: targetMode === 'github' ? [] : historyTurns,
+            session_id: null,
+          });
 
       const assistantMessage: ChatMessage = {
-        id: `asst-${Date.now()}`,
+        id: streamingId,
         role: 'assistant',
-        content: res.answer,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        content: res.answer || streamedText,
+        timestamp: streamingTimestamp,
         citations: res.citations || [],
         suggestedFollowups: res.suggested_followups || [],
         contextCount: res.meeting_context_count,
@@ -440,7 +486,7 @@ export default function ChatInterface({
         setSessions((sPrev) => {
           const sNext = sPrev.map((s) => {
             if (s.id === targetSessionId) {
-              const existing = s.messages || [];
+              const existing = (s.messages || []).filter((m) => m.id !== streamingId);
               return {
                 ...s,
                 updated_at: new Date().toISOString(),
@@ -454,13 +500,18 @@ export default function ChatInterface({
         });
       }
 
-      // 2. Guard visible messages: ONLY append if user is still viewing same mode, session, and workspace
+      // 2. Guard visible messages: ONLY finalize if the user is still viewing same mode, session, and workspace
       if (
         modeRef.current === targetMode
         && activeSessionIdRef.current === targetSessionId
         && workspaceIdRef.current === targetWorkspaceId
       ) {
-        setMessages((prev) => [...prev, assistantMessage]);
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === streamingId);
+          return exists
+            ? prev.map((m) => (m.id === streamingId ? assistantMessage : m))
+            : [...prev, assistantMessage];
+        });
         if (res.citations && res.citations.length > 0) {
           setExpandedCitations((prev) => ({ ...prev, [assistantMessage.id]: true }));
         }
@@ -477,7 +528,7 @@ export default function ChatInterface({
         setSessions((sPrev) => {
           const sNext = sPrev.map((s) => {
             if (s.id === targetSessionId) {
-              const existing = s.messages || [];
+              const existing = (s.messages || []).filter((m) => m.id !== streamingId);
               return {
                 ...s,
                 updated_at: new Date().toISOString(),
@@ -496,9 +547,10 @@ export default function ChatInterface({
         && activeSessionIdRef.current === targetSessionId
         && workspaceIdRef.current === targetWorkspaceId
       ) {
-        setMessages((prev) => [...prev, errorMessage]);
+        setMessages((prev) => [...prev.filter((m) => m.id !== streamingId), errorMessage]);
       }
     } finally {
+      setStreamingMessageId(null);
       setLoading(false);
       setTimeout(() => inputRef.current?.focus(), 100);
     }
@@ -1006,7 +1058,15 @@ export default function ChatInterface({
                         {isUser ? (
                           msg.content
                         ) : (
-                          <ChatReply content={msg.content} allowLinks={mode === 'workspace'} />
+                          <>
+                            <ChatReply content={msg.content} allowLinks={mode === 'workspace'} />
+                            {streamingMessageId === msg.id && (
+                              <span
+                                aria-label="Generating response"
+                                className="inline-block ml-1 h-3.5 w-1.5 align-middle rounded-xs bg-indigo-400 animate-pulse"
+                              />
+                            )}
+                          </>
                         )}
                       </div>
 
@@ -1162,8 +1222,8 @@ export default function ChatInterface({
                 );
               })}
 
-              {/* Loading Indicator */}
-              {loading && (
+              {/* Loading Indicator (only shown before first streamed token arrives) */}
+              {loading && !streamingMessageId && (
                 <div className="flex items-start gap-3.5">
                   <div className="grid size-8 shrink-0 place-items-center rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-400">
                     <Sparkles className="size-4 animate-pulse" />
