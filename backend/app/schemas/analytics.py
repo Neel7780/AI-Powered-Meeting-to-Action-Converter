@@ -46,6 +46,7 @@ class BottleneckTask(BaseModel):
     deadline_utc: datetime | None = None
     blocked_by_id: str | None = None
     blocked_by_title: str | None = None
+    blocked_by_deadline_utc: datetime | None = None
     assignee_name: str | None = None
     days_open: int = 0
 
