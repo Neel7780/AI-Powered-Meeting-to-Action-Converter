@@ -1,6 +1,12 @@
 import { supabase } from '../lib/supabase';
-import { getApiUrl } from '../lib/api';
-import type { ChatApiResponse, ChatRequestPayload, ChatSession, MeetingOption } from '../types/chat';
+import { getApiUrl, requestApi } from '../lib/api';
+import type {
+  ChatApiResponse,
+  ChatRequestPayload,
+  ChatSession,
+  GitHubChatAccess,
+  MeetingOption,
+} from '../types/chat';
 
 async function getSessionToken(): Promise<string | undefined> {
   try {
@@ -148,3 +154,11 @@ export async function deleteChatSession(sessionId: string): Promise<void> {
     throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${res.status}: Failed to delete chat session`);
   }
 }
+
+export const getGitHubChatAccess = (workspaceId: string) =>
+  requestApi<GitHubChatAccess>(`/api/chat/workspaces/${workspaceId}/github/access`);
+
+export const confirmGitHubDraft = (workspaceId: string, draftId: string) =>
+  requestApi<ChatApiResponse>(`/api/chat/workspaces/${workspaceId}/github/drafts/${draftId}/confirm`, {
+    method: 'POST',
+  });
