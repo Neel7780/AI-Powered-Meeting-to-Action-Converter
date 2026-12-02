@@ -1,0 +1,98 @@
+.chat-reply {
+  @apply min-w-0 text-sm leading-6 text-neutral-200;
+  overflow-wrap: anywhere;
+}
+
+.chat-reply > * + * {
+  @apply mt-3;
+}
+
+.chat-reply :where(h1, h2, h3, h4, h5, h6) {
+  @apply font-semibold leading-snug text-white;
+}
+
+.chat-reply > :where(h1, h2, h3):not(:first-child) {
+  @apply mt-5;
+}
+
+.chat-reply :where(h1, h2) {
+  @apply text-base;
+}
+
+.chat-reply :where(p) {
+  white-space: pre-line;
+}
+
+.chat-reply :where(ul, ol) {
+  @apply space-y-1 pl-5;
+}
+
+.chat-reply ul {
+  @apply list-disc;
+}
+
+.chat-reply ol {
+  @apply list-decimal;
+}
+
+.chat-reply li::marker {
+  @apply text-indigo-300;
+}
+
+.chat-reply li > :where(ul, ol, p + p) {
+  @apply mt-1;
+}
+
+.chat-reply .task-list-item {
+  @apply list-none;
+}
+
+.chat-reply .task-list-item > input {
+  @apply mr-1.5 accent-indigo-400;
+}
+
+.chat-reply :where(strong) {
+  @apply font-semibold text-white;
+}
+
+.chat-reply :where(a) {
+  @apply text-indigo-300 underline underline-offset-2 hover:text-indigo-100;
+}
+
+.chat-reply :where(blockquote) {
+  @apply rounded-r-md border-l-2 border-indigo-400/50 bg-indigo-500/5 py-2 pl-3 pr-2 text-neutral-300;
+}
+
+.chat-reply :where(hr) {
+  @apply border-white/10;
+}
+
+.chat-reply :where(:not(pre) > code) {
+  @apply rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-xs text-indigo-200;
+}
+
+.chat-reply :where(pre) {
+  @apply overflow-x-auto rounded-lg border border-white/10 bg-black/40 p-3 font-mono text-xs leading-5 text-neutral-200;
+  overflow-wrap: normal;
+  white-space: pre;
+}
+
+.chat-reply-table {
+  @apply overflow-x-auto rounded-lg border border-white/10;
+}
+
+.chat-reply-table table {
+  @apply w-full min-w-max border-collapse text-left text-xs leading-5;
+}
+
+.chat-reply-table :where(th, td) {
+  @apply max-w-64 px-3 py-2 align-top;
+}
+
+.chat-reply-table th {
+  @apply bg-white/[0.06] font-semibold text-white;
+}
+
+.chat-reply-table td {
+  @apply border-t border-white/10;
+}

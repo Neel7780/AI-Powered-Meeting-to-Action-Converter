@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Notice } from '../components/ui/notice';
+import WorkspaceSettingsTabs from '../components/workspace/WorkspaceSettingsTabs';
 import { useWorkspace } from '../context/WorkspaceContext';
 import {
   githubApi, type AccessLevel, type GitHubAction, type GitHubGrant, type GitHubMember, type GitHubSettingsData,
@@ -112,14 +113,17 @@ export default function GitHubSettings() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-8 p-4 text-white sm:p-6 lg:p-8" data-ui>
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-medium tracking-tight">GitHub settings</h1>
-          <p className="mt-2 text-sm text-neutral-300">{currentWorkspace?.name} · Repository connections and member access</p>
+      <header className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-medium tracking-tight">GitHub settings</h1>
+            <p className="mt-2 text-sm text-neutral-300">{currentWorkspace?.name} · Repository connections and member access</p>
+          </div>
+          {data?.can_manage && <Button disabled={busy || !data.configured} onClick={() => {
+            void run(async () => { window.location.assign((await githubApi.discover(workspaceId)).url); }, '');
+          }}>Connect GitHub</Button>}
         </div>
-        {data?.can_manage && <Button disabled={busy || !data.configured} onClick={() => {
-          void run(async () => { window.location.assign((await githubApi.discover(workspaceId)).url); }, '');
-        }}>Connect GitHub</Button>}
+        <WorkspaceSettingsTabs />
       </header>
       {error && <Notice tone="error">{error}</Notice>}
       {success && <Notice tone="success">{success}</Notice>}
@@ -168,7 +172,12 @@ export default function GitHubSettings() {
         </div>
         <div className="space-y-3">
           {!data.repositories.length && <p className="rounded-lg bg-neutral-900 p-5 text-sm text-neutral-300">{data.can_manage ? 'No verified repositories. Connect GitHub to select repositories you administer.' : 'No repositories shared with you yet.'}</p>}
-          {data.repositories.map((repo) => (
+          {data.repositories.map((repo) => {
+            const metadataAccess = data.installations.find((entry) => entry.id === repo.installation_id)?.permissions.metadata;
+            const canViewDetails = (metadataAccess === 'read' || metadataAccess === 'write')
+              && data.grants.some((grant) => grant.repository_id === repo.repository_id
+              && grant.level !== 'none' && !grant.denied_actions.includes('read_repository'));
+            return (
             <div key={repo.repository_id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-neutral-900 p-4">
               <div className="min-w-0">
                 <p className="break-all text-sm font-medium">{repo.full_name}</p>
@@ -179,12 +188,13 @@ export default function GitHubSettings() {
                   void run(() => githubApi.map(workspaceId, repo.repository_id, !repo.connected), repo.connected
                     ? 'Repository disconnected. Member access removed.' : 'Repository connected. Assign member access below.');
                 }
-              }}>{repo.connected ? 'Disconnect' : 'Connect repository'}</Button> : <Button variant="secondary" disabled={busy} onClick={() => void run(async () => {
+              }}>{repo.connected ? 'Disconnect' : 'Connect repository'}</Button> : canViewDetails ? <Button variant="secondary" disabled={busy} onClick={() => void run(async () => {
                 const details = await githubApi.details(workspaceId, repo.repository_id);
                 setSuccess(`${details.full_name} · Default branch: ${details.default_branch}`);
-              }, '')}>View details</Button>}
+              }, '')}>View details</Button> : <Link to="/chat" className="text-sm text-indigo-300 underline">Open chat</Link>}
             </div>
-          ))}
+            );
+          })}
         </div>
       </section>}
 
@@ -192,7 +202,7 @@ export default function GitHubSettings() {
         <div>
           <h2 id="github-members" className="text-base font-medium">Member access</h2>
           <p className="mt-2 text-sm text-neutral-300">Everyone starts with No Access, including owners. Choose a repository, then save each member’s permissions.</p>
-          <p className="mt-3 text-sm text-neutral-300">Repository details are available now. Issue, branch, and pull-request actions remain unavailable; Read &amp; Write cannot enable them.</p>
+          <p className="mt-3 text-sm text-neutral-300">The chat shows available actions based on each member’s grant, action restrictions, and GitHub App permissions. Issue creation and comments require confirmation.</p>
         </div>
         <div className="space-y-4">
           <label className="block text-sm font-medium" htmlFor="github-repository">Repository</label>

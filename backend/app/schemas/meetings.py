@@ -19,9 +19,64 @@ class CreateMeetingRequest(BaseModel):
     ai_attestation: bool = Field(
         default=False, description="Consent attestation required when AI processing is enabled"
     )
+    visibility: str = Field(default="workspace", description="Meeting visibility: 'workspace' or 'private'")
     calendar_event_id: str | None = Field(default=None, description="External calendar event ID if linked")
     calendar_provider: str | None = Field(default=None, description="Calendar provider name, e.g. 'google'")
     conference_url: str | None = Field(default=None, description="External video conference URL")
+    duration_minutes: int | None = Field(default=30, ge=5, le=1440, description="Meeting duration in minutes")
+    description: str | None = Field(default=None, max_length=5000, description="Meeting agenda or description")
+
+
+class ScheduleMeetingRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300, description="Meeting title (1-300 characters)")
+    starts_at: datetime = Field(..., description="Scheduled start time in ISO 8601 format")
+    duration_minutes: int = Field(default=30, ge=5, le=1440, description="Meeting duration in minutes (5 to 1440)")
+    timezone: str = Field(default="Asia/Kolkata", description="IANA timezone name, e.g. Asia/Kolkata")
+    participant_user_ids: list[UUID] = Field(
+        default_factory=list, description="UUIDs of workspace members participating"
+    )
+    external_participants: list[str] = Field(
+        default_factory=list, description="Email addresses or names of external participants"
+    )
+    conference_url: str | None = Field(default=None, description="External video conference URL or location")
+    description: str | None = Field(default=None, max_length=5000, description="Meeting agenda, goals, or description")
+    notify_via_email: bool = Field(default=True, description="Whether to notify all participants via email")
+    ai_processing: bool = Field(default=False, description="Whether AI processing is requested")
+    ai_attestation: bool = Field(
+        default=False, description="Consent attestation required when AI processing is enabled"
+    )
+    calendar_event_id: str | None = Field(default=None, description="External calendar event ID if linked")
+    calendar_provider: str | None = Field(default=None, description="Calendar provider name, e.g. 'google'")
+
+
+class ScheduleMeetingResponse(BaseModel):
+    id: UUID
+    workspace_id: UUID
+    title: str
+    starts_at: datetime
+    duration_minutes: int = 30
+    timezone: str
+    organiser_id: UUID
+    ai_processing: bool = False
+    visibility: str = "workspace"
+    lifecycle: str = "active"
+    status: str = "draft"
+    conference_url: str | None = None
+    description: str | None = None
+    calendar_event_id: str | None = None
+    calendar_provider: str | None = None
+    notifications_sent: int = 0
+    notified_recipients: list[str] = Field(default_factory=list)
+    google_calendar_url: str | None = None
+    created_at: datetime
+
+
+class SendMeetingInvitesResponse(BaseModel):
+    meeting_id: UUID
+    title: str
+    notifications_sent: int
+    recipients: list[str]
+    message: str
 
 
 class MeetingResponse(BaseModel):
@@ -37,6 +92,34 @@ class MeetingResponse(BaseModel):
     calendar_event_id: str | None = None
     calendar_provider: str | None = None
     conference_url: str | None = None
+    duration_minutes: int | None = 30
+    description: str | None = None
+    created_at: datetime
+
+
+class MeetingParticipantResponse(BaseModel):
+    id: UUID
+    user_id: UUID | None = None
+    external_name: str | None = None
+    display_name: str | None = None
+    email: str | None = None
+
+
+class MeetingDetailResponse(BaseModel):
+    id: UUID
+    workspace_id: UUID
+    title: str
+    starts_at: datetime
+    timezone: str
+    organiser_id: UUID
+    organiser_name: str | None = None
+    ai_processing: bool
+    status: str
+    visibility: str = "workspace"
+    lifecycle: str = "active"
+    participants: list[MeetingParticipantResponse] = Field(default_factory=list)
+    has_transcript: bool = False
+    task_count: int = 0
     created_at: datetime
 
 
@@ -143,6 +226,8 @@ class MeetingDetail(BaseModel):
     created_at: datetime
     organiser_id: UUID
     conference_url: Optional[str] = None
+    duration_minutes: Optional[int] = 30
+    description: Optional[str] = None
     participants: List[ParticipantOut] = Field(default_factory=list)
     transcript_id: Optional[UUID] = None
 
@@ -151,3 +236,39 @@ class WorkspaceStatsResponse(BaseModel):
     meeting_count: int
     open_task_count: int
     member_count: int
+
+
+class ManualTaskCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=500, description="Task title (1-500 chars)")
+    description: str | None = Field(None, description="Task description or meeting context")
+    assignee_user_id: UUID | None = Field(None, description="UUID of primary workspace assignee")
+    priority: str = Field(default="normal", description="Task priority: low, normal, high, urgent")
+    deadline_utc: datetime | None = Field(None, description="Task deadline in UTC")
+    source_excerpt: str | None = Field(
+        default="Manual task assignment (No-AI mode)", 
+        description="Source excerpt or context linking to discussion"
+    )
+
+
+class ManualTaskResponse(BaseModel):
+    id: UUID
+    workspace_id: UUID
+    meeting_id: UUID
+    title: str
+    description: str | None = None
+    priority: str
+    status: str
+    deadline_utc: datetime | None = None
+    source_excerpt: str
+    created_by: UUID
+    assignee_user_id: UUID | None = None
+    assignee_name: str | None = None
+    assignee_email: str | None = None
+    created_at: datetime
+
+
+class ExtractMeetingResponse(BaseModel):
+    meeting_id: UUID
+    ai_processing: bool
+    status: str
+    message: str

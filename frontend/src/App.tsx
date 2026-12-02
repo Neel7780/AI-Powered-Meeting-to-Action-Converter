@@ -5,10 +5,14 @@ import ActionPulseLanding from "./components/landing/ActionPulseLanding";
 import ProtectedRoute from "./components/auth/ProtectedRoute";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
+import ConfirmSignup from "./pages/ConfirmSignup";
+import { signupConfirmationPath } from "./lib/authRedirects";
 import Dashboard from "./pages/Dashboard";
 import AcceptInvite from "./pages/AcceptInvite";
 import CalendarCallback from "./pages/CalendarCallback";
 import GitHubCallback from "./pages/GitHubCallback";
+import SelectWorkspace from "./pages/SelectWorkspace";
+import WorkspaceChatPage from "./pages/WorkspaceChatPage";
 
 /**
  * Listens for auth recovery parameters (#access_token=...&type=recovery or ?flow=reset)
@@ -45,11 +49,16 @@ function App() {
         <Route path="/login" element={<Login />} />
         <Route path="/reset-password" element={<Login />} />
         <Route path="/signup" element={<Signup />} />
+        <Route path={signupConfirmationPath} element={<ConfirmSignup />} />
         <Route path="/create-meeting" element={<Navigate to="/meetings?create=1" replace />} />
         <Route path="/meeting-review" element={<Navigate to="/meetings" replace />} />
-        <Route path="/invite/:token" element={<ProtectedRoute><AcceptInvite /></ProtectedRoute>} />
-        <Route path="/calendar/callback" element={<ProtectedRoute><CalendarCallback /></ProtectedRoute>} />
-        <Route path="/github/callback" element={<ProtectedRoute><GitHubCallback /></ProtectedRoute>} />
+        <Route path="/workspaces" element={<ProtectedRoute requireWorkspace={false}><SelectWorkspace /></ProtectedRoute>} />
+        <Route path="/invite/:token" element={<ProtectedRoute requireWorkspace={false}><AcceptInvite /></ProtectedRoute>} />
+        <Route path="/calendar/callback" element={<ProtectedRoute requireWorkspace={false}><CalendarCallback /></ProtectedRoute>} />
+        <Route path="/github/callback" element={<ProtectedRoute requireWorkspace={false}><GitHubCallback /></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute requireWorkspace={false}><Dashboard /></ProtectedRoute>} />
+        <Route path="/settings/account" element={<ProtectedRoute requireWorkspace={false}><Dashboard /></ProtectedRoute>} />
+        <Route path="/settings/workspace" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/settings/github" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/meetings/:id/review" element={<MeetingTabRedirect tab="review" />} />
         <Route path="/meetings/:id/speakers" element={<MeetingTabRedirect tab="speakers" />} />
@@ -64,6 +73,17 @@ function App() {
             </ProtectedRoute>
           }
         />
+
+        {/* /activity — Slack-like Activity Feed & Updates */}
+        <Route
+          path="/activity"
+          element={
+            <ProtectedRoute>
+              <Dashboard />
+            </ProtectedRoute>
+          }
+        />
+        <Route path="/activity-inbox" element={<Navigate to="/activity" replace />} />
 
         {/* /meetings — Create Meeting form embedded in Dashboard layout */}
         <Route
@@ -132,11 +152,31 @@ function App() {
           }
         />
 
+        {/* /chat — AI Meeting Copilot embedded in Dashboard layout */}
         <Route
           path="/chat"
           element={
             <ProtectedRoute>
               <Dashboard />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* /workspace-chat — Slack-like Workspace Team Chat */}
+        <Route
+          path="/workspace-chat"
+          element={
+            <ProtectedRoute>
+              <WorkspaceChatPage />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/workspace-chat/:conversationId"
+          element={
+            <ProtectedRoute>
+              <WorkspaceChatPage />
             </ProtectedRoute>
           }
         />

@@ -16,15 +16,21 @@ class FollowUpTone(str, Enum):
 
 class FollowUpParticipant(BaseModel):
     """Participant metadata for recipient selection."""
+    participant_id: Optional[UUID | str] = None
     user_id: Optional[UUID | str] = None
     name: str
     email: Optional[str] = None
     is_organiser: bool = False
+    is_attendee: bool = True
     task_count: int = 0
 
 
 class DraftFollowUpRequest(BaseModel):
     """Request payload to generate a follow-up draft."""
+    target_participant_id: Optional[UUID | str] = Field(
+        default=None,
+        description="Target meeting_participants.id for exact participant/guest selection"
+    )
     target_user_id: Optional[UUID | str] = Field(
         default=None,
         description="Target user ID for personalized 1-to-1 follow-up; None for team-wide recap"
@@ -43,6 +49,7 @@ class DraftFollowUpResponse(BaseModel):
     """Response containing generated follow-up content and dispatch previews."""
     meeting_id: UUID | str
     meeting_title: str
+    target_participant_id: Optional[UUID | str] = None
     target_user_id: Optional[UUID | str] = None
     target_name: Optional[str] = None
     tone: FollowUpTone

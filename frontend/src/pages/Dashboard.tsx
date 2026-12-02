@@ -23,11 +23,14 @@ import TeamPage from "../pages/TeamPage";
 import AnalyticsPage from "../pages/AnalyticsPage";
 import SprintVelocityPage from "../pages/SprintVelocityPage";
 import GitHubSettings from "./GitHubSettings";
+import AccountSettings from "./AccountSettings";
+import WorkspaceSettings from "./WorkspaceSettings";
 import MeetingsPage from "../pages/MeetingsPage";
 import MeetingDetailsPage from "./MeetingDetailsPage";
 import CalendarPage from "./CalendarPage";
 import { postApi } from "../services/reviewApi";
 import KanbanBoard from "./KanbanBoard";
+import ActivityPage from "./ActivityPage";
 import { FollowUpModal } from "../components/meetings/FollowUpModal";
 
 const DASHBOARD_THEME_KEY = "actionpulse.dashboard-theme";
@@ -73,6 +76,7 @@ export default function Dashboard() {
   } = useWorkspace();
 
   const isChatPage = location.pathname === "/chat";
+  const isActivityPage = location.pathname === "/activity" || location.pathname === "/activity-inbox";
   const isTasksPage = location.pathname === "/tasks" || location.pathname === "/kanban";
   const isMeetingsPage = location.pathname === "/meetings";
   const isMeetingDetails = location.pathname.startsWith("/meetings/");
@@ -81,6 +85,8 @@ export default function Dashboard() {
   const isAnalyticsPage = location.pathname === "/analytics";
   const isVelocityPage = location.pathname === "/velocity";
   const isGitHubPage = location.pathname === "/settings/github";
+  const isWorkspaceSettingsPage = location.pathname === "/settings/workspace";
+  const isAccountSettingsPage = location.pathname === "/settings" || location.pathname === "/settings/account";
 
   const [showAddMember, setShowAddMember] = useState(false);
   const [showFollowUp, setShowFollowUp] = useState(false);
@@ -93,7 +99,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const displayName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || "there";
 
-  // Query latest meeting in workspace to avoid hardcoded dummy IDs
+  // Query latest AI-enabled meeting in workspace for 1-click follow-up
   useEffect(() => {
     if (!workspaceId) {
       setLatestMeeting(null);
@@ -103,6 +109,7 @@ export default function Dashboard() {
       .from("meetings")
       .select("id, title")
       .eq("workspace_id", workspaceId)
+      .eq("ai_processing", true)
       .order("starts_at", { ascending: false })
       .limit(1)
       .then(({ data }) => {
@@ -153,7 +160,13 @@ export default function Dashboard() {
 
         {/* Main Content */}
         <main className="min-w-0 flex-1">
-          {isGitHubPage ? (
+          {isActivityPage ? (
+            <ActivityPage />
+          ) : isAccountSettingsPage ? (
+            <AccountSettings />
+          ) : isWorkspaceSettingsPage ? (
+            <WorkspaceSettings key={currentWorkspace?.id} />
+          ) : isGitHubPage ? (
             <GitHubSettings key={currentWorkspace?.id} />
           ) : isChatPage ? (
             <ChatPage />
@@ -205,6 +218,7 @@ export default function Dashboard() {
               onAddMember={() => setShowAddMember(true)}
               onFollowUp={() => (latestMeeting ? setShowFollowUp(true) : navigate("/meetings"))}
             />
+
           )}
 
           {/* Create Workspace Modal */}
@@ -221,7 +235,7 @@ export default function Dashboard() {
           />
 
           {/* 1-Click Meeting Follow-Up Modal (dynamically loaded with real meeting UUID) */}
-          {latestMeeting && (
+          {canOrganise(currentRole) && latestMeeting && (
             <FollowUpModal
               isOpen={showFollowUp}
               onClose={() => setShowFollowUp(false)}
@@ -230,8 +244,8 @@ export default function Dashboard() {
             />
           )}
 
-          {/* Global Floating Chat Widget (available across all workspace views except /chat) */}
-          {!isChatPage && currentWorkspace && (
+          {/* Global Floating Chat Widget (available across all workspace views except /chat and /activity) */}
+          {!isChatPage && !isActivityPage && currentWorkspace && (
             <FloatingChatWidget workspaceId={currentWorkspace.id} />
           )}
         </main>

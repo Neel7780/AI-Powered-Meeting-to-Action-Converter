@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Plus } from 'lucide-react';
 import { KanbanColumn } from '../kanban/KanbanColumn';
 import { WorkflowChainsView } from '../kanban/WorkflowChainsView';
 import { TaskDependencyModal } from '../kanban/TaskDependencyModal';
@@ -11,7 +12,15 @@ const columns: { status: TaskStatus; title: string }[] = [
   { status: 'blocked', title: 'Blocked' }, { status: 'done', title: 'Done' },
 ];
 
-export function MeetingTasks({ tasks, onRefresh }: { tasks: KanbanTaskItem[]; onRefresh: () => Promise<void> }) {
+export function MeetingTasks({
+  tasks,
+  onRefresh,
+  onAssignTask,
+}: {
+  tasks: KanbanTaskItem[];
+  onRefresh: () => Promise<void>;
+  onAssignTask?: () => void;
+}) {
   const [view, setView] = useState<'board' | 'chains'>('board');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string>();
@@ -39,15 +48,33 @@ export function MeetingTasks({ tasks, onRefresh }: { tasks: KanbanTaskItem[]; on
     }
   };
 
-  if (!tasks.length) return <p className="text-sm text-neutral-400">No confirmed tasks for this meeting yet.</p>;
+  if (!tasks.length) return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-neutral-400">No confirmed tasks for this meeting yet.</p>
+        {onAssignTask && (
+          <Button size="sm" onClick={onAssignTask} className="bg-indigo-600 hover:bg-indigo-500 text-white">
+            <Plus className="size-4" /> Assign task
+          </Button>
+        )}
+      </div>
+    </div>
+  );
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant={view === 'board' ? 'secondary' : 'ghost'} aria-pressed={view === 'board'} onClick={() => setView('board')}>Board</Button>
-        <Button size="sm" variant={view === 'chains' ? 'secondary' : 'ghost'} aria-pressed={view === 'chains'} onClick={() => setView('chains')}>Dependencies</Button>
-        {view === 'board' && (
-          <input type="search" aria-label="Search meeting tasks" placeholder="Search tasks" className="field max-w-64 text-sm"
-            value={query} onChange={(event) => setQuery(event.target.value)} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant={view === 'board' ? 'secondary' : 'ghost'} aria-pressed={view === 'board'} onClick={() => setView('board')}>Board</Button>
+          <Button size="sm" variant={view === 'chains' ? 'secondary' : 'ghost'} aria-pressed={view === 'chains'} onClick={() => setView('chains')}>Dependencies</Button>
+          {view === 'board' && (
+            <input type="search" aria-label="Search meeting tasks" placeholder="Search tasks" className="field max-w-64 text-sm"
+              value={query} onChange={(event) => setQuery(event.target.value)} />
+          )}
+        </div>
+        {onAssignTask && (
+          <Button size="sm" onClick={onAssignTask} className="bg-indigo-600 hover:bg-indigo-500 text-white">
+            <Plus className="size-4" /> Assign task
+          </Button>
         )}
       </div>
       {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}

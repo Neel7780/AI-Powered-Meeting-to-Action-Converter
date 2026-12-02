@@ -57,22 +57,27 @@ export interface MeetingDetails {
   duration: string;
   organiser_name: string;
   candidate_count: number;
+  status?: string;
+  ai_processing?: boolean;
+  visibility?: 'workspace' | 'private';
 }
-
 
 export type FollowUpTone = 'executive' | 'action_focused' | 'chat';
 
 export interface FollowUpParticipant {
+  participant_id?: string | null;
   user_id?: string | null;
   name: string;
   email?: string | null;
   is_organiser: boolean;
+  is_attendee?: boolean;
   task_count: number;
 }
 
 export interface DraftFollowUpResponse {
   meeting_id: string;
   meeting_title: string;
+  target_participant_id?: string | null;
   target_user_id?: string | null;
   target_name?: string | null;
   tone: FollowUpTone;
@@ -89,4 +94,19 @@ export interface SendFollowUpResponse {
   recipients_count: number;
   message: string;
   failed_recipients?: string[];
+}
+
+export interface ManualTask {
+  id: string;
+  meeting_id: string;
+  workspace_id?: string;
+  title: string;
+  description?: string;
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  status: 'todo' | 'in_progress' | 'blocked' | 'done';
+  deadline_utc?: string | null;
+  source_excerpt?: string;
+  assignee_user_id?: string | null;
+  assignee?: WorkspaceMember | null;
+  created_at?: string;
 }

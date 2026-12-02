@@ -1,17 +1,20 @@
 import { useState } from "react";
-import { NavLink } from "react-router-dom";
+import { Link, NavLink } from "react-router-dom";
 import {
   BarChart3,
+  Bell,
   CalendarDays,
   CalendarPlus,
   ChevronsUpDown,
   LayoutDashboard,
   LogOut,
+  MessageSquare,
   Plus,
   Settings,
   Sparkles,
   SquareKanban,
   TrendingUp,
+  UserCog,
   Users,
   X,
 } from "lucide-react";
@@ -31,6 +34,8 @@ const navGroups = [
     label: "Workspace",
     items: [
       { label: "Dashboard", path: "/dashboard", icon: LayoutDashboard },
+      { label: "Activity", path: "/activity", icon: Bell },
+      { label: "Workspace Chat", path: "/workspace-chat", icon: MessageSquare },
       { label: "Meetings", path: "/meetings", icon: CalendarPlus },
       { label: "Calendar", path: "/calendar", icon: CalendarDays },
       { label: "Tasks", path: "/tasks", icon: SquareKanban },
@@ -45,10 +50,11 @@ const navGroups = [
     ],
   },
   {
-    label: "People",
+    label: "People & Settings",
     items: [
       { label: "Team", path: "/team", icon: Users },
-      { label: "Workspace Settings", path: "/settings/github", icon: Settings },
+      { label: "Account Settings", path: "/settings/account", icon: UserCog },
+      { label: "Workspace Settings", path: "/settings/workspace", icon: Settings },
     ],
   },
 ];
@@ -95,7 +101,9 @@ export default function Sidebar({ onClose }: SidebarProps) {
           </span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-semibold text-white">{wsName}</span>
-            <span className="block text-[11px] capitalize text-neutral-500">{currentRole ?? "member"}</span>
+            <span className="block text-[11px] capitalize text-neutral-500">
+              {currentWorkspace ? (currentRole ?? "member") : "Not selected"}
+            </span>
           </span>
           <ChevronsUpDown className="size-4 shrink-0 text-neutral-500 transition-colors group-hover:text-neutral-300" />
           <select
@@ -115,13 +123,23 @@ export default function Sidebar({ onClose }: SidebarProps) {
             )}
           </select>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowCreate(true)}
-          className="dashboard-nav-link mt-1.5 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm"
-        >
-          <Plus className="size-3.5" /> New workspace
-        </button>
+        <div className="mt-1.5 flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="dashboard-nav-link flex flex-1 items-center gap-2 rounded-lg px-3 py-2 text-sm"
+          >
+            <Plus className="size-3.5" /> New workspace
+          </button>
+          <Link
+            to="/workspaces"
+            onClick={onClose}
+            className="dashboard-nav-link rounded-lg px-2.5 py-2 text-xs text-neutral-400 hover:text-white"
+            title="View all workspaces"
+          >
+            All
+          </Link>
+        </div>
       </div>
 
       <nav aria-label="App navigation" className="mt-5 flex-1 space-y-5 overflow-y-auto px-3 pb-4">
@@ -143,14 +161,21 @@ export default function Sidebar({ onClose }: SidebarProps) {
       {/* User card */}
       <div className="dashboard-sidebar-account border-t p-3">
         <div className="flex items-center gap-3 rounded-lg px-2 py-1.5">
-          <span className="relative grid size-8 shrink-0 place-items-center rounded-full dashboard-on-accent bg-gradient-to-br from-neutral-600 to-neutral-800 text-xs font-semibold text-white ring-1 ring-white/10">
-            {displayName.charAt(0).toUpperCase()}
-            <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full dashboard-avatar-dot border-2 border-[#0b0b0e] bg-emerald-400" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium text-white">{displayName}</span>
-            <span className="block truncate text-[11px] text-neutral-500">{user?.email}</span>
-          </span>
+          <Link
+            to="/settings/account"
+            onClick={onClose}
+            className="flex min-w-0 flex-1 items-center gap-3 rounded-lg hover:opacity-85 transition-opacity"
+            title="Account settings"
+          >
+            <span className="relative grid size-8 shrink-0 place-items-center rounded-full dashboard-on-accent bg-gradient-to-br from-neutral-600 to-neutral-800 text-xs font-semibold text-white ring-1 ring-white/10">
+              {displayName.charAt(0).toUpperCase()}
+              <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full dashboard-avatar-dot border-2 border-[#0b0b0e] bg-emerald-400" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-medium text-white">{displayName}</span>
+              <span className="block truncate text-[11px] text-neutral-500">{user?.email}</span>
+            </span>
+          </Link>
           <Button
             variant="ghost"
             size="icon"

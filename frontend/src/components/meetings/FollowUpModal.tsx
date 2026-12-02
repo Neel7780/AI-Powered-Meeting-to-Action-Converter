@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Sparkles,
   X,
@@ -22,6 +22,14 @@ import type {
   FollowUpTone
 } from '../../types/review';
 import { reviewApi } from '../../services/reviewApi';
+import {
+  buildFollowUpRequestTarget,
+  buildWhatsAppShareUrl,
+  formatParticipantOptionLabel,
+  getParticipantOptionValue,
+  hasMatchingFollowUpDraft,
+  isFollowUpResponseCompatible,
+} from '../../utils/followUpState';
 import { Button } from '../ui/button';
 
 interface FollowUpModalProps {
@@ -231,40 +239,63 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [sending, setSending] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [tone, setTone] = useState<FollowUpTone>('executive');
   const [selectedTargetId, setSelectedTargetId] = useState<string>('all');
   const [participants, setParticipants] = useState<FollowUpParticipant[]>([]);
 
   const [subject, setSubject] = useState<string>('');
+  const [initialSubject, setInitialSubject] = useState<string>('');
   const [markdownBody, setMarkdownBody] = useState<string>('');
   const [initialMarkdown, setInitialMarkdown] = useState<string>('');
-  const [htmlBody, setHtmlBody] = useState<string>('');
   const [whatsappUrl, setWhatsappUrl] = useState<string>('');
   const [recipientEmails, setRecipientEmails] = useState<string[]>([]);
+  const [draftSelectionKey, setDraftSelectionKey] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<'preview' | 'edit'>('preview');
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
     setToast({ text, type });
     setTimeout(() => setToast(null), 3500);
   };
 
+  const clearDraftPayload = () => {
+    setDraftSelectionKey(null);
+    setSubject('');
+    setInitialSubject('');
+    setMarkdownBody('');
+    setInitialMarkdown('');
+    setWhatsappUrl('');
+    setRecipientEmails([]);
+  };
+
   const handleGenerate = async (
     targetId: string = selectedTargetId,
-    targetTone: FollowUpTone = tone
+    targetTone: FollowUpTone = tone,
+    participantPool: FollowUpParticipant[] = participants
   ) => {
+    const seq = ++requestSeqRef.current;
+    clearDraftPayload();
     try {
       setLoading(true);
-      const targetUser = participants.find(p => p.user_id === targetId || p.name === targetId);
-      const isAll = targetId === 'all';
+      setErrorMsg(null);
+      const targetPayload = buildFollowUpRequestTarget(targetId, participantPool);
 
       const draft: DraftFollowUpResponse = await reviewApi.draftFollowUp(meetingId, {
-        targetUserId: isAll ? null : (targetUser?.user_id || null),
-        targetName: isAll ? null : (targetUser?.name || null),
+        targetParticipantId: targetPayload.targetParticipantId,
+        targetUserId: targetPayload.targetUserId,
+        targetName: targetPayload.targetName,
         tone: targetTone
       });
+
+      if (seq !== requestSeqRef.current) return;
+
+      if (!isFollowUpResponseCompatible(targetId, draft)) {
+        throw new Error('Targeted follow-up response did not match the selected recipient.');
+      }
 
       // Sanitize subject if any raw python tokens leaked
       let cleanSubject = draft.subject || '';
@@ -272,6 +303,7 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
         cleanSubject = cleanSubject.replace(/.*'text':\s*['"]?/, '').replace(/['"]?}.*/, '').trim();
       }
       cleanSubject = cleanSubject.replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim();
+      const resolvedSubject = cleanSubject || `[ActionPulse] Follow-Up: ${meetingTitle}`;
 
       // Sanitize markdown
       let cleanMarkdown = draft.content_markdown || '';
@@ -280,31 +312,60 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
       }
       cleanMarkdown = cleanMarkdown.replace(/\\n/g, '\n');
 
-      setSubject(cleanSubject || `[ActionPulse] Follow-Up: ${meetingTitle}`);
+      setSubject(resolvedSubject);
+      setInitialSubject(resolvedSubject);
       setMarkdownBody(cleanMarkdown);
       setInitialMarkdown(cleanMarkdown);
-      setHtmlBody(draft.content_html);
       setWhatsappUrl(draft.whatsapp_share_url);
       setRecipientEmails(draft.recipient_emails || []);
+      setDraftSelectionKey(`${targetId}:${targetTone}`);
 
-      if (draft.participants && draft.participants.length > 0) {
+      if (draft.participants) {
         setParticipants(draft.participants);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (seq !== requestSeqRef.current) return;
+      clearDraftPayload();
+      const msg = err?.message || 'Error generating follow-up draft';
       console.error('Failed to generate draft follow-up:', err);
-      showToast('Error generating follow-up draft', 'error');
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     if (isOpen) {
-      handleGenerate('all', 'executive');
+      setSelectedTargetId('all');
+      setTone('executive');
+      setViewMode('preview');
+      setCopied(false);
+      setErrorMsg(null);
+      clearDraftPayload();
+      setParticipants([]);
+      void handleGenerate('all', 'executive', []);
+    } else {
+      requestSeqRef.current += 1;
     }
   }, [isOpen, meetingId]);
 
   if (!isOpen) return null;
+
+  const hasMatchingDraft = hasMatchingFollowUpDraft({
+    loading,
+    errorMsg,
+    draftSelectionKey,
+    selectedTargetId,
+    tone,
+    markdownBody,
+  });
+  const hasEditedDraft = markdownBody !== initialMarkdown || subject !== initialSubject;
+  const activeWhatsappUrl = hasEditedDraft
+    ? buildWhatsAppShareUrl(subject, markdownBody)
+    : (whatsappUrl || buildWhatsAppShareUrl(subject, markdownBody));
 
   const handleTargetChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const val = e.target.value;
@@ -318,6 +379,7 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
   };
 
   const handleCopy = async () => {
+    if (!hasMatchingDraft) return;
     try {
       const fullContent = `${subject}\n\n${markdownBody}`;
       await navigator.clipboard.writeText(fullContent);
@@ -330,6 +392,10 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
   };
 
   const handleSendEmail = async () => {
+    if (!hasMatchingDraft) {
+      showToast('Generate a valid follow-up draft for the selected recipient first', 'error');
+      return;
+    }
     if (recipientEmails.length === 0) {
       showToast('No recipient email addresses found', 'error');
       return;
@@ -341,7 +407,6 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
         recipient_emails: recipientEmails,
         subject,
         content_markdown: markdownBody,
-        content_html: markdownBody === initialMarkdown ? htmlBody : undefined,
       });
       showToast(res.message || `Dispatched to ${res.recipients_count} recipients`, 'success');
       setTimeout(() => {
@@ -413,11 +478,14 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
               className="rounded-md border border-white/10 dashboard-control bg-[#14151e] px-2.5 py-1 text-xs text-white focus:border-indigo-500 focus:outline-none"
             >
               <option value="all">👥 All Attendees (Team-Wide Summary)</option>
-              {participants.map(p => (
-                <option key={p.user_id || p.name} value={p.user_id || p.name}>
-                  👤 {p.name} {p.task_count > 0 ? `(${p.task_count} tasks)` : ''}
-                </option>
-              ))}
+              {participants.map((p, idx) => {
+                const optionValue = getParticipantOptionValue(p);
+                return (
+                  <option key={`${optionValue}:${idx}`} value={optionValue}>
+                    👤 {formatParticipantOptionLabel(p, participants)}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -526,6 +594,20 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
                 Preparing follow-up…
               </p>
             </div>
+          ) : errorMsg ? (
+            <div role="alert" className="flex flex-col items-center justify-center gap-3 rounded-lg border border-rose-500/30 bg-rose-950/20 py-12 px-6 text-center">
+              <AlertCircle className="size-7 text-rose-400" />
+              <p className="text-sm font-medium text-rose-200">{errorMsg}</p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => handleGenerate(selectedTargetId, tone)}
+                className="border-rose-500/30 text-rose-200 hover:bg-rose-500/10"
+              >
+                <RefreshCw className="size-3.5 mr-1.5" />
+                Retry
+              </Button>
+            </div>
           ) : viewMode === 'preview' ? (
             <div className="rounded-lg border border-white/10 dashboard-surface bg-[#0e0f17] p-5 text-neutral-200 text-xs leading-relaxed overflow-x-auto select-text">
               <FollowUpPreview content={markdownBody} />
@@ -555,10 +637,16 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
           <div className="flex items-center gap-2">
             {/* 1-Tap WhatsApp Share */}
             <a
-              href={whatsappUrl}
+              href={hasMatchingDraft ? activeWhatsappUrl : undefined}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-400 hover:bg-emerald-500/20 transition-colors"
+              aria-disabled={!hasMatchingDraft}
+              onClick={e => {
+                if (!hasMatchingDraft) e.preventDefault();
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-400 transition-colors ${
+                !hasMatchingDraft ? 'opacity-50 pointer-events-none' : 'hover:bg-emerald-500/20'
+              }`}
               title="Open WhatsApp with prefilled recap message"
             >
               <Share2 className="size-3.5" />
@@ -568,7 +656,8 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
             {/* Copy to Clipboard */}
             <button
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-neutral-300 hover:bg-white/10 hover:text-white transition-colors"
+              disabled={!hasMatchingDraft}
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-neutral-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50 disabled:pointer-events-none"
               title="Copy markdown text for Slack or docs"
             >
               {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
@@ -584,7 +673,7 @@ export const FollowUpModal: React.FC<FollowUpModalProps> = ({
             <Button
               size="sm"
               onClick={handleSendEmail}
-              disabled={loading || sending || recipientEmails.length === 0}
+              disabled={!hasMatchingDraft || sending || recipientEmails.length === 0}
               className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium"
               title="Send follow-up email"
             >

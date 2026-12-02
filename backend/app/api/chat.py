@@ -1,29 +1,59 @@
-"""Meeting and Task Chatbot API Router."""
+"""Meeting Chatbot & Workspace Chat API Router."""
 
+from datetime import datetime, timezone
+import html
+import ipaddress
 import logging
-from typing import Any
+import re
+import socket
+from typing import Optional
+from urllib.parse import urljoin, urlparse
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
-from app.core.deps import DEV_USER_ID, CurrentUser, WORKSPACE_ROLES, get_current_user, require_role
+from app.core.deps import DEV_USER_ID, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
 from app.core.supabase import get_supabase_client
 from app.schemas.chat import (
+    AddChannelMemberRequest,
+    ChannelDiscoveryItem,
+    ChannelMemberItem,
+    ChannelMemberProfile,
+    ChannelResponse,
     ChatMessageRecord,
+    ChatMessageSearchResult,
     ChatRequest,
     ChatResponse,
     ChatSessionDetail,
     ChatSessionSummary,
+    CreateGroupConversationRequest,
     CreateSessionRequest,
+    GitHubChatAccess,
+    GroupConversationResponse,
+    PinMessageResponse,
+    PinnedMessageItem,
+    UpdateChannelRequest,
 )
+from app.services.github_chat import answer_github_question, chat_access, confirm_draft
 from app.services.llm.chat_assistant import answer_workspace_chat
+from app.services.llm.workspace_chat import answer_work_question
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+
+def private_response(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+
+MAX_REDIRECT_HOPS = 3
+ENABLE_RICH_LINK_PREVIEWS: bool = False
+MAX_PREVIEW_BYTES: int = 65536  # Bounded response size (64 KB)
+CHAT_ATTACHMENTS_BUCKET = "chat-attachments"
 
 class MeetingSummaryItem(BaseModel):
     id: UUID
@@ -32,31 +62,115 @@ class MeetingSummaryItem(BaseModel):
     status: str
 
 
+class LinkPreviewResponse(BaseModel):
+    url: str
+    title: Optional[str] = None
+    description: Optional[str] = None
+    image: Optional[str] = None
+    site_name: Optional[str] = None
+
+
+class DeleteMessageResponse(BaseModel):
+    message_id: UUID
+    deleted: bool
+    deleted_attachments_count: int = 0
+    failed_attachments_count: int = 0
+    storage_cleanup_ok: bool = True
+    pending_storage_cleanup: bool = False
+    detail: Optional[str] = None
+
+
+def _clean_meta_text(raw: Optional[str]) -> Optional[str]:
+    if raw is None:
+        return None
+    decoded = html.unescape(raw).strip()
+    return decoded or None
+
+
+def _is_public_ip(ip_str: str) -> bool:
+    ip_obj = ipaddress.ip_address(ip_str)
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return not (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_reserved
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    )
+
+
+def _sanitize_http_url(candidate: Optional[str], base_url: str) -> Optional[str]:
+    if not candidate:
+        return None
+    trimmed = candidate.strip()
+    if not trimmed:
+        return None
+    resolved = urljoin(base_url, trimmed)
+    parsed = urlparse(resolved)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    return resolved
+
+
+def is_safe_url(target_url: str) -> bool:
+    """SSRF guard: disallows loopback, private IPs (IPv4 & IPv6), link-local, multicast, and reserved networks."""
+    try:
+        parsed = urlparse(target_url)
+        if parsed.scheme not in ("http", "https"):
+            return False
+
+        hostname = parsed.hostname
+        if not hostname:
+            return False
+
+        if hostname.lower() in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+            return False
+
+        # Resolve all IPv4 and IPv6 addresses and ensure every single one is public
+        try:
+            addr_infos = socket.getaddrinfo(hostname, None)
+            if not addr_infos:
+                return False
+            for info in addr_infos:
+                ip_str = info[4][0]
+                if not _is_public_ip(ip_str):
+                    return False
+        except Exception:
+            return False
+
+        return True
+    except Exception:
+        return False
+
+
 @router.post(
     "/message",
     response_model=ChatResponse,
     status_code=status.HTTP_200_OK,
-    summary="Query the meeting chatbot for facts, decisions, and tasks"
+    dependencies=[Depends(private_response)],
+    summary="Send a workspace, meeting, or GitHub chat message",
 )
-def chat_message(
+async def chat_message(
     payload: ChatRequest,
-    user: CurrentUser = Depends(get_current_user)
+    user: CurrentUser = Depends(get_current_user),
 ) -> ChatResponse:
-    """Submit a question to the meeting copilot.
-    
+    """Submit a question to the workspace, meeting, or GitHub copilot.
+
     Enforces workspace RBAC: users can only query workspaces they belong to.
-    Answers are grounded in meeting transcripts, summaries, decisions, and confirmed tasks.
+    Meeting queries are grounded in meeting transcripts, summaries, decisions, and confirmed tasks.
     """
     # 1. Enforce RBAC
-    require_role(payload.workspace_id, WORKSPACE_ROLES, user)
+    await run_in_threadpool(require_role, payload.workspace_id, WORKSPACE_ROLES, user)
 
-    # 2. If meeting_id is supplied, verify it belongs to this workspace
+    # 2. If meeting_id is supplied, verify it belongs to this workspace and check visibility
     if payload.meeting_id:
-        try:
+        def _check_meeting_access():
             db = get_supabase_client()
             resp = (
                 db.table("meetings")
-                .select("id, workspace_id")
+                .select("id, workspace_id, visibility, organiser_id")
                 .eq("id", str(payload.meeting_id))
                 .execute()
             )
@@ -64,8 +178,28 @@ def chat_message(
             if not data or str(data[0]["workspace_id"]) != str(payload.workspace_id):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Meeting not found or does not belong to specified workspace"
+                    detail="Meeting not found or does not belong to specified workspace",
                 )
+            meeting_row = data[0]
+            if meeting_row.get("visibility") == "private":
+                uid = str(user.id)
+                if str(meeting_row.get("organiser_id")) != uid:
+                    part = (
+                        db.table("meeting_participants")
+                        .select("id")
+                        .eq("meeting_id", str(payload.meeting_id))
+                        .eq("user_id", uid)
+                        .limit(1)
+                        .execute()
+                    )
+                    if not (part.data and len(part.data) > 0):
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Meeting not found or does not belong to specified workspace",
+                        )
+
+        try:
+            await run_in_threadpool(_check_meeting_access)
         except HTTPException:
             raise
         except Exception as exc:
@@ -73,59 +207,67 @@ def chat_message(
 
     # 3. Answer question
     query_clean = payload.query.strip()
-    if not query_clean:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Query cannot be empty or whitespace only"
-        )
 
     # Validate session ownership and workspace scoping if session_id is provided
     session_row = None
     if payload.session_id:
-        db = get_supabase_client()
-        s_resp = (
-            db.table("chat_sessions")
-            .select("id, workspace_id, user_id, title")
-            .eq("id", str(payload.session_id))
-            .execute()
-        )
-        if not s_resp.data:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Chat session not found"
+        def _load_session():
+            db = get_supabase_client()
+            s_resp = (
+                db.table("chat_sessions")
+                .select("id, workspace_id, user_id, title")
+                .eq("id", str(payload.session_id))
+                .execute()
             )
-        session_row = s_resp.data[0]
-        if (
-            str(session_row.get("user_id")) != str(user.id)
-            or str(session_row.get("workspace_id")) != str(payload.workspace_id)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied to this chat session"
-            )
+            if not s_resp.data:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Chat session not found"
+                )
+            row = s_resp.data[0]
+            if (
+                str(row.get("user_id")) != str(user.id)
+                or str(row.get("workspace_id")) != str(payload.workspace_id)
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied to this chat session"
+                )
+            return row
+
+        session_row = await run_in_threadpool(_load_session)
 
     try:
-        response = answer_workspace_chat(
-            workspace_id=payload.workspace_id,
-            user_id=user.id,
-            query=query_clean,
-            history=payload.history,
-            meeting_id=payload.meeting_id
-        )
+        if payload.mode == "workspace":
+            response = await run_in_threadpool(
+                answer_work_question, payload.workspace_id, user.id, query_clean, payload.history,
+            )
+        elif payload.mode == "github":
+            response = await answer_github_question(
+                payload.workspace_id, user.id, payload.repository_id, query_clean,
+            )
+        else:
+            response = await run_in_threadpool(
+                answer_workspace_chat,
+                workspace_id=payload.workspace_id,
+                user_id=user.id,
+                query=query_clean,
+                history=payload.history,
+                meeting_id=payload.meeting_id,
+            )
 
-        # 4. If session_id provided, persist conversation turn in database
-        if payload.session_id:
+        # 4. If session_id provided in meetings mode, persist conversation turn in database
+        if payload.session_id and payload.mode == "meetings":
             response.session_id = payload.session_id
-            try:
+
+            def _persist_turn():
                 db = get_supabase_client()
-                # Save user message
                 db.table("chat_messages").insert({
                     "session_id": str(payload.session_id),
                     "role": "user",
                     "content": query_clean,
                 }).execute()
 
-                # Save assistant message with citations
                 citations_payload = [c.model_dump() for c in response.citations]
                 db.table("chat_messages").insert({
                     "session_id": str(payload.session_id),
@@ -135,7 +277,6 @@ def chat_message(
                     "suggested_followups": response.suggested_followups,
                 }).execute()
 
-                # Auto-generate title if session is brand new
                 if session_row and session_row.get("title") in ("New Conversation", "New Chat", ""):
                     title_candidate = query_clean[:32] + ("..." if len(query_clean) > 32 else "")
                     db.table("chat_sessions").update({
@@ -146,27 +287,54 @@ def chat_message(
                     db.table("chat_sessions").update({
                         "updated_at": "now()"
                     }).eq("id", str(payload.session_id)).execute()
+
+            try:
+                await run_in_threadpool(_persist_turn)
             except Exception as exc:
                 logger.warning("Optional chat persistence skipped: %s", exc)
 
         return response
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.error("Error answering chat query: %s", exc)
+        logger.error("Error answering chat query: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Chat processing failed: {exc}"
+            detail="Chat processing failed. Please try again.",
         ) from exc
+
+
+@router.get(
+    "/workspaces/{workspace_id}/github/access",
+    response_model=GitHubChatAccess,
+    dependencies=[Depends(private_response)],
+)
+def github_chat_access(workspace_id: UUID, user: CurrentUser = Depends(get_current_user)) -> GitHubChatAccess:
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    return chat_access(workspace_id, user.id)
+
+
+@router.post(
+    "/workspaces/{workspace_id}/github/drafts/{draft_id}/confirm",
+    response_model=ChatResponse,
+    dependencies=[Depends(private_response)],
+)
+async def confirm_github_draft(
+    workspace_id: UUID, draft_id: UUID, user: CurrentUser = Depends(get_current_user)
+) -> ChatResponse:
+    await run_in_threadpool(require_role, workspace_id, WORKSPACE_ROLES, user)
+    return await confirm_draft(workspace_id, user.id, draft_id)
 
 
 @router.get(
     "/workspaces/{workspace_id}/meetings",
     response_model=list[MeetingSummaryItem],
     status_code=status.HTTP_200_OK,
-    summary="List available meetings for chatbot scoping"
+    summary="List available meetings for chatbot scoping",
 )
 def list_chat_meetings(
     workspace_id: UUID,
-    user: CurrentUser = Depends(get_current_user)
+    user: CurrentUser = Depends(get_current_user),
 ) -> list[MeetingSummaryItem]:
     """Retrieve meetings in this workspace for the meeting selector dropdown."""
     require_role(workspace_id, WORKSPACE_ROLES, user)
@@ -202,16 +370,328 @@ def list_chat_meetings(
                     id=UUID("11111111-1111-1111-1111-111111111111"),
                     title="Sprint 1 Architecture & Action Item Sync",
                     starts_at="2026-10-24T10:00:00Z",
-                    status="ready"
+                    status="ready",
                 ),
                 MeetingSummaryItem(
                     id=UUID("22222222-2222-2222-2222-222222222222"),
                     title="Product Roadmap & AI Extraction Review",
                     starts_at="2026-10-22T14:30:00Z",
-                    status="ready"
+                    status="ready",
                 ),
             ]
         return []
+
+
+@router.get("/link-preview", response_model=LinkPreviewResponse)
+def get_link_preview(
+    url: str = Query(..., description="Target URL for link metadata preview"),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Safely retrieves OpenGraph metadata (title, description, image) for rich link rendering in chat.
+
+    Guarded against SSRF (including redirect-based and IPv6 SSRF) and internal network probing.
+    """
+    clean_url = url.strip()
+    if not is_safe_url(clean_url):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="URL is invalid or resolves to a private/internal network",
+        )
+
+    # Security policy: Rich previews are kept disabled until connection-level
+    # destination policy and bounded streaming response enforcement are active.
+    # Plain links remain available and fully functional in chat.
+    if not ENABLE_RICH_LINK_PREVIEWS:
+        return LinkPreviewResponse(url=clean_url)
+
+    headers = {
+        "User-Agent": "ActionPulseBot/1.0 (+https://actionpulse.app)",
+        "Accept": "text/html,application/xhtml+xml",
+    }
+
+    current_url = clean_url
+    resp = None
+    try:
+        with httpx.Client(timeout=3.5, follow_redirects=False) as client:
+            for _ in range(MAX_REDIRECT_HOPS + 1):
+                resp = client.get(current_url, headers=headers)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("location")
+                    if not location:
+                        return LinkPreviewResponse(url=clean_url)
+                    next_url = urljoin(current_url, location.strip())
+                    if not is_safe_url(next_url):
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Redirect URL is invalid or resolves to a private/internal network",
+                        )
+                    current_url = next_url
+                    continue
+                break
+            else:
+                return LinkPreviewResponse(url=clean_url)
+
+            if resp is None or resp.status_code != 200:
+                return LinkPreviewResponse(url=clean_url)
+
+            content_type = resp.headers.get("content-type", "").lower()
+            if "text/html" not in content_type and "xhtml" not in content_type:
+                return LinkPreviewResponse(url=clean_url)
+
+            # Bounded read: enforce MAX_PREVIEW_BYTES limit
+            if hasattr(resp, "text") and isinstance(resp.text, str):
+                page_html = resp.text[:MAX_PREVIEW_BYTES]
+            elif hasattr(resp, "iter_bytes"):
+                chunks = []
+                total_bytes = 0
+                for chunk in resp.iter_bytes(chunk_size=8192):
+                    chunks.append(chunk)
+                    total_bytes += len(chunk)
+                    if total_bytes >= MAX_PREVIEW_BYTES:
+                        break
+                page_html = b"".join(chunks)[:MAX_PREVIEW_BYTES].decode("utf-8", errors="replace")
+            else:
+                page_html = ""
+
+            # Extract OpenGraph / Meta tags with regex and safely decode HTML entities
+            title_match = (
+                re.search(r'<meta\s+property=["\']og:title["\']\s+content=["\'](.*?)["\']', page_html, re.I)
+                or re.search(r'<meta\s+name=["\']twitter:title["\']\s+content=["\'](.*?)["\']', page_html, re.I)
+                or re.search(r"<title>(.*?)</title>", page_html, re.I)
+            )
+            title = _clean_meta_text(title_match.group(1)) if title_match else None
+
+            desc_match = (
+                re.search(r'<meta\s+property=["\']og:description["\']\s+content=["\'](.*?)["\']', page_html, re.I)
+                or re.search(r'<meta\s+name=["\']twitter:description["\']\s+content=["\'](.*?)["\']', page_html, re.I)
+                or re.search(r'<meta\s+name=["\']description["\']\s+content=["\'](.*?)["\']', page_html, re.I)
+            )
+            description = _clean_meta_text(desc_match.group(1)) if desc_match else None
+
+            img_match = (
+                re.search(r'<meta\s+property=["\']og:image["\']\s+content=["\'](.*?)["\']', page_html, re.I)
+                or re.search(r'<meta\s+name=["\']twitter:image["\']\s+content=["\'](.*?)["\']', page_html, re.I)
+            )
+            raw_image = _clean_meta_text(img_match.group(1)) if img_match else None
+            image = _sanitize_http_url(raw_image, current_url)
+
+            site_match = re.search(
+                r'<meta\s+property=["\']og:site_name["\']\s+content=["\'](.*?)["\']',
+                page_html,
+                re.I,
+            )
+            site_name = _clean_meta_text(site_match.group(1)) if site_match else urlparse(current_url).hostname
+
+            return LinkPreviewResponse(
+                url=clean_url,
+                title=title,
+                description=description,
+                image=image,
+                site_name=site_name,
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        return LinkPreviewResponse(url=clean_url)
+
+
+@router.delete(
+    "/messages/{message_id}",
+    response_model=DeleteMessageResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Soft-delete a workspace chat message and clean up its Storage attachments",
+)
+def delete_chat_message(
+    message_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> DeleteMessageResponse:
+    """Soft-delete a chat message and delete its underlying Storage objects using service_role.
+
+    Enforces the exact same membership-based privacy and moderation rules as public.soft_delete_message:
+    1. Caller must belong to the message's workspace.
+    2. For private channels and DMs, caller MUST be an explicit conversation member
+       (non-member workspace admins/owners receive 404 anti-enumeration).
+    3. Caller must be the message sender OR a workspace owner/admin (otherwise 403).
+    4. Message is soft-deleted first (immediately activating RLS blocks on attachments),
+       then associated Storage objects strictly scoped to this message are removed.
+       If Storage cleanup fails, the message remains soft-deleted, the error is logged,
+       and calling DELETE again retries Storage cleanup cleanly.
+    """
+    db = get_supabase_client()
+    msg_id_str = str(message_id)
+    caller_id_str = str(user.id)
+
+    # 1. Load target message
+    msg_resp = (
+        db.table("messages")
+        .select("id, conversation_id, workspace_id, sender_id, deleted_at")
+        .eq("id", msg_id_str)
+        .execute()
+    )
+    msg_rows = msg_resp.data or []
+    if not msg_rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found or access denied",
+        )
+
+    msg = msg_rows[0]
+    conv_id = str(msg["conversation_id"])
+    ws_id = str(msg["workspace_id"])
+    sender_id = str(msg["sender_id"])
+    already_deleted = msg.get("deleted_at") is not None
+
+    # 2. Load parent conversation
+    conv_resp = (
+        db.table("conversations")
+        .select("id, workspace_id, type, is_private")
+        .eq("id", conv_id)
+        .execute()
+    )
+    conv_rows = conv_resp.data or []
+    if not conv_rows or str(conv_rows[0]["workspace_id"]) != ws_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found or access denied",
+        )
+    conv = conv_rows[0]
+
+    # 3. Verify workspace membership
+    wm_resp = (
+        db.table("workspace_members")
+        .select("role")
+        .eq("workspace_id", ws_id)
+        .eq("user_id", caller_id_str)
+        .execute()
+    )
+    wm_rows = wm_resp.data or []
+    if not wm_rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found or access denied",
+        )
+    caller_role = wm_rows[0].get("role")
+
+    # 4. Membership-based privacy gate FIRST (non-member admins/owners cannot access private channels/DMs)
+    if conv.get("is_private") or conv.get("type") == "dm":
+        cm_resp = (
+            db.table("conversation_members")
+            .select("user_id")
+            .eq("conversation_id", conv_id)
+            .eq("user_id", caller_id_str)
+            .execute()
+        )
+        if not (cm_resp.data or []):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Message not found or access denied",
+            )
+
+    # 5. Moderation authority gate SECOND
+    is_sender = sender_id == caller_id_str
+    is_workspace_admin = caller_role in ("owner", "admin")
+    if not (is_sender or is_workspace_admin):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unauthorized to delete this message",
+        )
+
+    # 6. Soft-delete message first (idempotent so partial Storage cleanup can be retried)
+    if not already_deleted:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        (
+            db.table("messages")
+            .update({
+                "deleted_at": now_iso,
+                "content": "This message was deleted.",
+                "updated_at": now_iso,
+            })
+            .eq("id", msg_id_str)
+            .execute()
+        )
+
+    # 7. Collect attachment storage paths strictly scoped to this message & conversation
+    att_resp = (
+        db.table("message_attachments")
+        .select("id, storage_path")
+        .eq("message_id", msg_id_str)
+        .eq("conversation_id", conv_id)
+        .eq("workspace_id", ws_id)
+        .execute()
+    )
+    att_rows = att_resp.data or []
+    expected_prefix = f"{ws_id}/{conv_id}/"
+    storage_paths = list(
+        dict.fromkeys(
+            row["storage_path"]
+            for row in att_rows
+            if isinstance(row.get("storage_path"), str)
+            and row["storage_path"].startswith(expected_prefix)
+            and ".." not in row["storage_path"]
+        )
+    )
+
+    # 8. Delete Storage objects per-path via service_role to immediately invalidate previously issued signed URLs.
+    #    Removing per-path ensures one transient Storage error does not block other files from being cleaned up,
+    #    and deleting message_attachments rows only for succeeded paths guarantees retries only process remaining files
+    #    while RLS continues blocking any file still pending cleanup.
+    deleted_paths: list[str] = []
+    failed_paths: list[str] = []
+
+    for path in storage_paths:
+        try:
+            remove_result = db.storage.from_(CHAT_ATTACHMENTS_BUCKET).remove([path])
+            if isinstance(remove_result, dict) and remove_result.get("error"):
+                raise RuntimeError(str(remove_result["error"]))
+            deleted_paths.append(path)
+        except Exception as exc:
+            failed_paths.append(path)
+            logger.error(
+                "Soft-deleted message %s but failed to remove Storage attachment %s: %s",
+                msg_id_str,
+                path,
+                exc,
+            )
+
+    # Remove metadata rows only for paths whose Storage cleanup succeeded (keep failed rows for retry + RLS protection)
+    for path in deleted_paths:
+        try:
+            (
+                db.table("message_attachments")
+                .delete()
+                .eq("message_id", msg_id_str)
+                .eq("conversation_id", conv_id)
+                .eq("workspace_id", ws_id)
+                .eq("storage_path", path)
+                .execute()
+            )
+        except Exception as exc:
+            logger.error(
+                "Removed Storage object %s for message %s but failed to delete attachment row: %s",
+                path,
+                msg_id_str,
+                exc,
+            )
+
+    failed_count = len(failed_paths)
+    storage_cleanup_ok = failed_count == 0
+    pending_storage_cleanup = failed_count > 0
+    detail = (
+        f"Message deleted, but {failed_count} attachment(s) are pending Storage cleanup. "
+        "Retry DELETE to finish cleanup."
+        if pending_storage_cleanup
+        else None
+    )
+
+    return DeleteMessageResponse(
+        message_id=message_id,
+        deleted=True,
+        deleted_attachments_count=len(deleted_paths),
+        failed_attachments_count=failed_count,
+        storage_cleanup_ok=storage_cleanup_ok,
+        pending_storage_cleanup=pending_storage_cleanup,
+        detail=detail,
+    )
 
 
 # ==============================================================================
@@ -305,7 +785,7 @@ def get_chat_session(
         )
         if not s_resp.data:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found")
-        
+
         session_data = s_resp.data[0]
         if str(session_data.get("user_id")) != str(user.id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this chat session")
@@ -349,7 +829,7 @@ def delete_chat_session(
         )
         if not s_resp.data:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found")
-        
+
         session_data = s_resp.data[0]
         if str(session_data.get("user_id")) != str(user.id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this chat session")
@@ -368,3 +848,926 @@ def delete_chat_session(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Database error deleting chat session: {exc}"
         )
+
+
+# ==============================================================================
+# Phase 1: Workspace Chat Channel & Membership Management Endpoints
+# ==============================================================================
+
+def _get_channel_or_404(db, channel_id: UUID, caller_id: UUID):
+    """Retrieve channel and enforce workspace membership & anti-enumeration privacy checks."""
+    c_resp = db.table("conversations").select("*").eq("id", str(channel_id)).execute()
+    if not c_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found")
+    conv = c_resp.data[0]
+    if conv.get("type") != "channel":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Conversation is not a channel")
+
+    ws_id = UUID(str(conv["workspace_id"]))
+    wm_resp = (
+        db.table("workspace_members")
+        .select("role")
+        .eq("workspace_id", str(ws_id))
+        .eq("user_id", str(caller_id))
+        .execute()
+    )
+    if not wm_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found or access denied")
+    caller_role = wm_resp.data[0]["role"]
+
+    # Check explicit channel membership
+    cm_resp = (
+        db.table("conversation_members")
+        .select("user_id")
+        .eq("conversation_id", str(channel_id))
+        .eq("user_id", str(caller_id))
+        .execute()
+    )
+    is_member = bool(cm_resp.data)
+
+    # Privacy protection: non-members cannot access or enumerate private channels
+    if conv.get("is_private") and not is_member:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found or access denied")
+
+    return conv, ws_id, caller_role, is_member
+
+
+@router.get(
+    "/workspaces/{workspace_id}/channels/discover",
+    response_model=list[ChannelDiscoveryItem],
+    status_code=status.HTTP_200_OK,
+    summary="Browse and search public channels in the workspace",
+)
+def discover_public_channels(
+    workspace_id: UUID,
+    q: Optional[str] = Query(None, description="Optional search term for channel name or description"),
+    user: CurrentUser = Depends(get_current_user),
+) -> list[ChannelDiscoveryItem]:
+    """List all public channels in the workspace with membership status and counts."""
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    db = get_supabase_client()
+    try:
+        # Strictly select ONLY public channels (is_private=False)
+        c_resp = (
+            db.table("conversations")
+            .select("id, workspace_id, name, topic, description, is_private, created_at, created_by")
+            .eq("workspace_id", str(workspace_id))
+            .eq("type", "channel")
+            .eq("is_private", False)
+            .order("created_at", desc=False)
+            .execute()
+        )
+        channels = c_resp.data or []
+
+        if not channels:
+            return []
+
+        # Filter by search term if provided
+        if q and q.strip():
+            term = q.strip().lower()
+            channels = [
+                c for c in channels
+                if term in (c.get("name") or "").lower()
+                or term in (c.get("description") or "").lower()
+                or term in (c.get("topic") or "").lower()
+            ]
+
+        channel_ids = [str(c["id"]) for c in channels]
+        if not channel_ids:
+            return []
+
+        # Batch query conversation_members to calculate member count and is_member
+        cm_resp = (
+            db.table("conversation_members")
+            .select("conversation_id, user_id")
+            .in_("conversation_id", channel_ids)
+            .execute()
+        )
+        all_members = cm_resp.data or []
+
+        member_counts: dict[str, int] = {}
+        joined_set: set[str] = set()
+
+        for m in all_members:
+            cid = str(m["conversation_id"])
+            uid = str(m["user_id"])
+            member_counts[cid] = member_counts.get(cid, 0) + 1
+            if uid == str(user.id):
+                joined_set.add(cid)
+
+        result = []
+        for c in channels:
+            cid = str(c["id"])
+            result.append(
+                ChannelDiscoveryItem(
+                    id=UUID(cid),
+                    workspace_id=UUID(str(c["workspace_id"])),
+                    name=c.get("name") or "",
+                    topic=c.get("topic"),
+                    description=c.get("description"),
+                    is_private=bool(c.get("is_private")),
+                    created_at=str(c.get("created_at") or ""),
+                    created_by=UUID(str(c["created_by"])) if c.get("created_by") else None,
+                    member_count=member_counts.get(cid, 0),
+                    is_member=cid in joined_set,
+                )
+            )
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Error discovering channels: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to discover channels: {exc}",
+        )
+
+
+@router.patch(
+    "/channels/{channel_id}",
+    response_model=ChannelResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update channel name, topic, description, and privacy",
+)
+def update_channel_details(
+    channel_id: UUID,
+    payload: UpdateChannelRequest,
+    user: CurrentUser = Depends(get_current_user),
+) -> ChannelResponse:
+    """Update channel details and privacy with strict RBAC."""
+    db = get_supabase_client()
+    conv, ws_id, caller_role, _ = _get_channel_or_404(db, channel_id, user.id)
+
+    # Permission check: channel creator OR workspace admin/owner
+    is_creator = str(conv.get("created_by")) == str(user.id)
+    is_admin = caller_role in ("admin", "owner")
+    if not (is_creator or is_admin):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unauthorized: Only the channel creator or a workspace admin can edit channel settings",
+        )
+
+    updates: dict[str, object] = {}
+
+    # 1. Update Name
+    if payload.name is not None:
+        clean_name = re.sub(r'[^a-z0-9_-]', '', re.sub(r'\s+', '-', payload.name.strip().lower()))
+        if not clean_name or len(clean_name) > 80:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Channel name must be between 1 and 80 alphanumeric characters (or dashes/underscores)",
+            )
+
+        # Cannot rename #general
+        if conv.get("name") == "general" and clean_name != "general":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The default #general channel cannot be renamed",
+            )
+
+        if clean_name != conv.get("name"):
+            # Check duplicate
+            dup = (
+                db.table("conversations")
+                .select("id")
+                .eq("workspace_id", str(ws_id))
+                .eq("type", "channel")
+                .eq("name", clean_name)
+                .neq("id", str(channel_id))
+                .execute()
+            )
+            if dup.data:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Channel #{clean_name} already exists in this workspace",
+                )
+            updates["name"] = clean_name
+
+    # 2. Update Topic
+    if payload.topic is not None:
+        updates["topic"] = payload.topic.strip() or None
+
+    # 3. Update Description
+    if payload.description is not None:
+        updates["description"] = payload.description.strip() or None
+
+    # 4. Update Privacy
+    if payload.is_private is not None and payload.is_private != conv.get("is_private"):
+        # Cannot make #general private
+        if conv.get("name") == "general" and payload.is_private:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The default #general channel cannot be made private",
+            )
+
+        # When converting public -> private, ensure caller is a member (conflict-safe: ON CONFLICT DO NOTHING)
+        if payload.is_private:
+            db.table("conversation_members").upsert(
+                {
+                    "conversation_id": str(channel_id),
+                    "user_id": str(user.id),
+                },
+                on_conflict="conversation_id,user_id",
+                ignore_duplicates=True,
+            ).execute()
+
+        updates["is_private"] = payload.is_private
+
+    if updates:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updates["updated_at"] = now_iso
+        db.table("conversations").update(updates).eq("id", str(channel_id)).execute()
+
+    # Re-fetch updated row
+    updated_resp = db.table("conversations").select("*").eq("id", str(channel_id)).execute()
+    row = updated_resp.data[0]
+    return ChannelResponse(
+        id=UUID(str(row["id"])),
+        workspace_id=UUID(str(row["workspace_id"])),
+        type=str(row["type"]),
+        name=str(row["name"]),
+        topic=row.get("topic"),
+        description=row.get("description"),
+        is_private=bool(row.get("is_private")),
+        created_by=UUID(str(row["created_by"])) if row.get("created_by") else None,
+        created_at=str(row.get("created_at")),
+        updated_at=str(row.get("updated_at")),
+    )
+
+
+@router.get(
+    "/channels/{channel_id}/members",
+    response_model=list[ChannelMemberItem],
+    status_code=status.HTTP_200_OK,
+    summary="List members in a channel",
+)
+def get_channel_members(
+    channel_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> list[ChannelMemberItem]:
+    """Retrieve members of a channel. Caller must have channel access."""
+    db = get_supabase_client()
+    conv, ws_id, _, _ = _get_channel_or_404(db, channel_id, user.id)
+
+    m_resp = (
+        db.table("conversation_members")
+        .select("conversation_id, user_id, joined_at, last_read_at, profiles(id, display_name, email, avatar_url)")
+        .eq("conversation_id", str(channel_id))
+        .order("joined_at", desc=False)
+        .execute()
+    )
+    rows = m_resp.data or []
+    creator_id_str = str(conv.get("created_by") or "")
+
+    result = []
+    for r in rows:
+        prof = r.get("profiles") or {}
+        uid = UUID(str(r["user_id"]))
+        result.append(
+            ChannelMemberItem(
+                conversation_id=channel_id,
+                user_id=uid,
+                joined_at=str(r.get("joined_at") or ""),
+                last_read_at=str(r.get("last_read_at") or ""),
+                is_creator=(str(uid) == creator_id_str),
+                profile=ChannelMemberProfile(
+                    id=uid,
+                    display_name=prof.get("display_name") or prof.get("email", "").split("@")[0] or "Member",
+                    email=prof.get("email") or "",
+                    avatar_url=prof.get("avatar_url"),
+                ),
+            )
+        )
+    return result
+
+
+@router.post(
+    "/channels/{channel_id}/members",
+    status_code=status.HTTP_200_OK,
+    summary="Invite or add a workspace member to a channel",
+)
+def add_channel_member(
+    channel_id: UUID,
+    payload: AddChannelMemberRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Add a verified workspace member to a channel."""
+    db = get_supabase_client()
+    conv, ws_id, caller_role, is_member = _get_channel_or_404(db, channel_id, user.id)
+
+    # In private channels, caller must be a member to invite
+    if conv.get("is_private") and not is_member:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unauthorized: You must be a member of this private channel to invite others",
+        )
+
+    # Verify target user is in the workspace
+    target_wm = (
+        db.table("workspace_members")
+        .select("user_id")
+        .eq("workspace_id", str(ws_id))
+        .eq("user_id", str(payload.user_id))
+        .execute()
+    )
+    if not target_wm.data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Target user is not a member of this workspace",
+        )
+
+    # Insert into conversation_members idempotently
+    existing = (
+        db.table("conversation_members")
+        .select("user_id")
+        .eq("conversation_id", str(channel_id))
+        .eq("user_id", str(payload.user_id))
+        .execute()
+    )
+    if existing.data:
+        return {"status": "already_member", "user_id": payload.user_id}
+
+    db.table("conversation_members").insert({
+        "conversation_id": str(channel_id),
+        "user_id": str(payload.user_id),
+    }).execute()
+
+    return {"status": "added", "user_id": payload.user_id}
+
+
+@router.post(
+    "/channels/{channel_id}/join",
+    status_code=status.HTTP_200_OK,
+    summary="Join an open public channel",
+)
+def join_public_channel(
+    channel_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Join an open public channel in the workspace."""
+    db = get_supabase_client()
+    c_resp = db.table("conversations").select("*").eq("id", str(channel_id)).execute()
+    if not c_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found")
+    conv = c_resp.data[0]
+    if conv.get("type") != "channel":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Conversation is not a channel")
+
+    ws_id = UUID(str(conv["workspace_id"]))
+    wm_resp = (
+        db.table("workspace_members")
+        .select("role")
+        .eq("workspace_id", str(ws_id))
+        .eq("user_id", str(user.id))
+        .execute()
+    )
+    if not wm_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found or access denied")
+
+    if conv.get("is_private"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot join a private channel without an invitation",
+        )
+
+    # Idempotent insert
+    existing = (
+        db.table("conversation_members")
+        .select("user_id")
+        .eq("conversation_id", str(channel_id))
+        .eq("user_id", str(user.id))
+        .execute()
+    )
+    if not existing.data:
+        db.table("conversation_members").insert({
+            "conversation_id": str(channel_id),
+            "user_id": str(user.id),
+        }).execute()
+
+    return {"joined": True, "conversation_id": channel_id}
+
+
+@router.delete(
+    "/channels/{channel_id}/members/{target_user_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Remove a member from a channel or leave the channel",
+)
+def remove_or_leave_channel_member(
+    channel_id: UUID,
+    target_user_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Remove a member from a channel, or leave the channel safely."""
+    db = get_supabase_client()
+    conv, ws_id, caller_role, is_member = _get_channel_or_404(db, channel_id, user.id)
+
+    # Verify target user is in conversation_members
+    tm_resp = (
+        db.table("conversation_members")
+        .select("user_id")
+        .eq("conversation_id", str(channel_id))
+        .eq("user_id", str(target_user_id))
+        .execute()
+    )
+    if not tm_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User is not a member of this channel")
+
+    is_self = str(target_user_id) == str(user.id)
+
+    if is_self:
+        # Leaving channel
+        if conv.get("name") == "general":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Members cannot leave the default #general channel",
+            )
+
+        # In private channels, check if leaving creates an ownerless or empty channel
+        if conv.get("is_private"):
+            all_m = (
+                db.table("conversation_members")
+                .select("user_id")
+                .eq("conversation_id", str(channel_id))
+                .execute()
+            )
+            count = len(all_m.data or [])
+            if count <= 1:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot leave channel as the sole remaining member. Archive or delete the channel instead.",
+                )
+    else:
+        # Removing another member: caller must be creator or workspace admin/owner
+        is_creator = str(conv.get("created_by")) == str(user.id)
+        is_admin = caller_role in ("admin", "owner")
+        if not (is_creator or is_admin):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Unauthorized: Only the channel creator or a workspace admin can remove members",
+            )
+
+        # Cannot remove the channel creator
+        if str(target_user_id) == str(conv.get("created_by")):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot remove the channel creator",
+            )
+
+    # Execute removal
+    db.table("conversation_members").delete().eq("conversation_id", str(channel_id)).eq("user_id", str(target_user_id)).execute()
+
+    return {"deleted": True, "user_id": target_user_id, "is_self": is_self}
+
+
+# ==============================================================================
+# Phases 2–4: Workspace Search, Group Conversations, and Pinning Endpoints
+# ==============================================================================
+
+def _get_conversation_or_404(db, conversation_id: UUID, caller_id: UUID) -> tuple[dict, UUID, str, bool]:
+    """Retrieve conversation (channel or DM) and enforce workspace membership & privacy checks."""
+    c_resp = db.table("conversations").select("*").eq("id", str(conversation_id)).execute()
+    if not c_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    conv = c_resp.data[0]
+    ws_id = UUID(str(conv["workspace_id"]))
+
+    wm_resp = (
+        db.table("workspace_members")
+        .select("role")
+        .eq("workspace_id", str(ws_id))
+        .eq("user_id", str(caller_id))
+        .execute()
+    )
+    if not wm_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found or access denied")
+    caller_role = wm_resp.data[0]["role"]
+
+    cm_resp = (
+        db.table("conversation_members")
+        .select("user_id")
+        .eq("conversation_id", str(conversation_id))
+        .eq("user_id", str(caller_id))
+        .execute()
+    )
+    is_member = bool(cm_resp.data)
+
+    # Privacy protection: non-members cannot access or enumerate private channels or DMs
+    if (conv.get("is_private") or conv.get("type") == "dm") and not is_member:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found or access denied")
+
+    return conv, ws_id, caller_role, is_member
+
+
+@router.get(
+    "/workspaces/{workspace_id}/search",
+    response_model=list[ChatMessageSearchResult],
+    status_code=status.HTTP_200_OK,
+    summary="Search workspace chat messages with authoritative access control",
+)
+def search_workspace_messages(
+    workspace_id: UUID,
+    q: str = Query(..., min_length=1, max_length=100, description="Search query string"),
+    conversation_id: Optional[UUID] = Query(None, description="Optional conversation scope"),
+    limit: int = Query(30, ge=1, le=100, description="Max results"),
+    user: CurrentUser = Depends(get_current_user),
+) -> list[ChatMessageSearchResult]:
+    """Authoritative search across accessible workspace messages respecting private conversation RLS."""
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    clean_q = q.strip()
+    if not clean_q:
+        return []
+
+    db = get_supabase_client()
+    ws_id_str = str(workspace_id)
+    caller_id_str = str(user.id)
+
+    # Determine accessible conversation IDs
+    if conversation_id is not None:
+        conv, conv_ws_id, _, _ = _get_conversation_or_404(db, conversation_id, user.id)
+        if conv_ws_id != workspace_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found in this workspace")
+        allowed_conv_ids = [str(conversation_id)]
+        conv_map = {str(conversation_id): conv}
+    else:
+        # All public channels in this workspace
+        pub_resp = (
+            db.table("conversations")
+            .select("id, name, type, is_private")
+            .eq("workspace_id", ws_id_str)
+            .eq("type", "channel")
+            .eq("is_private", False)
+            .execute()
+        )
+        pub_convs = pub_resp.data or []
+
+        # All private channels & DMs where caller is an explicit member
+        member_resp = (
+            db.table("conversation_members")
+            .select("conversation_id")
+            .eq("user_id", caller_id_str)
+            .execute()
+        )
+        member_conv_ids = [r["conversation_id"] for r in (member_resp.data or [])]
+        priv_convs = []
+        if member_conv_ids:
+            p_resp = (
+                db.table("conversations")
+                .select("id, name, type, is_private")
+                .eq("workspace_id", ws_id_str)
+                .in_("id", member_conv_ids)
+                .execute()
+            )
+            priv_convs = p_resp.data or []
+
+        all_accessible = {c["id"]: c for c in (pub_convs + priv_convs)}
+        if not all_accessible:
+            return []
+        allowed_conv_ids = list(all_accessible.keys())
+        conv_map = all_accessible
+
+    # Search messages
+    m_resp = (
+        db.table("messages")
+        .select("id, conversation_id, sender_id, content, created_at, is_sticker")
+        .eq("workspace_id", ws_id_str)
+        .in_("conversation_id", allowed_conv_ids)
+        .is_("deleted_at", "null")
+        .eq("is_sticker", False)
+        .ilike("content", f"%{clean_q}%")
+        .order("created_at", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    raw_msgs = m_resp.data or []
+    if not raw_msgs:
+        return []
+
+    # Fetch senders profiles for names/avatars
+    sender_ids = list({m["sender_id"] for m in raw_msgs})
+    prof_map = {}
+    if sender_ids:
+        prof_resp = (
+            db.table("profiles")
+            .select("id, display_name, email, avatar_url")
+            .in_("id", sender_ids)
+            .execute()
+        )
+        for p in (prof_resp.data or []):
+            prof_map[p["id"]] = p
+
+    results = []
+    for m in raw_msgs:
+        cid = str(m["conversation_id"])
+        conv_info = conv_map.get(cid, {})
+        sender_info = prof_map.get(m["sender_id"], {})
+        s_name = sender_info.get("display_name") or (sender_info.get("email", "").split("@")[0] if sender_info.get("email") else "User")
+        c_name = conv_info.get("name") or ("Direct Message" if conv_info.get("type") == "dm" else "channel")
+        results.append(
+            ChatMessageSearchResult(
+                id=UUID(m["id"]),
+                conversation_id=UUID(cid),
+                conversation_name=c_name,
+                conversation_type=conv_info.get("type", "channel"),
+                is_private=bool(conv_info.get("is_private", False)),
+                sender_id=UUID(m["sender_id"]),
+                sender_name=s_name,
+                sender_avatar=sender_info.get("avatar_url"),
+                content=m["content"],
+                created_at=m["created_at"],
+            )
+        )
+    return results
+
+
+@router.post(
+    "/workspaces/{workspace_id}/group-conversations",
+    response_model=GroupConversationResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a multi-user direct/group conversation",
+)
+def create_group_conversation(
+    workspace_id: UUID,
+    payload: CreateGroupConversationRequest,
+    user: CurrentUser = Depends(get_current_user),
+) -> GroupConversationResponse:
+    """Create a private group direct message conversation between 3+ workspace members."""
+    from uuid import uuid4
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    db = get_supabase_client()
+    ws_id_str = str(workspace_id)
+
+    # Clean & deduplicate participant IDs, ensuring caller is included
+    all_member_ids = list({str(user.id)} | {str(pid) for pid in payload.participant_ids})
+    if len(all_member_ids) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A group conversation requires at least 2 other workspace members (3 members total)",
+        )
+
+    # Verify all participants belong to this workspace
+    wm_resp = (
+        db.table("workspace_members")
+        .select("user_id")
+        .eq("workspace_id", ws_id_str)
+        .in_("user_id", all_member_ids)
+        .execute()
+    )
+    valid_members = {r["user_id"] for r in (wm_resp.data or [])}
+    missing_members = set(all_member_ids) - valid_members
+    if missing_members:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Some participants are not members of this workspace: {list(missing_members)}",
+        )
+
+    group_name = f"gdm:{uuid4().hex[:16]}"
+    custom_topic = payload.name.strip() if payload.name and payload.name.strip() else None
+
+    # Insert conversation
+    c_resp = (
+        db.table("conversations")
+        .insert({
+            "workspace_id": ws_id_str,
+            "type": "dm",
+            "name": group_name,
+            "topic": custom_topic,
+            "is_private": True,
+            "created_by": str(user.id),
+        })
+        .execute()
+    )
+    if not c_resp.data:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create group conversation",
+        )
+    new_conv = c_resp.data[0]
+    conv_id = new_conv["id"]
+
+    # Insert all conversation members
+    member_rows = [
+        {"conversation_id": conv_id, "user_id": uid}
+        for uid in all_member_ids
+    ]
+    db.table("conversation_members").insert(member_rows).execute()
+
+    return GroupConversationResponse(
+        id=UUID(conv_id),
+        workspace_id=workspace_id,
+        type="dm",
+        name=custom_topic or group_name,
+        is_private=True,
+        participant_ids=[UUID(uid) for uid in all_member_ids],
+        created_by=user.id,
+        created_at=new_conv["created_at"],
+    )
+
+
+@router.post(
+    "/messages/{message_id}/pin",
+    response_model=PinMessageResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Pin a message to its conversation",
+)
+def pin_chat_message(
+    message_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> PinMessageResponse:
+    """Pin a message in a conversation. Enforces caller conversation access and message validity."""
+    db = get_supabase_client()
+    msg_id_str = str(message_id)
+
+    # Look up message
+    m_resp = (
+        db.table("messages")
+        .select("id, conversation_id, workspace_id, deleted_at")
+        .eq("id", msg_id_str)
+        .execute()
+    )
+    if not m_resp.data or m_resp.data[0].get("deleted_at") is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found or deleted")
+    msg = m_resp.data[0]
+    conv_id = UUID(str(msg["conversation_id"]))
+    ws_id = UUID(str(msg["workspace_id"]))
+
+    # Verify caller access to conversation
+    _, auth_ws_id, _, _ = _get_conversation_or_404(db, conv_id, user.id)
+    if auth_ws_id != ws_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found or access denied")
+
+    # Check if already pinned
+    pin_resp = (
+        db.table("conversation_pins")
+        .select("id, conversation_id, message_id, pinned_by, created_at")
+        .eq("workspace_id", str(auth_ws_id))
+        .eq("conversation_id", str(conv_id))
+        .eq("message_id", msg_id_str)
+        .execute()
+    )
+    if pin_resp.data:
+        p = pin_resp.data[0]
+        return PinMessageResponse(
+            id=UUID(p["id"]),
+            conversation_id=UUID(p["conversation_id"]),
+            message_id=UUID(p["message_id"]),
+            pinned_by=UUID(p["pinned_by"]),
+            created_at=p["created_at"],
+        )
+
+    # Insert pin
+    ins_resp = (
+        db.table("conversation_pins")
+        .insert({
+            "workspace_id": str(auth_ws_id),
+            "conversation_id": str(conv_id),
+            "message_id": msg_id_str,
+            "pinned_by": str(user.id),
+        })
+        .execute()
+    )
+    if not ins_resp.data:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to pin message")
+    p = ins_resp.data[0]
+    return PinMessageResponse(
+        id=UUID(p["id"]),
+        conversation_id=UUID(p["conversation_id"]),
+        message_id=UUID(p["message_id"]),
+        pinned_by=UUID(p["pinned_by"]),
+        created_at=p["created_at"],
+    )
+
+
+@router.delete(
+    "/messages/{message_id}/pin",
+    status_code=status.HTTP_200_OK,
+    summary="Unpin a message from its conversation",
+)
+def unpin_chat_message(
+    message_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Unpin a message from a conversation."""
+    db = get_supabase_client()
+    msg_id_str = str(message_id)
+
+    # Look up message to get conversation and workspace
+    m_resp = (
+        db.table("messages")
+        .select("id, conversation_id, workspace_id")
+        .eq("id", msg_id_str)
+        .execute()
+    )
+    if not m_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+    msg = m_resp.data[0]
+    conv_id = UUID(str(msg["conversation_id"]))
+    ws_id = UUID(str(msg["workspace_id"]))
+
+    # Verify caller access to conversation
+    _, auth_ws_id, _, _ = _get_conversation_or_404(db, conv_id, user.id)
+    if auth_ws_id != ws_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found or access denied")
+
+    # Delete pin scoped to authorized workspace and conversation
+    (
+        db.table("conversation_pins")
+        .delete()
+        .eq("workspace_id", str(auth_ws_id))
+        .eq("conversation_id", str(conv_id))
+        .eq("message_id", msg_id_str)
+        .execute()
+    )
+    return {"unpinned": True, "message_id": message_id}
+
+
+@router.get(
+    "/conversations/{conversation_id}/pins",
+    response_model=list[PinnedMessageItem],
+    status_code=status.HTTP_200_OK,
+    summary="List all pinned messages in a conversation",
+)
+def list_conversation_pins(
+    conversation_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> list[PinnedMessageItem]:
+    """List all pinned messages in a conversation with sender details and message excerpts."""
+    db = get_supabase_client()
+    _, auth_ws_id, _, _ = _get_conversation_or_404(db, conversation_id, user.id)
+
+    # Query pins scoped to both authorized conversation and workspace
+    pin_resp = (
+        db.table("conversation_pins")
+        .select("id, workspace_id, conversation_id, message_id, pinned_by, created_at")
+        .eq("conversation_id", str(conversation_id))
+        .eq("workspace_id", str(auth_ws_id))
+        .order("created_at", desc=True)
+        .execute()
+    )
+    pins = [
+        p for p in (pin_resp.data or [])
+        if str(p.get("conversation_id")) == str(conversation_id)
+        and str(p.get("workspace_id")) == str(auth_ws_id)
+    ]
+    if not pins:
+        return []
+
+    msg_ids = [p["message_id"] for p in pins]
+    pinned_by_ids = list({p["pinned_by"] for p in pins})
+
+    # Fetch messages - strictly scoped to BOTH authorized conversation_id AND workspace_id
+    msg_resp = (
+        db.table("messages")
+        .select("id, workspace_id, conversation_id, sender_id, content, created_at, is_sticker, deleted_at")
+        .eq("conversation_id", str(conversation_id))
+        .eq("workspace_id", str(auth_ws_id))
+        .in_("id", msg_ids)
+        .execute()
+    )
+    raw_msgs = [
+        m for m in (msg_resp.data or [])
+        if str(m.get("conversation_id")) == str(conversation_id)
+        and str(m.get("workspace_id")) == str(auth_ws_id)
+    ]
+    msg_map = {m["id"]: m for m in raw_msgs}
+
+    # Fetch senders and pinners profiles
+    all_user_ids = list(set(pinned_by_ids) | {m["sender_id"] for m in msg_map.values()})
+    prof_map = {}
+    if all_user_ids:
+        p_resp = (
+            db.table("profiles")
+            .select("id, display_name, email")
+            .in_("id", all_user_ids)
+            .execute()
+        )
+        for row in (p_resp.data or []):
+            prof_map[row["id"]] = row
+
+    items = []
+    for p in pins:
+        mid = p["message_id"]
+        msg = msg_map.get(mid)
+        if not msg or msg.get("deleted_at") is not None:
+            continue
+        pinner = prof_map.get(p["pinned_by"], {})
+        pinner_name = pinner.get("display_name") or (pinner.get("email", "").split("@")[0] if pinner.get("email") else "User")
+        sender = prof_map.get(msg["sender_id"], {})
+        sender_name = sender.get("display_name") or (sender.get("email", "").split("@")[0] if sender.get("email") else "User")
+        items.append(
+            PinnedMessageItem(
+                id=UUID(p["id"]),
+                conversation_id=UUID(p["conversation_id"]),
+                message_id=UUID(mid),
+                pinned_by=UUID(p["pinned_by"]),
+                pinned_by_name=pinner_name,
+                pinned_at=p["created_at"],
+                message_content=msg["content"],
+                message_sender_id=UUID(msg["sender_id"]),
+                message_sender_name=sender_name,
+                message_created_at=msg["created_at"],
+                is_sticker=bool(msg.get("is_sticker", False)),
+            )
+        )
+    return items
+
+
