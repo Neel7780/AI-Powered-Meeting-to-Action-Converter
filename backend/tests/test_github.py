@@ -271,8 +271,11 @@ def test_scoped_tokens_have_no_write_permissions(environment, monkeypatch):
 ])
 def test_policy_can_only_reduce_access(level, denied, permissions, expected):
     assert github.action_allowed("read_repository", level, denied, permissions) is expected
-    for action in ("unknown", "open_pull_request", "create_branch"):
+    for action in ("unknown", "open_pull_request"):
         assert not github.action_allowed(action, "write", [], {"issues": "write", "contents": "write"})
+    assert github.action_allowed("create_branch", "write", [], {"issues": "write", "contents": "write"})
+    assert not github.action_allowed("create_branch", "read", [], {"contents": "write"})
+    assert not github.action_allowed("create_branch", "write", ["create_branch"], {"contents": "write"})
 
 
 def test_cross_workspace_repository_context_is_required(environment, monkeypatch):

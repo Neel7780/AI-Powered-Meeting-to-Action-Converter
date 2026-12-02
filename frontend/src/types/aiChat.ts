@@ -23,13 +23,24 @@ export interface GitHubChatAccess {
   repositories: GitHubChatRepository[];
 }
 
+export interface GitHubFileChange {
+  path: string;
+  operation: 'upsert' | 'delete';
+  content?: string | null;
+}
+
 export interface GitHubDraft {
   id: string;
   repository: string;
-  action: 'create_issues' | 'comment';
+  action: 'create_issues' | 'comment' | 'implement_issue';
   title: string | null;
   issue_number: number | null;
   body: string;
+  branch_name?: string | null;
+  base_branch?: string | null;
+  pr_title?: string | null;
+  changes?: GitHubFileChange[] | null;
+  task_id?: string | null;
 }
 
 export interface GitHubChatLink {
@@ -58,6 +69,8 @@ export interface ChatRequestPayload {
   repository_id?: number;
   query: string;
   history?: Array<{ role: string; content: string }>;
+  summary?: string | null;
+  overflow_history?: Array<{ role: string; content: string }>;
   session_id?: string | null;
 }
 
@@ -69,6 +82,7 @@ export interface ChatApiResponse {
   session_id?: string | null;
   github_draft?: GitHubDraft | null;
   github_links?: GitHubChatLink[];
+  conversation_summary?: string | null;
 }
 
 export interface MeetingOption {

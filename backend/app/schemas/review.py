@@ -4,7 +4,7 @@ from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ApproveItemUpdate(BaseModel):
@@ -25,6 +25,17 @@ class ApproveItemUpdate(BaseModel):
     execution_type: Literal["human", "agent"] | None = Field(
         default=None, description="Execution routing: human team member or automated AI agent"
     )
+    github_repository_id: int | None = Field(
+        default=None, gt=0, le=2**53 - 1, description="Optional connected GitHub repository ID for AI agent tasks"
+    )
+
+    @model_validator(mode="after")
+    def validate_agent_fields(self):
+        if self.execution_type == "agent" and self.owner_user_id is not None:
+            raise ValueError("AI agent tasks cannot have a human owner_user_id")
+        if self.github_repository_id is not None and self.execution_type == "human":
+            raise ValueError("Human tasks cannot set github_repository_id")
+        return self
 
 
 class ApproveRequest(BaseModel):

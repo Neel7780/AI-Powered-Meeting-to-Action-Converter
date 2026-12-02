@@ -26,6 +26,7 @@ from app.schemas.review import (
     RejectRequest,
     RejectResponse,
 )
+from app.services import github
 from app.services.email import notify_tasks_assigned
 from app.services.llm.bedrock import llm_is_configured
 from app.services.llm.refine import run_refinement
@@ -95,9 +96,11 @@ def approve_items(
     # 3. Validate that any assigned owner_user_id is an active workspace member
     candidate_owner_ids: set[str] = set()
     for item_update in payload.items:
+        if item_update.github_repository_id is not None:
+            github.repository_context(UUID(str(workspace_id)), user.id, item_update.github_repository_id)
         dumped = item_update.model_dump(exclude_unset=True)
         db_item = items_by_id[str(item_update.id)]
-        effective_owner = dumped.get("owner_user_id", db_item.get("owner_user_id"))
+        effective_owner = None if dumped.get("execution_type") == "agent" else dumped.get("owner_user_id", db_item.get("owner_user_id"))
         if effective_owner is not None:
             candidate_owner_ids.add(str(effective_owner))
 
@@ -129,7 +132,8 @@ def approve_items(
         dumped = item_update.model_dump(exclude_unset=True)
 
         final_task = dumped.get("task", db_item.get("task"))
-        final_owner = dumped.get("owner_user_id", db_item.get("owner_user_id"))
+        is_agent = dumped.get("execution_type") == "agent"
+        final_owner = None if is_agent else dumped.get("owner_user_id", db_item.get("owner_user_id"))
         final_deadline = dumped.get("deadline_utc", db_item.get("deadline_utc"))
         if "deadline_date" in dumped:
             final_deadline = (
@@ -192,10 +196,14 @@ def approve_items(
                 "source_excerpt": db_item["source_excerpt"],  # Must match verbatim per validate_task_source trigger
                 "created_by": str(user.id),
                 "external_owner_label": (
-                    "AI Agent" if dumped.get("execution_type") == "agent" and not final_owner
+                    "AI Agent" if is_agent
                     else (db_item.get("owner_name") if not final_owner else None)
                 ),
             }
+            if is_agent:
+                task_insert["execution_type"] = "agent"
+                if dumped.get("github_repository_id") is not None:
+                    task_insert["github_repository_id"] = dumped["github_repository_id"]
 
             try:
                 t_resp = client.table("tasks").insert(task_insert).execute()

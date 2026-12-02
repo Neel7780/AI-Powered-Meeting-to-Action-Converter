@@ -12,6 +12,7 @@ export type {
   GitHubChatLink,
   GitHubChatRepository,
   GitHubDraft,
+  GitHubFileChange,
   MeetingOption,
   ChatSession,
 } from './aiChat';

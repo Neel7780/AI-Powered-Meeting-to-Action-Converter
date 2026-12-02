@@ -19,6 +19,8 @@ import type {
   MeetingDetails, 
   WorkspaceMember 
 } from '../types/review';
+import type { GitHubChatRepository } from '../types/chat';
+import { getGitHubChatAccess } from '../services/chatApi';
 import { reviewApi } from '../services/reviewApi';
 import { ActionItemReviewCard } from '../components/review/ActionItemReviewCard';
 import { Button } from '../components/ui/button';
@@ -45,6 +47,7 @@ export function MeetingReview({
   const [meeting, setMeeting] = useState<MeetingDetails | null>(null);
   const [candidates, setCandidates] = useState<ActionItemCandidate[]>([]);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [githubRepositories, setGitHubRepositories] = useState<GitHubChatRepository[]>([]);
   const [manualTasks, setManualTasks] = useState<ManualTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -72,15 +75,17 @@ export function MeetingReview({
     setLoadError('');
     try {
       const people = await reviewApi.fetchWorkspaceMembers(workspaceId).catch(() => []);
-      const [items, details, tasks] = await Promise.all([
+      const [items, details, tasks, ghAccess] = await Promise.all([
         reviewApi.fetchActionItemCandidates(meetingId, people).catch(() => []),
         reviewApi.fetchMeetingDetails(meetingId).catch(() => null),
         reviewApi.fetchMeetingTasks(meetingId).catch(() => []),
+        getGitHubChatAccess(workspaceId).catch(() => null),
       ]);
       setMembers(people);
       setCandidates(items);
       setMeeting(details);
       setManualTasks(tasks);
+      setGitHubRepositories(ghAccess?.repositories || []);
       if (people.length > 0 && !taskAssigneeId) {
         setTaskAssigneeId(people[0].user_id || people[0].id);
       }
@@ -184,10 +189,12 @@ export function MeetingReview({
   };
 
   const pending = candidates.filter((item) => item.status === 'pending');
-  const approvable = pending.filter((item) => item.assignee_id && !item.blocked_by_id);
+  const approvable = pending.filter((item) => (item.assignee_id || item.execution_type === 'agent') && !item.blocked_by_id);
   const visible = candidates.filter((item) => {
     if (status !== item.status) return false;
-    if (assignee && (assignee === 'unassigned' ? item.assignee_id : item.assignee_id !== assignee)) return false;
+    if (assignee === 'ai_agent' && item.execution_type !== 'agent') return false;
+    if (assignee === 'unassigned' && (item.assignee_id || item.execution_type === 'agent')) return false;
+    if (assignee && assignee !== 'ai_agent' && assignee !== 'unassigned' && item.assignee_id !== assignee) return false;
     if (!search.trim()) return true;
     const term = search.trim().toLowerCase();
     return item.title.toLowerCase().includes(term) || item.description.toLowerCase().includes(term);
@@ -381,6 +388,7 @@ export function MeetingReview({
               >
                 <option value="">All owners</option>
                 <option value="unassigned">Unassigned</option>
+                <option value="ai_agent">AI Agent</option>
                 {members.map((member) => (
                   <option key={member.user_id} value={member.user_id}>
                     {member.full_name}
@@ -414,6 +422,7 @@ export function MeetingReview({
                   <ActionItemReviewCard
                     item={item}
                     members={members}
+                    githubRepositories={githubRepositories}
                     disabled={Boolean(operation)}
                     busy={operation === item.id || (operation === 'batch' && approvable.includes(item))}
                     onApprove={() => approve([item])}

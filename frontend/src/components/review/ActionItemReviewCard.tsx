@@ -6,6 +6,7 @@ import { Button } from '../ui/button';
 interface ActionItemReviewCardProps {
   item: ActionItemCandidate;
   members: WorkspaceMember[];
+  githubRepositories?: Array<{ repository_id: number; full_name: string }>;
   disabled: boolean;
   busy: boolean;
   onApprove: () => void;
@@ -15,14 +16,15 @@ interface ActionItemReviewCardProps {
 }
 
 export function ActionItemReviewCard({
-  item, members, disabled, busy, onApprove, onReject, onUpdate, onOpenSource,
+  item, members, githubRepositories = [], disabled, busy, onApprove, onReject, onUpdate, onOpenSource,
 }: ActionItemReviewCardProps) {
   const [editing, setEditing] = useState(false);
   const pending = item.status === 'pending';
   const source = item.source_excerpt;
   const description = item.description !== source ? item.description : '';
   const titleId = `review-title-${item.id}`;
-  const missingOwner = pending && !item.assignee_id;
+  const isAgent = item.execution_type === 'agent';
+  const missingOwner = pending && !item.assignee_id && !isAgent;
 
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -71,15 +73,41 @@ export function ActionItemReviewCard({
           <fieldset disabled={disabled} className="flex min-w-0 flex-wrap items-end gap-3">
             <label className="flex min-w-0 flex-col gap-1 text-xs text-neutral-400">
               <span>Owner</span>
-              <select value={item.assignee_id || ''} onChange={(event) => onUpdate({ assignee_id: event.target.value || null })}
-                className={`field h-9 max-w-full py-0 text-sm sm:w-48 ${missingOwner ? 'border-amber-500/35 text-amber-200' : ''}`}>
+              <select
+                value={isAgent ? '__ai_agent__' : item.assignee_id || ''}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  if (val === '__ai_agent__') {
+                    onUpdate({ assignee_id: null, execution_type: 'agent' });
+                  } else {
+                    onUpdate({ assignee_id: val || null, execution_type: 'human', github_repository_id: null });
+                  }
+                }}
+                className={`field h-9 max-w-full py-0 text-sm sm:w-48 ${missingOwner ? 'border-amber-500/35 text-amber-200' : ''}`}
+              >
                 <option value="">Unassigned</option>
+                <option value="__ai_agent__">AI Agent (GitHub PR)</option>
                 {item.assignee_id && !members.some((member) => member.user_id === item.assignee_id) && (
                   <option value={item.assignee_id}>{item.assignee?.full_name || 'Assigned member'}</option>
                 )}
                 {members.map((member) => <option key={member.user_id} value={member.user_id}>{member.full_name}</option>)}
               </select>
             </label>
+            {isAgent && githubRepositories.length > 0 && (
+              <label className="flex min-w-0 flex-col gap-1 text-xs text-neutral-400">
+                <span>GitHub repository</span>
+                <select
+                  value={item.github_repository_id ?? ''}
+                  onChange={(event) => onUpdate({ github_repository_id: event.target.value ? Number(event.target.value) : null })}
+                  className="field h-9 max-w-full py-0 text-sm sm:w-48"
+                >
+                  <option value="">Choose later</option>
+                  {githubRepositories.map((repo) => (
+                    <option key={repo.repository_id} value={repo.repository_id}>{repo.full_name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="flex flex-col gap-1 text-xs text-neutral-400">
               <span>Due date</span>
               <input type="date" value={item.due_date || ''} onChange={(event) => onUpdate({ due_date: event.target.value || null })}
@@ -88,7 +116,7 @@ export function ActionItemReviewCard({
           </fieldset>
         ) : (
           <p className="text-xs text-neutral-400">
-            {item.assignee?.full_name || (item.assignee_id ? 'Assigned member' : 'Unassigned')} · {item.due_date
+            {isAgent ? 'AI Agent' : item.assignee?.full_name || (item.assignee_id ? 'Assigned member' : 'Unassigned')} · {item.due_date
               ? new Date(`${item.due_date}T00:00:00`).toLocaleDateString(undefined, { dateStyle: 'medium' }) : 'No due date'}
           </p>
         )}

@@ -158,6 +158,9 @@ function ScopedChatInterface({
   const [accessRefresh, setAccessRefresh] = useState(0);
   const [selectedRepositoryId, setSelectedRepositoryId] = useState<number>();
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
+  const [conversationSummary, setConversationSummary] = useState<string | null>(null);
+  const [summarizedCount, setSummarizedCount] = useState(0);
+  const [expandedDraftChanges, setExpandedDraftChanges] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -199,6 +202,8 @@ function ScopedChatInterface({
     setGitHubError('');
     setSelectedRepositoryId(undefined);
     setMessages([]);
+    setConversationSummary(null);
+    setSummarizedCount(0);
     setExpandedCitations({});
 
     // Fetch backend sessions and merge
@@ -260,6 +265,8 @@ function ScopedChatInterface({
   const handleNewChat = () => {
     setActiveSessionId(null);
     setMessages([]);
+    setConversationSummary(null);
+    setSummarizedCount(0);
     setExpandedCitations({});
     setInput('');
     setTimeout(() => inputRef.current?.focus(), 100);
@@ -270,6 +277,8 @@ function ScopedChatInterface({
     setMode(nextMode);
     setActiveSessionId(null);
     setMessages([]);
+    setConversationSummary(null);
+    setSummarizedCount(0);
     setExpandedCitations({});
     setInput('');
     if (nextMode === 'github') {
@@ -291,6 +300,8 @@ function ScopedChatInterface({
     setMode('meetings');
     setActiveSessionId(targetSessionId);
     setSelectedMeetingId(session.selected_meeting_id || '');
+    setConversationSummary(null);
+    setSummarizedCount(0);
     setExpandedCitations({});
 
     if (session.messages && session.messages.length > 0) {
@@ -414,14 +425,18 @@ function ScopedChatInterface({
     let streamedText = '';
 
     try {
-      // Build history of previous turns
-      const historyTurns = messages
+      // Build recent 6-turn window and any newly overflowed turns since last summary
+      const validHistory = messages
         .filter((m) => !m.id.startsWith('err-') && !m.content.startsWith('⚠️'))
-        .slice(-6)
         .map((m) => ({
           role: m.role,
           content: m.content.slice(0, 2000),
         }));
+      const windowStart = Math.max(0, validHistory.length - 6);
+      const historyTurns = validHistory.slice(windowStart);
+      const overflowTurns = windowStart > summarizedCount
+        ? validHistory.slice(summarizedCount, windowStart)
+        : [];
 
       const res = targetMode === 'meetings'
         ? await sendChatMessageStream(
@@ -431,6 +446,8 @@ function ScopedChatInterface({
               meeting_id: selectedMeetingId ? selectedMeetingId : null,
               query: text,
               history: historyTurns,
+              summary: conversationSummary,
+              overflow_history: overflowTurns,
               session_id: targetSessionId,
             },
             {
@@ -470,7 +487,9 @@ function ScopedChatInterface({
             meeting_id: null,
             repository_id: targetMode === 'github' ? repository?.repository_id : undefined,
             query: text,
-            history: targetMode === 'github' ? [] : historyTurns,
+            history: historyTurns,
+            summary: conversationSummary,
+            overflow_history: overflowTurns,
             session_id: null,
           });
 
@@ -519,6 +538,12 @@ function ScopedChatInterface({
         });
         if (res.citations && res.citations.length > 0) {
           setExpandedCitations((prev) => ({ ...prev, [assistantMessage.id]: true }));
+        }
+        if (typeof res.conversation_summary === 'string') {
+          setConversationSummary(res.conversation_summary || null);
+          setSummarizedCount(windowStart);
+        } else if (overflowTurns.length > 0) {
+          setSummarizedCount(windowStart);
         }
       }
     } catch (err: any) {
@@ -585,7 +610,14 @@ function ScopedChatInterface({
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
       if (modeRef.current === 'github' && workspaceIdRef.current === workspaceId) {
-        setMessages((prev) => [...prev, errorMessage]);
+        setMessages((prev) => [
+          ...prev.map((item) =>
+            item.id === message.id && message.githubDraft?.action === 'implement_issue'
+              ? { ...item, githubDraft: message.githubDraft }
+              : item
+          ),
+          errorMessage,
+        ]);
       }
     } finally {
       setLoading(false);
@@ -903,6 +935,8 @@ function ScopedChatInterface({
                   disabled={loading}
                   onChange={(event) => {
                     setMessages([]);
+                    setConversationSummary(null);
+                    setSummarizedCount(0);
                     setInput('');
                     setSelectedRepositoryId(Number(event.target.value));
                   }}
@@ -1077,19 +1111,61 @@ function ScopedChatInterface({
 
                       {msg.githubDraft && (
                         <div className="rounded-xl border border-indigo-500/30 dashboard-surface bg-[#0e0e14] p-3 text-xs space-y-2">
-                          <p className="font-medium text-white">
-                            {msg.githubDraft.repository} · {msg.githubDraft.action === 'comment'
-                              ? `Comment on #${msg.githubDraft.issue_number}` : 'New issue'}
-                          </p>
-                          {msg.githubDraft.title && <p className="text-neutral-200">{msg.githubDraft.title}</p>}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-medium text-white">
+                              {msg.githubDraft.repository} ·{' '}
+                              {msg.githubDraft.action === 'implement_issue'
+                                ? (msg.githubDraft.issue_number ? `Implement #${msg.githubDraft.issue_number}` : 'Implement via PR')
+                                : msg.githubDraft.action === 'comment'
+                                  ? `Comment on #${msg.githubDraft.issue_number}`
+                                  : 'New issue'}
+                            </p>
+                            {msg.githubDraft.action === 'implement_issue' && msg.githubDraft.branch_name && (
+                              <span className="rounded bg-white/5 px-2 py-0.5 font-mono text-[11px] text-indigo-300">
+                                {msg.githubDraft.base_branch || 'main'} → {msg.githubDraft.branch_name}
+                              </span>
+                            )}
+                          </div>
+                          {(msg.githubDraft.pr_title || msg.githubDraft.title) && (
+                            <p className="font-medium text-neutral-200">{msg.githubDraft.pr_title || msg.githubDraft.title}</p>
+                          )}
                           {msg.githubDraft.body && <p className="whitespace-pre-wrap text-neutral-300">{msg.githubDraft.body}</p>}
+                          {msg.githubDraft.changes && msg.githubDraft.changes.length > 0 && (
+                            <div className="space-y-1.5 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedDraftChanges((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-300 hover:text-indigo-200"
+                              >
+                                {expandedDraftChanges[msg.id] ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                                {expandedDraftChanges[msg.id] ? 'Hide' : 'Preview'} {msg.githubDraft.changes.length} file change{msg.githubDraft.changes.length === 1 ? '' : 's'}
+                              </button>
+                              {expandedDraftChanges[msg.id] && (
+                                <div className="space-y-2 rounded-lg border border-white/10 bg-[#09090d] p-2">
+                                  {msg.githubDraft.changes.map((change, idx) => (
+                                    <div key={`${change.path}-${idx}`} className="space-y-1">
+                                      <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                                        <span className="truncate text-neutral-200">{change.path}</span>
+                                        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] uppercase ${change.operation === 'delete' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
+                                          {change.operation}
+                                        </span>
+                                      </div>
+                                      {change.operation !== 'delete' && change.content && (
+                                        <pre className="max-h-36 overflow-auto rounded bg-black/40 p-2 font-mono text-[11px] text-neutral-300">{change.content}</pre>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
                           <button
                             type="button"
                             disabled={loading}
                             onClick={() => void handleConfirm(msg)}
                             className="rounded-md bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
                           >
-                            Confirm
+                            {msg.githubDraft.action === 'implement_issue' ? 'Confirm & Open PR' : 'Confirm'}
                           </button>
                         </div>
                       )}
