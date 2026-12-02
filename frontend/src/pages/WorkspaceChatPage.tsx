@@ -13,6 +13,8 @@ import MessageComposer from '../components/chat/MessageComposer';
 import ConversationDetailsDrawer from '../components/chat/ConversationDetailsDrawer';
 import ChatSearchModal from '../components/chat/ChatSearchModal';
 import ChatNotificationToast from '../components/chat/ChatNotificationToast';
+import CreateChannelModal from '../components/chat/CreateChannelModal';
+import BrowseChannelsModal from '../components/chat/BrowseChannelsModal';
 import type { WorkspaceMessage } from '../types/workspaceChat';
 
 export type DetailsDrawerTab = 'about' | 'members' | 'files' | 'pinned';
@@ -29,6 +31,8 @@ function WorkspaceChatInner() {
   } = useChat();
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [showCreateChannelModal, setShowCreateChannelModal] = useState(false);
+  const [showBrowseChannelsModal, setShowBrowseChannelsModal] = useState(false);
   const [showMobileChannels, setShowMobileChannels] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [detailsTab, setDetailsTab] = useState<DetailsDrawerTab>('about');
@@ -125,7 +129,11 @@ function WorkspaceChatInner() {
 
       {/* Desktop Chat Sidebar */}
       <div className="relative z-10 hidden lg:block lg:shrink-0">
-        <ChatSidebar onOpenSearch={() => setIsSearchOpen(true)} />
+        <ChatSidebar
+          onOpenSearch={() => setIsSearchOpen(true)}
+          onOpenBrowseChannels={() => setShowBrowseChannelsModal(true)}
+          onOpenCreateChannel={() => setShowCreateChannelModal(true)}
+        />
       </div>
 
       {/* Mobile Chat Sidebar Overlay */}
@@ -143,6 +151,14 @@ function WorkspaceChatInner() {
               onOpenSearch={() => {
                 setShowMobileChannels(false);
                 setIsSearchOpen(true);
+              }}
+              onOpenBrowseChannels={() => {
+                setShowMobileChannels(false);
+                setShowBrowseChannelsModal(true);
+              }}
+              onOpenCreateChannel={() => {
+                setShowMobileChannels(false);
+                setShowCreateChannelModal(true);
               }}
             />
           </div>
@@ -211,6 +227,19 @@ function WorkspaceChatInner() {
       />
 
       {/* In-app Toast Notification Container */}
+      <CreateChannelModal
+        isOpen={showCreateChannelModal}
+        onClose={() => setShowCreateChannelModal(false)}
+      />
+
+      <BrowseChannelsModal
+        isOpen={showBrowseChannelsModal}
+        onClose={() => setShowBrowseChannelsModal(false)}
+        onCreateChannel={() => {
+          setShowBrowseChannelsModal(false);
+          setShowCreateChannelModal(true);
+        }}
+      />
       <ChatNotificationToast />
     </div>
   );

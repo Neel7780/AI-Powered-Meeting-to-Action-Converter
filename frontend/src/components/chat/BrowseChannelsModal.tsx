@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Hash,
   Search,
@@ -12,7 +12,10 @@ import {
 } from 'lucide-react';
 
 import { useChat } from '../../context/ChatContext';
+import { useWorkspace } from '../../context/WorkspaceContext';
+import { extractErrorMessage } from '../../utils/chatHelpers';
 import type { ChannelDiscoveryItem } from '../../types/chat';
+import ChatModalShell from './ChatModalShell';
 
 interface BrowseChannelsModalProps {
   isOpen: boolean;
@@ -25,6 +28,7 @@ export default function BrowseChannelsModal({
   onClose,
   onCreateChannel,
 }: BrowseChannelsModalProps) {
+  const { currentWorkspace } = useWorkspace();
   const { discoverPublicChannels, joinPublicChannel, setActiveConversationId } = useChat();
 
   const [query, setQuery] = useState('');
@@ -32,39 +36,54 @@ export default function BrowseChannelsModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
+  const searchReqGenRef = useRef(0);
 
   const fetchChannels = useCallback(
-    async (searchQuery: string) => {
+    async (searchQuery: string, workspaceId?: string) => {
+      const gen = ++searchReqGenRef.current;
       setLoading(true);
       setError(null);
       try {
         const results = await discoverPublicChannels(searchQuery.trim() || undefined);
+        if (searchReqGenRef.current !== gen || currentWorkspace?.id !== workspaceId) {
+          return;
+        }
         setChannels(results);
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : 'Failed to search public channels');
+        if (searchReqGenRef.current !== gen || currentWorkspace?.id !== workspaceId) {
+          return;
+        }
+        setError(extractErrorMessage(err, 'Failed to search public channels'));
       } finally {
-        setLoading(false);
+        if (searchReqGenRef.current === gen && currentWorkspace?.id === workspaceId) {
+          setLoading(false);
+        }
       }
     },
-    [discoverPublicChannels]
+    [discoverPublicChannels, currentWorkspace?.id]
   );
 
   useEffect(() => {
+    searchReqGenRef.current += 1;
     if (!isOpen) {
       setQuery('');
       setChannels([]);
       setError(null);
+      setLoading(false);
+      setJoiningId(null);
       return;
     }
 
+    const wsId = currentWorkspace?.id;
     const timer = setTimeout(() => {
-      void fetchChannels(query);
+      void fetchChannels(query, wsId);
     }, 200);
 
-    return () => clearTimeout(timer);
-  }, [isOpen, query, fetchChannels]);
-
-  if (!isOpen) return null;
+    return () => {
+      clearTimeout(timer);
+      searchReqGenRef.current += 1;
+    };
+  }, [isOpen, query, currentWorkspace?.id, fetchChannels]);
 
   const handleJoin = async (channel: ChannelDiscoveryItem) => {
     if (channel.is_member) {
@@ -79,24 +98,21 @@ export default function BrowseChannelsModal({
       await joinPublicChannel(channel.id);
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to join channel');
+      setError(extractErrorMessage(err, 'Failed to join channel'));
     } finally {
       setJoiningId(null);
     }
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Browse channels"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-      onClick={onClose}
+    <ChatModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="Browse channels"
+      maxWidthClass="max-w-2xl"
+      containerClassName="flex h-[88vh] max-h-[640px] flex-col sm:h-[85vh]"
     >
-      <div
-        className="flex h-[85vh] max-h-[640px] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/12 bg-[#0b0b0e] text-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <>
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
           <div className="flex items-center gap-3">
@@ -255,7 +271,7 @@ export default function BrowseChannelsModal({
             {channels.length} {channels.length === 1 ? 'channel' : 'channels'} available
           </span>
         </div>
-      </div>
-    </div>
+      </>
+    </ChatModalShell>
   );
 }

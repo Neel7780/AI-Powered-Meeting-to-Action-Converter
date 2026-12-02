@@ -27,6 +27,7 @@ import * as chatService from '../services/chatService';
 import { getStickerLabel } from '../components/chat/stickers';
 import {
   buildParentPreview,
+  createWorkspaceLoadController,
   extractErrorMessage,
   getOldestMessageCursor,
   reconcileUnreadCounts,
@@ -239,84 +240,84 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
 
-  const workspaceLoadSequence = useRef(0);
+  const workspaceControllerRef = useRef<ReturnType<typeof createWorkspaceLoadController> | null>(
+    null
+  );
+
+  const resetWorkspaceScopedState = useCallback(() => {
+    workspaceMembersRef.current = [];
+    setWorkspaceMembers([]);
+    conversationsRef.current = [];
+    setConversations([]);
+    selectActiveConversation(null);
+    messagesRef.current = [];
+    setMessages([]);
+    setHasMoreMessages(false);
+    setLoadingMessages(false);
+    setLoadingOlderMessages(false);
+    setUnreadCounts({});
+    setOnlineUsers(new Set());
+    setTypingUsers({});
+    setPinnedMessages([]);
+    setLoadingPins(false);
+    setConversationsError(null);
+    setMessagesError(null);
+    setSearchQuery('');
+    setToastNotifications([]);
+    failedMessagesRef.current = {};
+  }, [selectActiveConversation]);
+
+  const getWorkspaceController = useCallback(() => {
+    if (!workspaceControllerRef.current) {
+      workspaceControllerRef.current = createWorkspaceLoadController(
+        {
+          fetchWorkspaceMembers: chatService.fetchWorkspaceMembers,
+          fetchWorkspaceConversations: chatService.fetchWorkspaceConversations,
+          fetchInitialUnreadCounts: chatService.fetchInitialUnreadCounts,
+          getActiveConversationId: () => activeConversationIdRef.current,
+          isDocumentHidden: () => typeof document !== 'undefined' && document.hidden,
+          resolveActiveConversationId,
+          reconcileUnreadCounts,
+        },
+        {
+          resetWorkspaceState: resetWorkspaceScopedState,
+          setWorkspaceMembers: (members) => {
+            workspaceMembersRef.current = members;
+            setWorkspaceMembers(members);
+          },
+          setConversations: (convList) => {
+            conversationsRef.current = convList;
+            setConversations(convList);
+          },
+          selectActiveConversation,
+          updateUnreadCounts: setUnreadCounts,
+          setLoadingConversations,
+          setConversationsError,
+          onMembersError: (err) => {
+            console.error('Error loading workspace members:', err);
+          },
+          onWorkspaceLoadError: (err) => {
+            console.error('Error loading chat workspace data:', err);
+          },
+        }
+      );
+    }
+    return workspaceControllerRef.current;
+  }, [resetWorkspaceScopedState, selectActiveConversation]);
 
   // 1. Load workspace members, conversations, and initial unread counts when workspace changes
   const loadWorkspaceData = useCallback(async () => {
-    const sequence = ++workspaceLoadSequence.current;
-    const wsId = currentWorkspace?.id;
-    const userId = user?.id;
-    if (!wsId || !userId) {
-      setConversations([]);
-      setWorkspaceMembers([]);
-      setUnreadCounts({});
-      setConversationsError(null);
-      selectActiveConversation(null);
-      return;
-    }
-
-    setLoadingConversations(true);
-    setConversationsError(null);
-    try {
-      const [membersResult, convResult] = await Promise.allSettled([
-        chatService.fetchWorkspaceMembers(wsId),
-        chatService.fetchWorkspaceConversations(wsId, userId),
-      ]);
-
-      if (sequence !== workspaceLoadSequence.current) return;
-
-      if (membersResult.status === 'fulfilled') {
-        setWorkspaceMembers(membersResult.value);
-      } else {
-        console.error('Error loading workspace members:', membersResult.reason);
-      }
-
-      if (convResult.status === 'rejected') {
-        throw convResult.reason;
-      }
-
-      const convList = convResult.value;
-      setConversations(convList);
-
-      const resolvedActiveId = resolveActiveConversationId(
-        activeConversationIdRef.current,
-        convList
-      );
-      if (resolvedActiveId !== activeConversationIdRef.current) {
-        selectActiveConversation(resolvedActiveId);
-      }
-
-      const initialUnreads = await chatService.fetchInitialUnreadCounts(
-        wsId,
-        userId,
-        convList.map((c) => c.id)
-      );
-      if (sequence !== workspaceLoadSequence.current) return;
-
-      const latestActiveId = activeConversationIdRef.current ?? resolvedActiveId;
-      const isDocumentHidden = typeof document !== 'undefined' && document.hidden;
-      setUnreadCounts((prev) =>
-        reconcileUnreadCounts({
-          initialUnreads,
-          activeConversationId: latestActiveId,
-          isDocumentHidden,
-          previousUnreads: prev,
-        })
-      );
-    } catch (err: unknown) {
-      if (sequence !== workspaceLoadSequence.current) return;
-      console.error('Error loading chat workspace data:', err);
-      setConversationsError(
-        extractErrorMessage(err, 'Unable to load workspace channels and messages.')
-      );
-    } finally {
-      if (sequence === workspaceLoadSequence.current) setLoadingConversations(false);
-    }
-  }, [currentWorkspace?.id, user?.id, selectActiveConversation]);
+    await getWorkspaceController().load(currentWorkspace?.id, user?.id);
+  }, [currentWorkspace?.id, user?.id, getWorkspaceController]);
 
   useEffect(() => {
-    void loadWorkspaceData();
-  }, [loadWorkspaceData]);
+    const controller = getWorkspaceController();
+    controller.syncWorkspace(currentWorkspace?.id, user?.id);
+    void controller.load(currentWorkspace?.id, user?.id);
+    return () => {
+      controller.invalidatePending();
+    };
+  }, [currentWorkspace?.id, user?.id, getWorkspaceController]);
 
   // Mark active conversation read when user returns to a hidden tab
   useEffect(() => {
@@ -364,16 +365,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
       presenceChannel
         .on('presence', { event: 'sync' }, () => {
-          if (!presenceChannel) return;
+          if (isCancelled || !presenceChannel) return;
           const state = presenceChannel.presenceState();
           const activeIds = new Set<string>();
           Object.keys(state).forEach((key) => activeIds.add(key));
           setOnlineUsers(activeIds);
         })
         .on('presence', { event: 'join' }, ({ key }) => {
+          if (isCancelled) return;
           setOnlineUsers((prev) => new Set(prev).add(key));
         })
         .on('presence', { event: 'leave' }, ({ key }) => {
+          if (isCancelled) return;
           setOnlineUsers((prev) => {
             const updated = new Set(prev);
             updated.delete(key);
@@ -573,9 +576,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
     } catch (err: unknown) {
       console.error('Error loading older messages:', err);
-      setMessagesError(extractErrorMessage(err, 'Failed to load older messages.'));
+      if (activeConversationIdRef.current === activeConversationId) {
+        setMessagesError(extractErrorMessage(err, 'Failed to load older messages.'));
+      }
     } finally {
-      setLoadingOlderMessages(false);
+      if (activeConversationIdRef.current === activeConversationId) {
+        setLoadingOlderMessages(false);
+      }
     }
   }, [activeConversationId, loadingOlderMessages, hasMoreMessages]);
 

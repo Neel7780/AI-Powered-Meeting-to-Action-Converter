@@ -26,9 +26,9 @@ def mock_user_member():
     return CurrentUser(id=uuid4(), email="member@actionpulse.io")
 
 
-@pytest.mark.parametrize("role", ["organiser", "admin", "owner"])
-def test_get_analytics_as_manager_includes_member_evaluations(role):
-    """Workspace managers receive aggregate metrics and individual scorecards."""
+@pytest.mark.parametrize("role", ["organiser", "admin", "owner", "member"])
+def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(role):
+    """Workspace members see blocker names, while managers also receive scorecards."""
     app.dependency_overrides[get_current_user] = mock_user_admin
     ws_id = str(uuid4())
     user_id_1 = str(uuid4())
@@ -76,7 +76,7 @@ def test_get_analytics_as_manager_includes_member_evaluations(role):
             "status": "blocked",
             "priority": "normal",
             "deadline_utc": None,
-            "blocked_by": "task-2",
+            "blocked_by": "earlier-task",
             "created_at": t3_created,
             "completed_at": None,
             "meeting_id": meeting_id,
@@ -86,6 +86,8 @@ def test_get_analytics_as_manager_includes_member_evaluations(role):
 
     for task, user_id in zip(tasks_mock_data, (user_id_1, user_id_1, user_id_2)):
         task["task_assignees"] = [{"user_id": user_id, "is_primary": True}]
+
+    tasks_mock_data[2]["task_assignees"].insert(0, {"user_id": user_id_1, "is_primary": False})
 
     members_mock_data = [
         {"user_id": user_id_1, "role": "member"},
@@ -110,18 +112,21 @@ def test_get_analytics_as_manager_includes_member_evaluations(role):
         mock_db = MagicMock()
         mock_db_getter.return_value = mock_db
 
+        table_mocks = {}
+
         def mock_table(name: str):
-            table_mock = MagicMock()
+            table_mock = table_mocks.setdefault(name, MagicMock())
             if name == "tasks":
                 query = table_mock.select.return_value.eq.return_value.in_.return_value.gte.return_value
                 query.order.return_value.range.return_value.execute.return_value.data = tasks_mock_data
+                lookup = table_mock.select.return_value.eq.return_value.in_.return_value
+                lookup.execute.return_value.data = [{"id": "earlier-task", "title": "Review database design", "meeting_id": meeting_id}]
             elif name == "meetings":
                 m_mock = table_mock.select.return_value.eq.return_value.order.return_value.range.return_value
                 m_mock.execute.return_value = MagicMock(data=meetings_mock_data)
             elif name == "workspace_members":
-                table_mock.select.return_value.eq.return_value.execute.return_value = MagicMock(
-                    data=members_mock_data
-                )
+                members_query = table_mock.select.return_value.eq.return_value.order.return_value
+                members_query.range.return_value.execute.return_value.data = members_mock_data
             elif name == "profiles":
                 table_mock.select.return_value.in_.return_value.execute.return_value = MagicMock(
                     data=profiles_mock_data
@@ -139,20 +144,27 @@ def test_get_analytics_as_manager_includes_member_evaluations(role):
         assert data["kpis"]["total_tasks"] == 3
         assert data["kpis"]["completed_tasks"] == 1
         assert data["kpis"]["currently_overdue"] == 1  # task-2 is past deadline
-        assert data["kpis"]["currently_blocked"] >= 1  # task-3 is blocked
+        assert data["kpis"]["currently_blocked"] == 1
         assert data["kpis"]["completion_rate"] == 33.3
 
         # Check Bottleneck Analysis
-        assert len(data["bottlenecks"]) >= 1
+        assert len(data["bottlenecks"]) == 1
         blocked_item = next(b for b in data["bottlenecks"] if b["title"] == "Write Unit Tests")
-        assert blocked_item["blocked_by_title"] == "Database Optimization"
+        assert blocked_item["blocked_by_title"] == "Review database design"
+        assert blocked_item["assignee_name"] == "Bob Tester"
+        table_mocks["tasks"].select.return_value.eq.return_value.in_.assert_any_call("id", ["earlier-task"])
+        if role == "member":
+            assert data["member_evaluations"] is None
+            table_mocks["profiles"].select.assert_called_once_with("id, display_name")
+            table_mocks["profiles"].select.return_value.in_.assert_called_once_with("id", [user_id_2])
 
+    if role != "member":
         # Check manager-only member evaluations
         assert data["member_evaluations"] is not None
         assert len(data["member_evaluations"]) == 2
 
         alice = next(m for m in data["member_evaluations"] if m["display_name"] == "Alice Developer")
-        assert alice["total_assigned"] == 2
+        assert alice["total_assigned"] == 3
         assert alice["completed_total"] == 1
         assert alice["completed_on_time"] == 1
         assert alice["currently_overdue"] == 1
@@ -226,7 +238,7 @@ def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
         {"id": f"{index:03}", "status": "todo", "meeting_id": public_id}
         for index in range(200)
     ]
-    tasks[0].update(blocked_by="201", title="Public blocker")
+    tasks[0].update(status="blocked", blocked_by="201", title="Public blocker")
     tasks.extend([
         {"id": "200", "status": "done", "meeting_id": public_id},
         {"id": "201", "status": "blocked", "meeting_id": private_id, "title": "Private blocker"},
@@ -252,8 +264,11 @@ def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
         participants.execute.return_value.data = [{"meeting_id": private_id}] if access == "participant" else []
 
         def scope_tasks(column, ids):
-            assert column == "meeting_id"
             scoped = MagicMock()
+            if column == "id":
+                scoped.execute.return_value.data = [task for task in tasks if task["id"] in ids]
+                return scoped
+            assert column == "meeting_id"
             scoped.order.return_value = paged_query([task for task in tasks if task["meeting_id"] in ids])
             return scoped
 
@@ -268,6 +283,8 @@ def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
 
     assert response.status_code == filtered.status_code == 200
     assert response.json()["kpis"]["completed_tasks"] == 1
+    public_blocker = next(item for item in response.json()["bottlenecks"] if item["title"] == "Public blocker")
+    assert public_blocker["blocked_by_title"] == (None if access == "none" else "Private blocker")
     if access == "none":
         assert response.json()["kpis"]["total_tasks"] == 201
         assert "Private" not in response.text

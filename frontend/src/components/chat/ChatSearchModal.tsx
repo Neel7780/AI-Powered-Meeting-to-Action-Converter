@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Search, X, Hash, MessageSquare, Loader2, Calendar } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
 import type { ChatMessageSearchResult } from '../../types/workspaceChat';
+import ChatModalShell from './ChatModalShell';
 
 interface ChatSearchModalProps {
   isOpen: boolean;
@@ -12,7 +13,7 @@ export default function ChatSearchModal({
   isOpen,
   onClose,
 }: ChatSearchModalProps) {
-  const { activeConversation, searchMessages, setActiveConversationId } = useChat();
+  const { activeConversation, conversations, searchMessages, setActiveConversationId } = useChat();
 
   const [query, setQuery] = useState('');
   const [scopeToCurrent, setScopeToCurrent] = useState(false);
@@ -25,24 +26,14 @@ export default function ChatSearchModal({
 
   useEffect(() => {
     if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 50);
+      const focusTimer = setTimeout(() => inputRef.current?.focus(), 50);
+      return () => clearTimeout(focusTimer);
     } else {
       setQuery('');
       setResults([]);
       setHasSearched(false);
     }
   }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (searchTimeoutRef.current) {
@@ -114,20 +105,14 @@ export default function ChatSearchModal({
     });
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Search messages"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 p-4 pt-16 backdrop-blur-sm"
-      onClick={onClose}
+    <ChatModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="Search messages"
+      maxWidthClass="max-w-2xl"
+      alignTop
     >
-      <div
-        className="w-full max-w-2xl overflow-hidden rounded-xl border border-white/12 bg-[#0b0b0e] text-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Top Input Bar */}
         <div className="flex items-center gap-3 border-b border-white/[0.08] p-4">
           <Search className="size-4 shrink-0 text-neutral-400" />
@@ -231,7 +216,8 @@ export default function ChatSearchModal({
                           ) : (
                             <MessageSquare className="size-2.5 text-neutral-400" />
                           )}
-                          {res.conversation_name}
+                          {conversations.find((c) => c.id === res.conversation_id)?.name ||
+                            (res.conversation_name || (res.conversation_type === 'channel' ? 'channel' : 'Direct Message'))}
                         </span>
                       </div>
                       <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-neutral-500">
@@ -249,7 +235,6 @@ export default function ChatSearchModal({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ChatModalShell>
   );
 }
