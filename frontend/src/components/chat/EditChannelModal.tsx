@@ -123,7 +123,7 @@ export default function EditChannelModal({
               className={`flex items-center rounded-md border px-3 py-2 ${
                 isGeneral
                   ? 'cursor-not-allowed border-white/[0.06] bg-white/[0.03] text-neutral-500'
-                  : 'border-white/10 bg-[#060608] focus-within:border-white/30 focus-within:ring-1 focus-within:ring-white/15'
+                  : 'chat-input-shell'
               }`}
             >
               <span className="text-sm font-semibold text-neutral-500">#</span>
@@ -179,7 +179,7 @@ export default function EditChannelModal({
           </div>
 
           {/* Privacy Toggle */}
-          <div className="rounded-lg border border-white/[0.08] bg-[#08080a] p-3">
+          <div className="chat-card rounded-lg border p-3">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <span className="text-xs font-semibold text-white">

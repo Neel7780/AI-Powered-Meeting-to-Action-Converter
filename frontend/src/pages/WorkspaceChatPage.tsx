@@ -1,10 +1,15 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Loader2, MessageSquare } from 'lucide-react';
+import '@fontsource-variable/dm-sans';
+import '@fontsource-variable/manrope';
+import '../dashboard-theme.css';
+import '../dashboard-layout.css';
 import Navbar from '../components/layout/Navbar';
 import Sidebar from '../components/layout/Sidebar';
 import { ChatProvider, useChat } from '../context/ChatContext';
 import { useAuth } from '../context/AuthContext';
+import { DashboardLightContext, useDashboardTheme } from '../context/DashboardThemeContext';
 import { useWorkspace } from '../context/WorkspaceContext';
 import ChatSidebar from '../components/chat/ChatSidebar';
 import ConversationHeader from '../components/chat/ConversationHeader';
@@ -14,7 +19,7 @@ import ConversationDetailsDrawer from '../components/chat/ConversationDetailsDra
 import ChatSearchModal from '../components/chat/ChatSearchModal';
 import ChatNotificationToast from '../components/chat/ChatNotificationToast';
 import CreateChannelModal from '../components/chat/CreateChannelModal';
-import BrowseChannelsModal from '../components/chat/BrowseChannelsModal';
+import { BrowseChannelsView } from '../components/chat/BrowseChannelsModal';
 import NewDmModal from '../components/chat/NewDmModal';
 import type { WorkspaceMessage } from '../types/workspaceChat';
 
@@ -33,9 +38,14 @@ function WorkspaceChatInner() {
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [showCreateChannelModal, setShowCreateChannelModal] = useState(false);
-  const [showBrowseChannelsModal, setShowBrowseChannelsModal] = useState(false);
+  const [showBrowseChannels, setShowBrowseChannels] = useState(false);
   const [showNewDmModal, setShowNewDmModal] = useState(false);
   const [showMobileChannels, setShowMobileChannels] = useState(false);
+
+  useEffect(() => {
+    setShowBrowseChannels(false);
+    setShowDetails(false);
+  }, [currentWorkspace?.id]);
   const [showDetails, setShowDetails] = useState(false);
   const [detailsTab, setDetailsTab] = useState<DetailsDrawerTab>('about');
   const [replyingTo, setReplyingTo] = useState<{
@@ -89,9 +99,9 @@ function WorkspaceChatInner() {
 
   if (workspaceLoading) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-[#050507] text-white">
+      <div className="chat-stage flex h-full w-full items-center justify-center text-white">
         <div className="text-center">
-          <div className="mx-auto flex size-10 items-center justify-center rounded-lg border border-white/10 bg-[#0b0b0e]">
+          <div className="chat-icon-box mx-auto flex size-10 items-center justify-center rounded-lg border">
             <Loader2 className="size-5 animate-spin text-neutral-300" />
           </div>
           <p className="mt-3 font-mono text-[11px] uppercase tracking-wider text-neutral-500">
@@ -104,10 +114,10 @@ function WorkspaceChatInner() {
 
   if (!currentWorkspace) {
     return (
-      <div className="relative flex h-full w-full items-center justify-center bg-[#050507] p-6 text-center text-white">
+      <div className="chat-stage relative flex h-full w-full items-center justify-center p-6 text-center text-white">
         <div aria-hidden="true" className="hero-atmosphere pointer-events-none absolute inset-0 opacity-40" />
         <div className="panel relative max-w-md p-6">
-          <div className="mx-auto mb-3 flex size-10 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-neutral-300">
+          <div className="chat-icon-box mx-auto mb-3 flex size-10 items-center justify-center rounded-lg border text-neutral-300">
             <MessageSquare className="size-5" />
           </div>
           <h2 className="text-base font-semibold tracking-tight text-white">
@@ -122,7 +132,7 @@ function WorkspaceChatInner() {
   }
 
   return (
-    <div className="relative flex h-full flex-1 overflow-hidden bg-[#050507] text-white">
+    <div className="chat-stage relative flex h-full flex-1 overflow-hidden text-white">
       {/* Subtle ActionPulse grid atmosphere behind conversation stage */}
       <div
         aria-hidden="true"
@@ -132,8 +142,9 @@ function WorkspaceChatInner() {
       {/* Desktop Chat Sidebar */}
       <div className="relative z-10 hidden lg:block lg:shrink-0">
         <ChatSidebar
+          onSelectConversation={() => setShowBrowseChannels(false)}
           onOpenSearch={() => setIsSearchOpen(true)}
-          onOpenBrowseChannels={() => setShowBrowseChannelsModal(true)}
+          onOpenBrowseChannels={() => setShowBrowseChannels(true)}
           onOpenCreateChannel={() => setShowCreateChannelModal(true)}
           onOpenNewDm={() => setShowNewDmModal(true)}
         />
@@ -145,19 +156,22 @@ function WorkspaceChatInner() {
           <button
             type="button"
             aria-label="Close channels sidebar"
-            className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+            className="dashboard-scrim absolute inset-0 bg-black/75 backdrop-blur-sm"
             onClick={() => setShowMobileChannels(false)}
           />
-          <div className="relative z-10 h-full w-72 border-r border-white/10 bg-[#070709] shadow-2xl">
+          <div className="chat-sidebar relative z-10 h-full w-72 border-r shadow-2xl">
             <ChatSidebar
-              onSelectConversation={() => setShowMobileChannels(false)}
+              onSelectConversation={() => {
+                setShowMobileChannels(false);
+                setShowBrowseChannels(false);
+              }}
               onOpenSearch={() => {
                 setShowMobileChannels(false);
                 setIsSearchOpen(true);
               }}
               onOpenBrowseChannels={() => {
                 setShowMobileChannels(false);
-                setShowBrowseChannelsModal(true);
+                setShowBrowseChannels(true);
               }}
               onOpenCreateChannel={() => {
                 setShowMobileChannels(false);
@@ -172,32 +186,54 @@ function WorkspaceChatInner() {
         </div>
       )}
 
-      {/* Center Conversation Area */}
+      {/* Center Conversation / Channel Discovery Area */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
-        <ConversationHeader
-          onToggleSidebar={() => setShowMobileChannels((v) => !v)}
-          onToggleDetails={() => {
-            setDetailsTab('about');
-            setShowDetails((v) => !v);
-          }}
-          onOpenPinned={() => openDetailsTab('pinned')}
-          onOpenMembers={() => openDetailsTab('members')}
-          isDetailsOpen={showDetails}
-          onOpenSearch={() => setIsSearchOpen(true)}
-        />
-
-        <MessageList onReply={handleReply} />
-
-        {activeConversation && (
-          <MessageComposer
-            replyingTo={replyingTo}
-            onCancelReply={() => setReplyingTo(null)}
+        {showBrowseChannels ? (
+          <BrowseChannelsView
+            isOpen={showBrowseChannels}
+            onClose={() => setShowBrowseChannels(false)}
+            onCreateChannel={() => {
+              setShowBrowseChannels(false);
+              setShowCreateChannelModal(true);
+            }}
+            onOpenSidebar={() => setShowMobileChannels(true)}
+            variant="panel"
           />
+        ) : (
+          <>
+            {activeConversation && (
+              <ConversationHeader
+                onToggleSidebar={() => setShowMobileChannels((v) => !v)}
+                onToggleDetails={() => {
+                  setDetailsTab('about');
+                  setShowDetails((v) => !v);
+                }}
+                onOpenPinned={() => openDetailsTab('pinned')}
+                onOpenMembers={() => openDetailsTab('members')}
+                isDetailsOpen={showDetails}
+                onOpenSearch={() => setIsSearchOpen(true)}
+              />
+            )}
+
+            <MessageList
+              onReply={handleReply}
+              onOpenSidebar={() => setShowMobileChannels(true)}
+              onOpenBrowseChannels={() => setShowBrowseChannels(true)}
+              onOpenNewDm={() => setShowNewDmModal(true)}
+            />
+
+            {activeConversation && (
+              <MessageComposer
+                replyingTo={replyingTo}
+                onCancelReply={() => setReplyingTo(null)}
+              />
+            )}
+          </>
         )}
       </div>
 
       {/* Right Details Panel — Desktop side panel & Mobile slide-over overlay */}
-      {showDetails && (
+      {showDetails && !showBrowseChannels && (
         <>
           <div className="relative z-10 hidden lg:block lg:shrink-0">
             <ConversationDetailsDrawer
@@ -212,10 +248,10 @@ function WorkspaceChatInner() {
             <button
               type="button"
               aria-label="Close conversation details"
-              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+              className="dashboard-scrim absolute inset-0 bg-black/75 backdrop-blur-sm"
               onClick={() => setShowDetails(false)}
             />
-            <div className="relative z-10 h-full max-w-[90vw] border-l border-white/10 bg-[#09090c] shadow-2xl">
+            <div className="chat-drawer relative z-10 h-full max-w-[90vw] border-l shadow-2xl">
               <ConversationDetailsDrawer
                 isOpen={showDetails}
                 onClose={() => setShowDetails(false)}
@@ -239,15 +275,6 @@ function WorkspaceChatInner() {
         onClose={() => setShowCreateChannelModal(false)}
       />
 
-      <BrowseChannelsModal
-        isOpen={showBrowseChannelsModal}
-        onClose={() => setShowBrowseChannelsModal(false)}
-        onCreateChannel={() => {
-          setShowBrowseChannelsModal(false);
-          setShowCreateChannelModal(true);
-        }}
-      />
-
       <NewDmModal
         isOpen={showNewDmModal}
         onClose={() => setShowNewDmModal(false)}
@@ -261,41 +288,50 @@ function WorkspaceChatInner() {
 export default function WorkspaceChatPage() {
   const { user } = useAuth();
   const { currentWorkspace } = useWorkspace();
+  const { light, toggleTheme } = useDashboardTheme();
   const chatScope = `${user?.id ?? ''}/${currentWorkspace?.id ?? ''}`;
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
 
   return (
-    <div className="app-canvas flex h-screen overflow-hidden text-white">
-      {/* Main App Desktop Sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r border-white/[0.06] lg:block">
-        <Sidebar />
-      </aside>
+    <DashboardLightContext.Provider value={light}>
+      <div
+        className="app-canvas flex h-screen overflow-hidden text-white"
+        data-dashboard-theme={light ? 'light' : 'dark'}
+      >
+        {/* Main App Desktop Sidebar */}
+        <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r border-white/[0.06] lg:block">
+          <Sidebar />
+        </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Navbar onMenuClick={() => setShowMobileSidebar((v) => !v)} />
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <Navbar
+            onMenuClick={() => setShowMobileSidebar((v) => !v)}
+            dashboardTheme={{ light, toggle: toggleTheme }}
+          />
 
-        {/* Main App Mobile Sidebar */}
-        {showMobileSidebar && (
-          <div className="fixed inset-0 z-50 lg:hidden">
-            <button
-              type="button"
-              aria-label="Close navigation"
-              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
-              onClick={() => setShowMobileSidebar(false)}
-            />
-            <aside className="rise-in relative z-10 h-full w-72 border-r border-white/10 shadow-2xl">
-              <Sidebar onClose={() => setShowMobileSidebar(false)} />
-            </aside>
-          </div>
-        )}
+          {/* Main App Mobile Sidebar */}
+          {showMobileSidebar && (
+            <div className="fixed inset-0 z-50 lg:hidden">
+              <button
+                type="button"
+                aria-label="Close navigation"
+                className="dashboard-scrim absolute inset-0 bg-black/75 backdrop-blur-sm"
+                onClick={() => setShowMobileSidebar(false)}
+              />
+              <aside className="rise-in relative z-10 h-full w-72 border-r border-white/10 shadow-2xl">
+                <Sidebar onClose={() => setShowMobileSidebar(false)} />
+              </aside>
+            </div>
+          )}
 
-        {/* Workspace Chat Main Content Area */}
-        <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <ChatProvider key={chatScope}>
-            <WorkspaceChatInner />
-          </ChatProvider>
-        </main>
+          {/* Workspace Chat Main Content Area */}
+          <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <ChatProvider key={chatScope}>
+              <WorkspaceChatInner />
+            </ChatProvider>
+          </main>
+        </div>
       </div>
-    </div>
+    </DashboardLightContext.Provider>
   );
 }

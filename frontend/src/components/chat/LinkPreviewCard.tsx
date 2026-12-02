@@ -36,7 +36,7 @@ export default function LinkPreviewCard({ url }: LinkPreviewCardProps) {
       href={safeHref}
       target="_blank"
       rel="noopener noreferrer"
-      className="mt-2 flex max-w-md overflow-hidden rounded-lg border border-white/10 bg-[#0b0b0e] transition-colors hover:border-white/25 hover:bg-[#111116]"
+      className="chat-card chat-card-hover mt-2 flex max-w-md overflow-hidden rounded-lg border transition-colors"
     >
       <div className="min-w-0 flex-1 p-3">
         <div className="flex items-center gap-1.5 font-mono text-[10px] text-neutral-400">
@@ -59,7 +59,7 @@ export default function LinkPreviewCard({ url }: LinkPreviewCardProps) {
       </div>
 
       {safeImage && (
-        <div className="w-24 shrink-0 border-l border-white/10 bg-[#070709]">
+        <div className="chat-toolbar w-24 shrink-0 border-l">
           <img
             src={safeImage}
             alt={preview.title || 'Link preview'}

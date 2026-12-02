@@ -139,7 +139,7 @@ export default function ChatSearchModal({
         </div>
 
         {/* Scope Selector Filters */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#08080a] px-4 py-2 text-xs">
+        <div className="chat-toolbar flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs">
           <div className="flex items-center gap-2">
             <span className="eyebrow">Scope</span>
             <button
@@ -168,7 +168,13 @@ export default function ChatSearchModal({
                 ) : (
                   <MessageSquare className="size-3" />
                 )}
-                <span>{activeConversation.name || 'Current'}</span>
+                <span>
+                  {sanitizeConversationLabel(
+                    activeConversation.name,
+                    activeConversation.type,
+                    activeConversation.type === 'channel' ? 'channel' : 'Direct Message'
+                  )}
+                </span>
               </button>
             )}
           </div>
@@ -201,7 +207,7 @@ export default function ChatSearchModal({
                   onClick={() => handleSelectResult(res)}
                   className="flex w-full items-start gap-3 rounded-lg border border-transparent p-3 text-left transition-colors hover:border-white/10 hover:bg-white/[0.04]"
                 >
-                  <div className="flex size-8 shrink-0 select-none items-center justify-center rounded-md border border-white/10 bg-[#14141a] text-xs font-semibold text-white">
+                  <div className="chat-avatar-fallback flex size-8 shrink-0 select-none items-center justify-center rounded-md border text-xs font-semibold">
                     {res.sender_name.charAt(0).toUpperCase()}
                   </div>
 

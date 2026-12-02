@@ -1106,6 +1106,352 @@ def test_delete_chat_message_sender_deletes_and_cleans_only_target_attachments()
         app.dependency_overrides.clear()
 
 
+class _DmTestQuery:
+    def __init__(self, rows: list[dict]):
+        self._rows = rows
+        self._eq_filters: list[tuple[str, object]] = []
+        self._in_filters: list[tuple[str, set[str]]] = []
+        self._is_filters: list[tuple[str, object]] = []
+        self._ilike_filters: list[tuple[str, str]] = []
+        self._insert_payload = None
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def insert(self, payload):
+        self._insert_payload = payload
+        return self
+
+    def eq(self, col: str, val: object):
+        self._eq_filters.append((col, val))
+        return self
+
+    def in_(self, col: str, vals):
+        self._in_filters.append((col, {str(v) for v in vals}))
+        return self
+
+    def is_(self, col: str, val: object):
+        self._is_filters.append((col, val))
+        return self
+
+    def ilike(self, col: str, pattern: str):
+        self._ilike_filters.append((col, pattern.strip("%").lower()))
+        return self
+
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        if self._insert_payload is not None:
+            items = self._insert_payload if isinstance(self._insert_payload, list) else [self._insert_payload]
+            inserted = []
+            for item in items:
+                row = dict(item)
+                row.setdefault("id", str(uuid4()))
+                row.setdefault("created_at", "2026-12-02T00:00:00Z")
+                self._rows.append(row)
+                inserted.append(row)
+            return MagicMock(data=inserted)
+
+        matched = []
+        for row in self._rows:
+            if any(str(row.get(c)) != str(v) for c, v in self._eq_filters):
+                continue
+            if any(str(row.get(c)) not in vals for c, vals in self._in_filters):
+                continue
+            if any((row.get(c) is not None if v == "null" else row.get(c) != v) for c, v in self._is_filters):
+                continue
+            if any(needle not in str(row.get(c) or "").lower() for c, needle in self._ilike_filters):
+                continue
+            matched.append(row)
+        return MagicMock(data=matched)
+
+
+class _DmTestDB:
+    def __init__(self, tables: dict[str, list[dict]]):
+        self.tables = tables
+
+    def table(self, name: str):
+        return _DmTestQuery(self.tables.setdefault(name, []))
+
+
+def test_group_dm_dedup_and_search_never_expose_raw_dm_or_gdm_ids():
+    """Verify group creation deduplicates identical participant sets and resolves readable labels in search/group APIs."""
+    ws_id = str(uuid4())
+    me_id = str(uuid4())
+    alice_id = str(uuid4())
+    bob_id = str(uuid4())
+    existing_gdm_id = str(uuid4())
+    one_to_one_id = str(uuid4())
+
+    db = _DmTestDB(
+        {
+            "workspace_members": [
+                {"workspace_id": ws_id, "user_id": me_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": alice_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": bob_id, "role": "member"},
+            ],
+            "profiles": [
+                {"id": me_id, "display_name": "Krish", "email": "krish@example.com", "avatar_url": None},
+                {"id": alice_id, "display_name": "Alice", "email": "alice@example.com", "avatar_url": None},
+                {"id": bob_id, "display_name": "Bob", "email": "bob@example.com", "avatar_url": None},
+            ],
+            "conversations": [
+                {
+                    "id": one_to_one_id,
+                    "workspace_id": ws_id,
+                    "type": "dm",
+                    "name": f"dm:{me_id}:{alice_id}",
+                    "topic": None,
+                    "is_private": True,
+                    "created_by": me_id,
+                    "created_at": "2026-12-01T00:00:00Z",
+                },
+                {
+                    "id": existing_gdm_id,
+                    "workspace_id": ws_id,
+                    "type": "dm",
+                    "name": "gdm:1234567890abcdef",
+                    "topic": None,
+                    "is_private": True,
+                    "created_by": me_id,
+                    "created_at": "2026-12-01T01:00:00Z",
+                },
+            ],
+            "conversation_members": [
+                {"conversation_id": one_to_one_id, "user_id": me_id},
+                {"conversation_id": one_to_one_id, "user_id": alice_id},
+                {"conversation_id": existing_gdm_id, "user_id": me_id},
+                {"conversation_id": existing_gdm_id, "user_id": alice_id},
+                {"conversation_id": existing_gdm_id, "user_id": bob_id},
+            ],
+            "messages": [
+                {
+                    "id": str(uuid4()),
+                    "conversation_id": one_to_one_id,
+                    "workspace_id": ws_id,
+                    "sender_id": alice_id,
+                    "content": "Syncing on sprint demo",
+                    "created_at": "2026-12-02T10:00:00Z",
+                    "is_sticker": False,
+                    "deleted_at": None,
+                },
+                {
+                    "id": str(uuid4()),
+                    "conversation_id": existing_gdm_id,
+                    "workspace_id": ws_id,
+                    "sender_id": bob_id,
+                    "content": "Group sprint update",
+                    "created_at": "2026-12-02T10:05:00Z",
+                    "is_sticker": False,
+                    "deleted_at": None,
+                },
+            ],
+        }
+    )
+
+    mock_user = CurrentUser(id=me_id, email="krish@example.com")
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    try:
+        with patch("app.api.chat.get_supabase_client", return_value=db), patch(
+            "app.api.chat.require_role", return_value="member"
+        ):
+            res_dup = client.post(
+                f"/api/chat/workspaces/{ws_id}/group-conversations",
+                json={"participant_ids": [bob_id, alice_id]},
+            )
+            assert res_dup.status_code == 201
+            dup_body = res_dup.json()
+            assert dup_body["id"] == existing_gdm_id
+            assert "gdm:" not in dup_body["name"]
+            assert "Alice" in dup_body["name"] and "Bob" in dup_body["name"]
+
+            res_search = client.get(f"/api/chat/workspaces/{ws_id}/search?q=sprint")
+            assert res_search.status_code == 200
+            search_names = {r["conversation_id"]: r["conversation_name"] for r in res_search.json()}
+            assert search_names[one_to_one_id] == "Alice"
+            assert "gdm:" not in search_names[existing_gdm_id]
+            assert "Alice" in search_names[existing_gdm_id]
+    finally:
+        app.dependency_overrides.clear()
+
+
+class _DmTestQuery:
+    def __init__(self, rows: list[dict]):
+        self._rows = rows
+        self._eq_filters: list[tuple[str, object]] = []
+        self._in_filters: list[tuple[str, set[str]]] = []
+        self._is_filters: list[tuple[str, object]] = []
+        self._ilike_filters: list[tuple[str, str]] = []
+        self._insert_payload = None
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def insert(self, payload):
+        self._insert_payload = payload
+        return self
+
+    def eq(self, col: str, val: object):
+        self._eq_filters.append((col, val))
+        return self
+
+    def in_(self, col: str, vals):
+        self._in_filters.append((col, {str(v) for v in vals}))
+        return self
+
+    def is_(self, col: str, val: object):
+        self._is_filters.append((col, val))
+        return self
+
+    def ilike(self, col: str, pattern: str):
+        self._ilike_filters.append((col, pattern.strip("%").lower()))
+        return self
+
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        if self._insert_payload is not None:
+            items = self._insert_payload if isinstance(self._insert_payload, list) else [self._insert_payload]
+            inserted = []
+            for item in items:
+                row = dict(item)
+                row.setdefault("id", str(uuid4()))
+                row.setdefault("created_at", "2026-12-02T00:00:00Z")
+                self._rows.append(row)
+                inserted.append(row)
+            return MagicMock(data=inserted)
+
+        matched = []
+        for row in self._rows:
+            if any(str(row.get(c)) != str(v) for c, v in self._eq_filters):
+                continue
+            if any(str(row.get(c)) not in vals for c, vals in self._in_filters):
+                continue
+            if any((row.get(c) is not None if v == "null" else row.get(c) != v) for c, v in self._is_filters):
+                continue
+            if any(needle not in str(row.get(c) or "").lower() for c, needle in self._ilike_filters):
+                continue
+            matched.append(row)
+        return MagicMock(data=matched)
+
+
+class _DmTestDB:
+    def __init__(self, tables: dict[str, list[dict]]):
+        self.tables = tables
+
+    def table(self, name: str):
+        return _DmTestQuery(self.tables.setdefault(name, []))
+
+
+def test_group_dm_dedup_and_search_never_expose_raw_dm_or_gdm_ids():
+    """Verify group creation deduplicates identical participant sets and resolves readable labels in search/group APIs."""
+    ws_id = str(uuid4())
+    me_id = str(uuid4())
+    alice_id = str(uuid4())
+    bob_id = str(uuid4())
+    existing_gdm_id = str(uuid4())
+    one_to_one_id = str(uuid4())
+
+    db = _DmTestDB(
+        {
+            "workspace_members": [
+                {"workspace_id": ws_id, "user_id": me_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": alice_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": bob_id, "role": "member"},
+            ],
+            "profiles": [
+                {"id": me_id, "display_name": "Krish", "email": "krish@example.com", "avatar_url": None},
+                {"id": alice_id, "display_name": "Alice", "email": "alice@example.com", "avatar_url": None},
+                {"id": bob_id, "display_name": "Bob", "email": "bob@example.com", "avatar_url": None},
+            ],
+            "conversations": [
+                {
+                    "id": one_to_one_id,
+                    "workspace_id": ws_id,
+                    "type": "dm",
+                    "name": f"dm:{me_id}:{alice_id}",
+                    "topic": None,
+                    "is_private": True,
+                    "created_by": me_id,
+                    "created_at": "2026-12-01T00:00:00Z",
+                },
+                {
+                    "id": existing_gdm_id,
+                    "workspace_id": ws_id,
+                    "type": "dm",
+                    "name": "gdm:1234567890abcdef",
+                    "topic": None,
+                    "is_private": True,
+                    "created_by": me_id,
+                    "created_at": "2026-12-01T01:00:00Z",
+                },
+            ],
+            "conversation_members": [
+                {"conversation_id": one_to_one_id, "user_id": me_id},
+                {"conversation_id": one_to_one_id, "user_id": alice_id},
+                {"conversation_id": existing_gdm_id, "user_id": me_id},
+                {"conversation_id": existing_gdm_id, "user_id": alice_id},
+                {"conversation_id": existing_gdm_id, "user_id": bob_id},
+            ],
+            "messages": [
+                {
+                    "id": str(uuid4()),
+                    "conversation_id": one_to_one_id,
+                    "workspace_id": ws_id,
+                    "sender_id": alice_id,
+                    "content": "Syncing on sprint demo",
+                    "created_at": "2026-12-02T10:00:00Z",
+                    "is_sticker": False,
+                    "deleted_at": None,
+                },
+                {
+                    "id": str(uuid4()),
+                    "conversation_id": existing_gdm_id,
+                    "workspace_id": ws_id,
+                    "sender_id": bob_id,
+                    "content": "Group sprint update",
+                    "created_at": "2026-12-02T10:05:00Z",
+                    "is_sticker": False,
+                    "deleted_at": None,
+                },
+            ],
+        }
+    )
+
+    mock_user = CurrentUser(id=me_id, email="krish@example.com")
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    try:
+        with patch("app.api.chat.get_supabase_client", return_value=db), patch(
+            "app.api.chat.require_role", return_value="member"
+        ):
+            res_dup = client.post(
+                f"/api/chat/workspaces/{ws_id}/group-conversations",
+                json={"participant_ids": [bob_id, alice_id]},
+            )
+            assert res_dup.status_code == 201
+            dup_body = res_dup.json()
+            assert dup_body["id"] == existing_gdm_id
+            assert "gdm:" not in dup_body["name"]
+            assert "Alice" in dup_body["name"] and "Bob" in dup_body["name"]
+
+            res_search = client.get(f"/api/chat/workspaces/{ws_id}/search?q=sprint")
+            assert res_search.status_code == 200
+            search_names = {r["conversation_id"]: r["conversation_name"] for r in res_search.json()}
+            assert search_names[one_to_one_id] == "Alice"
+            assert "gdm:" not in search_names[existing_gdm_id]
+            assert "Alice" in search_names[existing_gdm_id]
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_delete_chat_message_admin_member_can_moderate_private_channel():
     """Workspace admin who IS a member of the private channel can moderate and clean up Storage."""
     fx = _build_delete_fixture(conv_type="channel", is_private=True)
@@ -1220,5 +1566,178 @@ def test_delete_chat_message_partial_subset_storage_failure_retries_only_remaini
             assert [row["storage_path"] for row in fx["db"].tables["message_attachments"]] == [
                 fx["sibling_path"]
             ]
+    finally:
+        app.dependency_overrides.clear()
+
+
+class _DmTestQuery:
+    def __init__(self, rows: list[dict]):
+        self._rows = rows
+        self._eq_filters: list[tuple[str, object]] = []
+        self._in_filters: list[tuple[str, set[str]]] = []
+        self._is_filters: list[tuple[str, object]] = []
+        self._ilike_filters: list[tuple[str, str]] = []
+        self._insert_payload = None
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def insert(self, payload):
+        self._insert_payload = payload
+        return self
+
+    def eq(self, col: str, val: object):
+        self._eq_filters.append((col, val))
+        return self
+
+    def in_(self, col: str, vals):
+        self._in_filters.append((col, {str(v) for v in vals}))
+        return self
+
+    def is_(self, col: str, val: object):
+        self._is_filters.append((col, val))
+        return self
+
+    def ilike(self, col: str, pattern: str):
+        self._ilike_filters.append((col, pattern.strip("%").lower()))
+        return self
+
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        if self._insert_payload is not None:
+            items = self._insert_payload if isinstance(self._insert_payload, list) else [self._insert_payload]
+            inserted = []
+            for item in items:
+                row = dict(item)
+                row.setdefault("id", str(uuid4()))
+                row.setdefault("created_at", "2026-12-02T00:00:00Z")
+                self._rows.append(row)
+                inserted.append(row)
+            return MagicMock(data=inserted)
+
+        matched = []
+        for row in self._rows:
+            if any(str(row.get(c)) != str(v) for c, v in self._eq_filters):
+                continue
+            if any(str(row.get(c)) not in vals for c, vals in self._in_filters):
+                continue
+            if any((row.get(c) is not None if v == "null" else row.get(c) != v) for c, v in self._is_filters):
+                continue
+            if any(needle not in str(row.get(c) or "").lower() for c, needle in self._ilike_filters):
+                continue
+            matched.append(row)
+        return MagicMock(data=matched)
+
+
+class _DmTestDB:
+    def __init__(self, tables: dict[str, list[dict]]):
+        self.tables = tables
+
+    def table(self, name: str):
+        return _DmTestQuery(self.tables.setdefault(name, []))
+
+
+def test_group_dm_dedup_and_search_never_expose_raw_dm_or_gdm_ids():
+    """Verify group creation deduplicates identical participant sets and resolves readable labels in search/group APIs."""
+    ws_id = str(uuid4())
+    me_id = str(uuid4())
+    alice_id = str(uuid4())
+    bob_id = str(uuid4())
+    existing_gdm_id = str(uuid4())
+    one_to_one_id = str(uuid4())
+
+    db = _DmTestDB(
+        {
+            "workspace_members": [
+                {"workspace_id": ws_id, "user_id": me_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": alice_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": bob_id, "role": "member"},
+            ],
+            "profiles": [
+                {"id": me_id, "display_name": "Krish", "email": "krish@example.com", "avatar_url": None},
+                {"id": alice_id, "display_name": "Alice", "email": "alice@example.com", "avatar_url": None},
+                {"id": bob_id, "display_name": "Bob", "email": "bob@example.com", "avatar_url": None},
+            ],
+            "conversations": [
+                {
+                    "id": one_to_one_id,
+                    "workspace_id": ws_id,
+                    "type": "dm",
+                    "name": f"dm:{me_id}:{alice_id}",
+                    "topic": None,
+                    "is_private": True,
+                    "created_by": me_id,
+                    "created_at": "2026-12-01T00:00:00Z",
+                },
+                {
+                    "id": existing_gdm_id,
+                    "workspace_id": ws_id,
+                    "type": "dm",
+                    "name": "gdm:1234567890abcdef",
+                    "topic": None,
+                    "is_private": True,
+                    "created_by": me_id,
+                    "created_at": "2026-12-01T01:00:00Z",
+                },
+            ],
+            "conversation_members": [
+                {"conversation_id": one_to_one_id, "user_id": me_id},
+                {"conversation_id": one_to_one_id, "user_id": alice_id},
+                {"conversation_id": existing_gdm_id, "user_id": me_id},
+                {"conversation_id": existing_gdm_id, "user_id": alice_id},
+                {"conversation_id": existing_gdm_id, "user_id": bob_id},
+            ],
+            "messages": [
+                {
+                    "id": str(uuid4()),
+                    "conversation_id": one_to_one_id,
+                    "workspace_id": ws_id,
+                    "sender_id": alice_id,
+                    "content": "Syncing on sprint demo",
+                    "created_at": "2026-12-02T10:00:00Z",
+                    "is_sticker": False,
+                    "deleted_at": None,
+                },
+                {
+                    "id": str(uuid4()),
+                    "conversation_id": existing_gdm_id,
+                    "workspace_id": ws_id,
+                    "sender_id": bob_id,
+                    "content": "Group sprint update",
+                    "created_at": "2026-12-02T10:05:00Z",
+                    "is_sticker": False,
+                    "deleted_at": None,
+                },
+            ],
+        }
+    )
+
+    mock_user = CurrentUser(id=me_id, email="krish@example.com")
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    try:
+        with patch("app.api.chat.get_supabase_client", return_value=db), patch(
+            "app.api.chat.require_role", return_value="member"
+        ):
+            res_dup = client.post(
+                f"/api/chat/workspaces/{ws_id}/group-conversations",
+                json={"participant_ids": [bob_id, alice_id]},
+            )
+            assert res_dup.status_code == 201
+            dup_body = res_dup.json()
+            assert dup_body["id"] == existing_gdm_id
+            assert "gdm:" not in dup_body["name"]
+            assert "Alice" in dup_body["name"] and "Bob" in dup_body["name"]
+
+            res_search = client.get(f"/api/chat/workspaces/{ws_id}/search?q=sprint")
+            assert res_search.status_code == 200
+            search_names = {r["conversation_id"]: r["conversation_name"] for r in res_search.json()}
+            assert search_names[one_to_one_id] == "Alice"
+            assert "gdm:" not in search_names[existing_gdm_id]
+            assert "Alice" in search_names[existing_gdm_id]
     finally:
         app.dependency_overrides.clear()

@@ -110,6 +110,7 @@ interface ChatContextType {
   dismissToast: (id: string) => void;
   sendTypingIndicator: () => void;
   refreshConversations: () => Promise<void>;
+  refreshMembers: () => Promise<void>;
 }
 
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
@@ -323,6 +324,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // 1. Load workspace members, conversations, and initial unread counts when workspace changes
   const loadWorkspaceData = useCallback(async () => {
     await getWorkspaceController().load(currentWorkspace?.id, user?.id);
+  }, [currentWorkspace?.id, user?.id, getWorkspaceController]);
+
+  const refreshMembers = useCallback(async () => {
+    await getWorkspaceController().refreshMembers(currentWorkspace?.id, user?.id);
   }, [currentWorkspace?.id, user?.id, getWorkspaceController]);
 
   useEffect(() => {
@@ -1130,11 +1135,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (!user) return;
     await chatService.leaveChannel(conversationId, user.id);
     await loadWorkspaceData();
-    const general = conversations.find((c) => c.name === 'general' && c.id !== conversationId);
+    const currentList = conversationsRef.current;
+    const general = currentList.find((c) => c.name === 'general' && c.id !== conversationId);
     if (general) {
       selectActiveConversation(general.id);
     } else {
-      const remaining = conversations.find((c) => c.id !== conversationId);
+      const remaining = currentList.find((c) => c.id !== conversationId);
       selectActiveConversation(remaining ? remaining.id : null);
     }
   };
@@ -1225,6 +1231,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         dismissToast,
         sendTypingIndicator,
         refreshConversations: loadWorkspaceData,
+        refreshMembers,
       }}
     >
       {children}

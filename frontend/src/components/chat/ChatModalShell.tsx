@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useDashboardLight } from '../../context/DashboardThemeContext';
 
 interface ChatModalShellProps {
   isOpen: boolean;
@@ -39,6 +40,7 @@ export default function ChatModalShell({
   children,
 }: ChatModalShellProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const light = useDashboardLight();
   const dismiss = useEffectEvent((event: KeyboardEvent) => {
     if (disableClose) return;
     event.stopPropagation();
@@ -115,7 +117,8 @@ export default function ChatModalShell({
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
-      className={`fixed inset-0 z-[100] flex justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-4 ${
+      data-dashboard-theme={light ? 'light' : 'dark'}
+      className={`dashboard-scrim fixed inset-0 z-[100] flex justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-4 ${
         alignTop ? 'items-start pt-[8vh] sm:pt-[10vh]' : 'items-center'
       }`}
       onClick={() => {
@@ -125,7 +128,7 @@ export default function ChatModalShell({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className={`relative w-full ${maxWidthClass} overflow-hidden rounded-xl border border-white/15 bg-[#0b0b0e] text-white shadow-2xl outline-none ${containerClassName}`}
+        className={`chat-surface relative w-full ${maxWidthClass} overflow-hidden rounded-xl border text-white shadow-2xl outline-none ${containerClassName}`}
         onClick={(e) => e.stopPropagation()}
       >
         {children}
