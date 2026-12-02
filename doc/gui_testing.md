@@ -14,6 +14,8 @@
 This document presents the **GUI Testing Report** for **ActionPulse**, validating user interface correctness, navigation & route protection, interactive forms and modals, visual theme consistency (Dark & Light Dashboard modes), responsive layouts (`>= 375px` mobile through desktop), keyboard/ARIA accessibility, and Chrome Extension UI controls.
 
 ### Observed Frontend & GUI Verification Baseline
+
+The counts below describe the report’s recorded baseline. Source inspection and unit assertions provide automated evidence. Manual verification of rendered layouts, browser interactions, and the live extension remains pending.
 - **Static UI Linting (`npm run lint` / `oxlint`):** **`0 errors`** (`181 warnings`) across **`176` frontend files** using `116` rules in `434 ms`.
 - **Automated Frontend GUI & State Regression Tests (`node --test`):** **`28 passed`** across `5` standalone test files:
   - `frontend/tests/chatPhase0.test.ts` (**16 passed**): verifies mobile details overlay classes, `URL.revokeObjectURL` cleanup, clipboard image paste, lightbox `Escape` key & `aria-label="Close image preview"`, static Tailwind classes for stickers, `LinkPreviewCard` rendering, and race-free workspace switching.
@@ -84,14 +86,14 @@ This document presents the **GUI Testing Report** for **ActionPulse**, validatin
 | **GUI-18** | Workspace Chat Responsive Drawer & Lightbox (`WorkspaceChatPage.tsx`, `MessageItem.tsx`) | Open details drawer on mobile (`< lg`); open image attachment lightbox and press `Escape` or Close | Details drawer uses `fixed inset-0 z-50 flex justify-end lg:hidden`; `Escape` key and `aria-label="Close image preview"` button close lightbox cleanly. | `chatPhase0.test.ts` (Priority 6 & 8) — **PASS** |
 | **GUI-19** | Chat Composer Paste, ObjectURL & Stickers (`MessageComposer.tsx`, `StickerPickerPopover.tsx`) | Paste image from clipboard; remove attachment; insert sticker | `onPaste={handlePaste}` attaches image preview; removing preview calls `URL.revokeObjectURL` to prevent memory leaks; stickers render static Tailwind classes and disallow inline editing. | `chatPhase0.test.ts` (Priority 4, 6 & 8) — **PASS** |
 | **GUI-20** | Chat Workspace Switching & Unread Badges (`ChatContext`) | Switch from Workspace A to Workspace B while A's fetch is slow/failing | Workspace A members clear immediately; stale A responses/errors never overwrite Workspace B state or spinner; hidden-tab unread counts preserved. | `chatPhase0.test.ts` (Hardening 3 & regression checks) — **PASS** |
-| **GUI-21** | AI Copilot Streaming UI (`ChatInterface.tsx`) | Send prompt receiving chunked SSE frames | Split SSE chunks and multi-frame buffers render incrementally without dropped tokens or markdown formatting glitches. | `copilotStreaming.test.ts` — **PASS** |
+| **GUI-21** | AI Copilot Streaming UI (`ChatInterface.tsx`) | Send prompt receiving chunked SSE frames | Split SSE chunks and multi-frame buffers render incrementally without dropped tokens or markdown formatting glitches. | `copilotStreaming.test.ts` — parser assertions passed; browser rendering check pending |
 
 ### 3.6 Chrome Extension (Manifest V3) GUI
 
 | Test ID | Extension View / Script | Test Action | Expected GUI Behavior | Verification / Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **GUI-22** | Extension Popup Account & Captures (`extension/popup/popup.html`) | Open extension popup while signed out vs. signed in | `#account` (`role="status"`) displays connection state; `#captures` lists captured meetings; `#error` (`role="alert"`) surfaces API/upload errors clearly. | `extension/popup/popup.html` — **PASS** |
-| **GUI-23** | Extension Connection Settings Form | Expand `<details id="settings">`, click `Use deployed defaults` or enter custom URL and `Save` | Validates `type="url"` inputs (`appUrl`, `apiUrl`), persists settings, and updates `#settingsStatus` (`role="status"`). | `extension/popup/popup.html` — **PASS** |
+| **GUI-22** | Extension Popup Account & Captures (`extension/popup/popup.html`) | Open extension popup while signed out vs. signed in | `#account` (`role="status"`) displays connection state; `#captures` lists captured meetings; `#error` (`role="alert"`) surfaces API/upload errors clearly. | `extension/popup/popup.html` — source inspection; manual popup testing pending |
+| **GUI-23** | Extension Connection Settings Form | Expand `<details id="settings">`, click `Use deployed defaults` or enter custom URL and `Save` | Validates `type="url"` inputs (`appUrl`, `apiUrl`), persists settings, and updates `#settingsStatus` (`role="status"`). | `extension/popup/popup.html` — source inspection; manual popup testing pending |
 | **GUI-24** | Live Meeting Caption Adapter (`extension/content/meet.js`) | Join Google Meet with raw room-code title (`Meet - xxx-xxxx-xxx`) | Adapter strips raw Meet room-code prefixes so saved meeting titles remain clean and human-readable. | `meetingLightThemeAndTitles.test.ts` — **PASS** |
 
 ---
@@ -103,7 +105,7 @@ This document presents the **GUI Testing Report** for **ActionPulse**, validatin
 | **Semantic HTML & ARIA** | Verified `role="status"`, `role="alert"`, `aria-label` (e.g. `"Close image preview"`, `"Edit action"`), `aria-labelledby` on review cards, `aria-busy` during mutations, and `aria-current="page"` on velocity tabs. | **PASS** (Source & test assertions) |
 | **Keyboard Interaction** | `Escape` handler closes image preview lightboxes (`MessageItem.tsx`); native `<button type="button/submit">`, `<fieldset disabled>`, and `<details>` elements preserve tab focus order. | **PASS** (Verified in `chatPhase0.test.ts`) |
 | **Responsive Layout (`>= 375px`)** | Mobile details overlay (`lg:hidden`), responsive flex/grid wrapping (`sm:inline`, `sm:p-5`, `break-words`), and horizontal scroll/column stacking in Kanban & Tables. | **PASS** (CSS/Tailwind check; manual device sweep pending) |
-| **Browser & Extension Matrix** | Web App targets latest Chrome, Edge, Firefox, and Safari; Manifest V3 Extension (`extension/manifest.json`) targets Chromium browsers (Chrome/Edge) across Google Meet, Zoom Web, and MS Teams. | **Conditional** (Automated code checks pass; live cross-browser/Lighthouse `>= 90` audit scheduled in staging) |
+| **Browser & Extension Matrix** | Web App targets latest Chrome, Edge, Firefox, and Safari; Manifest V3 Extension (`extension/manifest.json`) targets Chromium browsers (Chrome/Edge) across Google Meet, Zoom Web, and MS Teams. | **Conditional** (Automated code checks pass; live cross-browser/Lighthouse `>= 90` audit pending) |
 
 ---
 
