@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
-import { getTaskBoardStatus, taskBoardStatuses, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
+import { getTaskBoardStatus, isTaskAwaitingReview, taskBoardStatuses, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
 import { canMoveTask } from '@/lib/workspaceRoles';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { useAuth } from '@/context/AuthContext';
@@ -741,7 +741,9 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
                 canMoveTask={canMove}
                 status={status}
                 title={taskBoardStatusLabels[status]}
-                tasks={filteredTasks.filter((task) => !work[task.id]?.review_count && getTaskBoardStatus(task.status) === status)}
+                tasks={filteredTasks.filter((task) => (
+                  getTaskBoardStatus(task.status) === status && !isTaskAwaitingReview(task.status, work[task.id]?.review_count)
+                ))}
                 isSubmitted={(task) => Boolean(work[task.id]?.submitted_by_me)}
                 onDropTask={handleStatusChange}
                 onOpenDetails={(task) => setDetails({ taskId: task.id, section: 'overview' })}

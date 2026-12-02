@@ -12,3 +12,7 @@ export const taskBoardStatuses = Object.keys(taskBoardStatusLabels) as TaskBoard
 export function getTaskBoardStatus(status: TaskStatus): TaskBoardStatus {
   return status === 'in_progress' ? 'todo' : status;
 }
+
+export function isTaskAwaitingReview(status: TaskStatus, reviewCount = 0) {
+  return status !== 'done' && reviewCount > 0;
+}

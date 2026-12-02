@@ -42,11 +42,13 @@ function validateSubmission(link: string, files: File[], retained: TaskSubmissio
   return '';
 }
 
-export function TaskSubmissionsPanel({ workspaceId, taskId, active, onChange }: {
+export function TaskSubmissionsPanel({ workspaceId, taskId, active, onChange, onMarkTaskDone, completingTask }: {
   workspaceId: string;
   taskId: string;
   active: boolean;
   onChange: () => Promise<void>;
+  onMarkTaskDone?: () => Promise<void>;
+  completingTask: boolean;
 }) {
   const [page, setPage] = useState<SubmissionPage>();
   const [loading, setLoading] = useState(true);
@@ -265,7 +267,16 @@ export function TaskSubmissionsPanel({ workspaceId, taskId, active, onChange }: 
 
       {page && (page.can_submit || page.can_review || page.items.length > 0) && (
         <section>
-          <h3 className="mb-3 text-sm font-semibold">{page.can_review ? 'Submitted work' : 'Your submissions'}</h3>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-semibold">{page.can_review ? 'Submitted work' : 'Your submissions'}</h3>
+            {page.can_review && onMarkTaskDone && (page.items.length > 0 || page.done_without_files.length > 0) && (
+              <Button type="button" size="sm" disabled={completingTask} onClick={() => void onMarkTaskDone()}
+                className="bg-emerald-700 text-white hover:bg-emerald-800 dark:bg-emerald-300 dark:text-emerald-950 dark:hover:bg-emerald-200">
+                {completingTask ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <CheckCircle2 aria-hidden="true" />}
+                Mark as done
+              </Button>
+            )}
+          </div>
           {downloadError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-300">{downloadError}</p>}
           {page.items.length === 0 && page.done_without_files.length === 0 ? (
             <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-slate-300 py-8 text-slate-600 dark:border-white/15 dark:text-neutral-300">

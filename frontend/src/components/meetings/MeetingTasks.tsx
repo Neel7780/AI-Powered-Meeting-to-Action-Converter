@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { getTaskBoardStatus, taskBoardStatuses, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
+import { getTaskBoardStatus, isTaskAwaitingReview, taskBoardStatuses, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
 import { Plus } from 'lucide-react';
 import { KanbanColumn } from '../kanban/KanbanColumn';
 import { TaskReviewQueue } from '../kanban/TaskReviewQueue';
@@ -96,7 +96,9 @@ export function MeetingTasks({
             onOpen={(task) => setDetails({ taskId: task.id, section: 'submissions' })} />
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {taskBoardStatuses.map((status) => <KanbanColumn key={status} status={status} title={taskBoardStatusLabels[status]}
-              tasks={visibleTasks.filter((task) => !work[task.id]?.review_count && getTaskBoardStatus(task.status) === status)}
+              tasks={visibleTasks.filter((task) => (
+                getTaskBoardStatus(task.status) === status && !isTaskAwaitingReview(task.status, work[task.id]?.review_count)
+              ))}
               isSubmitted={(task) => Boolean(work[task.id]?.submitted_by_me)}
               canMoveTask={canMoveTask} onDropTask={updateStatus} updatingTaskIds={updating}
               onOpenDetails={(task) => setDetails({ taskId: task.id, section: 'overview' })} />)}
