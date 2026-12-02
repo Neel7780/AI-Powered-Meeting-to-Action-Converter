@@ -1,4 +1,5 @@
 import { Inbox } from 'lucide-react';
+import { isTaskAwaitingReview } from '@/lib/taskBoardStatus';
 import type { TaskWorkSummary } from '@/services/taskSubmissionsApi';
 import { KanbanCard, type KanbanTaskItem } from './KanbanCard';
 
@@ -7,7 +8,7 @@ export function TaskReviewQueue({ tasks, work, onOpen }: {
   work: Record<string, TaskWorkSummary>;
   onOpen: (task: KanbanTaskItem) => void;
 }) {
-  const ready = tasks.filter((task) => work[task.id]?.review_count > 0)
+  const ready = tasks.filter((task) => isTaskAwaitingReview(task.status, work[task.id]?.review_count))
     .sort((first, second) => Date.parse(work[second.id].latest_at) - Date.parse(work[first.id].latest_at));
   if (!ready.length) return null;
 

@@ -146,7 +146,9 @@ export function TaskDetailsDialog({
           {openedSubmissions && (
             <div hidden={section !== 'submissions'}>
               <TaskSubmissionsPanel workspaceId={task.workspace_id} taskId={task.id}
-                active={section === 'submissions'} onChange={onSubmissionsChanged} />
+                active={section === 'submissions'} onChange={onSubmissionsChanged}
+                onMarkTaskDone={onStatusChange && task.status !== 'done' ? () => moveTask('done') : undefined}
+                completingTask={isUpdating} />
             </div>
           )}
           {section === 'chains' && (
