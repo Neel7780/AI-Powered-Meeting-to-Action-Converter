@@ -7,15 +7,25 @@ import hmac
 import logging
 from datetime import datetime, timezone
 from typing import Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, status
+from pydantic import BaseModel, Field
+
+from app.api.workspaces import CHAT_ATTACHMENTS_BUCKET, remove_storage_paths_with_retry
 from app.core.config import settings
 from app.core.supabase import get_supabase_client
+from app.schemas.workspaces import StorageCleanupItem
 from app.services.email import process_all_meeting_notifications, process_deadline_24h_reminders
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Internal Maintenance"])
+
+
+class WorkspaceStorageCleanupRetryRequest(BaseModel):
+    workspace_id: UUID
+    paths: list[StorageCleanupItem] = Field(..., min_length=1)
 
 
 @router.post("/internal/tick", status_code=status.HTTP_200_OK)
@@ -104,4 +114,55 @@ def trigger_deadline_reminders(x_tick_secret: Optional[str] = Header(None, alias
         "status": "ok",
         "processed": {"deadline_24h_reminders_sent": sent},
         "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+
+
+@router.post("/internal/cleanup-workspace-storage", status_code=status.HTTP_200_OK)
+def retry_workspace_storage_cleanup(
+    payload: WorkspaceStorageCleanupRetryRequest,
+    x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secret"),
+):
+    """Retry orphaned storage object cleanup for an already-deleted workspace."""
+    if not settings.INTERNAL_TICK_SECRET or not x_tick_secret:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or unconfigured tick secret.",
+        )
+
+    if not hmac.compare_digest(x_tick_secret, settings.INTERNAL_TICK_SECRET):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid tick secret.",
+        )
+
+    ws_id_str = str(payload.workspace_id)
+    allowed_buckets = {settings.STORAGE_BUCKET_TRANSCRIPTS, CHAT_ATTACHMENTS_BUCKET}
+    bucket_paths: dict[str, list[str]] = {}
+
+    for item in payload.paths:
+        if item.bucket not in allowed_buckets:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported storage bucket: {item.bucket}",
+            )
+        if not item.path.startswith(f"{ws_id_str}/") or ".." in item.path:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Storage path must be scoped to the deleted workspace.",
+            )
+        bucket_paths.setdefault(item.bucket, []).append(item.path)
+
+    supabase = get_supabase_client()
+    ws_check = supabase.table("workspaces").select("id").eq("id", ws_id_str).execute()
+    if ws_check.data:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Workspace still exists; delete the workspace before retrying storage cleanup.",
+        )
+
+    pending = remove_storage_paths_with_retry(supabase, bucket_paths)
+    return {
+        "workspace_id": ws_id_str,
+        "storage_cleanup_ok": len(pending) == 0,
+        "pending_storage_paths": [item.model_dump() for item in pending],
     }

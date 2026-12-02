@@ -369,7 +369,7 @@ export default function WorkspaceSettings() {
             <div>
               <h2 className="text-base font-medium text-white">General Settings</h2>
               <p className="text-xs text-neutral-400">
-                Update your workspace identity and meeting data retention window.
+                Update your workspace name and saved retention preference.
               </p>
             </div>
           </div>
@@ -411,7 +411,7 @@ export default function WorkspaceSettings() {
 
             <div>
               <label htmlFor="ws-settings-retention" className="field-label">
-                Data Retention Policy
+                Retention Preference (Enforcement Pending)
               </label>
               <select
                 id="ws-settings-retention"
@@ -432,6 +432,9 @@ export default function WorkspaceSettings() {
                   </option>
                 ))}
               </select>
+              <p className="mt-1.5 text-xs text-neutral-400">
+                Saved workspace preference only. Automated retention cleanup is not yet active.
+              </p>
             </div>
           </div>
 

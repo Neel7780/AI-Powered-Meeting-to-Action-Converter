@@ -57,7 +57,14 @@ class WorkspaceDeleteRequest(BaseModel):
     confirm_name: str = Field(..., min_length=1, max_length=120)
 
 
+class StorageCleanupItem(BaseModel):
+    bucket: str
+    path: str
+
+
 class WorkspaceDeleteResponse(BaseModel):
     workspace_id: str
     deleted: bool = True
     name: str
+    storage_cleanup_ok: bool = True
+    pending_storage_paths: list[StorageCleanupItem] = Field(default_factory=list)

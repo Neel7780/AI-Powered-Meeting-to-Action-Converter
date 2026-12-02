@@ -22,6 +22,7 @@ from app.schemas.workspaces import (
     InviteCreateResponse,
     MemberRoleUpdateRequest,
     MemberRoleUpdateResponse,
+    StorageCleanupItem,
     WorkspaceDeleteRequest,
     WorkspaceDeleteResponse,
     WorkspaceDetailResponse,
@@ -47,49 +48,102 @@ def _is_missing_rpc_error(exc: Exception, fn_name: str) -> bool:
     )
 
 
-def _cleanup_workspace_storage(db: Any, workspace_id: str) -> None:
-    """Best-effort cleanup of Supabase Storage files belonging to a workspace."""
-    try:
-        meetings_res = (
-            db.table("meetings")
-            .select("id")
-            .eq("workspace_id", workspace_id)
+def _collect_workspace_storage_paths(db: Any, workspace_id: str) -> dict[str, list[str]]:
+    """Collect all storage object paths for a workspace before deleting DB records."""
+    bucket_paths: dict[str, list[str]] = {
+        settings.STORAGE_BUCKET_TRANSCRIPTS: [],
+        CHAT_ATTACHMENTS_BUCKET: [],
+    }
+
+    meetings_res = (
+        db.table("meetings")
+        .select("id")
+        .eq("workspace_id", workspace_id)
+        .execute()
+    )
+    meeting_ids = [m["id"] for m in (meetings_res.data or []) if m.get("id")]
+    if meeting_ids:
+        transcripts_res = (
+            db.table("transcripts")
+            .select("storage_path")
+            .in_("meeting_id", meeting_ids)
             .execute()
         )
-        meeting_ids = [m["id"] for m in (meetings_res.data or []) if m.get("id")]
-        if meeting_ids:
-            transcripts_res = (
-                db.table("transcripts")
-                .select("storage_path")
-                .in_("meeting_id", meeting_ids)
-                .execute()
-            )
-            transcript_paths = [
+        bucket_paths[settings.STORAGE_BUCKET_TRANSCRIPTS] = list(
+            dict.fromkeys(
                 row["storage_path"]
                 for row in (transcripts_res.data or [])
-                if row.get("storage_path")
-            ]
-            if transcript_paths:
-                db.storage.from_(settings.STORAGE_BUCKET_TRANSCRIPTS).remove(transcript_paths)
-    except Exception as exc:
-        logger.warning("Best-effort transcript storage cleanup failed for workspace %s: %s", workspace_id, exc)
-
-    try:
-        attachments_res = (
-            db.table("message_attachments")
-            .select("storage_path")
-            .eq("workspace_id", workspace_id)
-            .execute()
+                if isinstance(row.get("storage_path"), str) and row["storage_path"]
+            )
         )
-        attachment_paths = [
+
+    attachments_res = (
+        db.table("message_attachments")
+        .select("storage_path")
+        .eq("workspace_id", workspace_id)
+        .execute()
+    )
+    bucket_paths[CHAT_ATTACHMENTS_BUCKET] = list(
+        dict.fromkeys(
             row["storage_path"]
             for row in (attachments_res.data or [])
-            if row.get("storage_path")
-        ]
-        if attachment_paths:
-            db.storage.from_(CHAT_ATTACHMENTS_BUCKET).remove(attachment_paths)
-    except Exception as exc:
-        logger.warning("Best-effort chat attachment cleanup failed for workspace %s: %s", workspace_id, exc)
+            if isinstance(row.get("storage_path"), str) and row["storage_path"]
+        )
+    )
+    return bucket_paths
+
+
+def _remove_bucket_paths(db: Any, bucket: str, paths: list[str]) -> None:
+    res = db.storage.from_(bucket).remove(paths)
+    if isinstance(res, dict) and res.get("error"):
+        raise RuntimeError(str(res["error"]))
+
+
+def remove_storage_paths_with_retry(
+    db: Any,
+    bucket_paths: dict[str, list[str]],
+    max_attempts: int = 3,
+) -> list[StorageCleanupItem]:
+    """Delete collected storage paths after DB commit with retries and per-path fallback."""
+    pending: list[StorageCleanupItem] = []
+
+    for bucket, paths in bucket_paths.items():
+        unique_paths = list(dict.fromkeys(p for p in paths if p))
+        if not unique_paths:
+            continue
+
+        batch_succeeded = False
+        for attempt in range(1, max_attempts + 1):
+            try:
+                _remove_bucket_paths(db, bucket, unique_paths)
+                batch_succeeded = True
+                break
+            except Exception as exc:
+                logger.warning(
+                    "Storage cleanup attempt %d/%d failed for bucket %s: %s",
+                    attempt,
+                    max_attempts,
+                    bucket,
+                    exc,
+                )
+
+        if batch_succeeded:
+            continue
+
+        # Fall back to per-object removal so one failing path doesn't block others
+        for path in unique_paths:
+            try:
+                _remove_bucket_paths(db, bucket, [path])
+            except Exception as exc:
+                logger.error(
+                    "Storage cleanup exhausted retries for %s/%s: %s",
+                    bucket,
+                    path,
+                    exc,
+                )
+                pending.append(StorageCleanupItem(bucket=bucket, path=path))
+
+    return pending
 
 
 @router.get("/{workspace_id}", response_model=WorkspaceDetailResponse)
@@ -229,8 +283,6 @@ def transfer_workspace_ownership(
             detail="Target user is not a member of this workspace.",
         )
 
-    target_old_role = target_res.data[0]["role"]
-
     try:
         db.rpc(
             "transfer_workspace_ownership",
@@ -241,49 +293,34 @@ def transfer_workspace_ownership(
             },
         ).execute()
     except Exception as exc:
-        if not _is_missing_rpc_error(exc, "transfer_workspace_ownership"):
-            logger.error("Ownership transfer RPC failed for workspace %s: %s", workspace_id, exc)
+        if _is_missing_rpc_error(exc, "transfer_workspace_ownership"):
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to transfer workspace ownership.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Workspace ownership transfer requires the latest database migration to be applied.",
             ) from exc
 
-        # Fallback if migration RPC has not been applied yet: promote target first, then demote caller.
-        promote_res = (
-            db.table("workspace_members")
-            .update({"role": "owner"})
-            .eq("workspace_id", str(workspace_id))
-            .eq("user_id", str(payload.new_owner_id))
-            .execute()
-        )
-        if not promote_res.data:
+        msg = str(exc).lower()
+        if "only the workspace owner" in msg:
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to promote target member to owner.",
-            )
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the workspace owner can transfer ownership.",
+            ) from exc
+        if "not a member" in msg or "workspace not found" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workspace or target member not found.",
+            ) from exc
+        if "already the workspace owner" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected member is already the workspace owner.",
+            ) from exc
 
-        try:
-            demote_res = (
-                db.table("workspace_members")
-                .update({"role": "admin"})
-                .eq("workspace_id", str(workspace_id))
-                .eq("user_id", str(user.id))
-                .execute()
-            )
-            if not demote_res.data:
-                raise RuntimeError("Empty update response while demoting previous owner")
-        except Exception as demote_exc:
-            # Best-effort rollback so we don't leave two owners
-            try:
-                db.table("workspace_members").update({"role": target_old_role}).eq(
-                    "workspace_id", str(workspace_id)
-                ).eq("user_id", str(payload.new_owner_id)).execute()
-            except Exception:
-                pass
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to finalize workspace ownership transfer.",
-            ) from demote_exc
+        logger.error("Ownership transfer RPC failed for workspace %s: %s", workspace_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to transfer workspace ownership.",
+        ) from exc
 
     return WorkspaceTransferOwnershipResponse(
         workspace_id=str(workspace_id),
@@ -338,36 +375,58 @@ def delete_workspace(
             detail="Confirmation name does not match the workspace name.",
         )
 
-    _cleanup_workspace_storage(db, str(workspace_id))
+    # Collect storage paths BEFORE deleting DB records, and only remove files
+    # after the transactional delete_workspace RPC succeeds.
+    try:
+        bucket_paths = _collect_workspace_storage_paths(db, str(workspace_id))
+    except Exception as exc:
+        logger.error("Failed to collect storage paths for workspace %s: %s", workspace_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to inspect workspace files before deletion.",
+        ) from exc
 
     try:
-        db.rpc("delete_workspace", {"p_workspace_id": str(workspace_id)}).execute()
+        db.rpc(
+            "delete_workspace",
+            {
+                "p_workspace_id": str(workspace_id),
+                "p_actor_id": str(user.id),
+            },
+        ).execute()
     except Exception as exc:
-        if not _is_missing_rpc_error(exc, "delete_workspace"):
-            logger.error("Workspace deletion failed for %s: %s", workspace_id, exc)
+        if _is_missing_rpc_error(exc, "delete_workspace"):
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to delete workspace.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Workspace deletion requires the latest database migration to be applied.",
             ) from exc
 
-        # Fallback ordered deletion if RPC is not yet deployed: tasks -> meetings -> workspace
-        try:
-            db.table("tasks").delete().eq("workspace_id", str(workspace_id)).execute()
-            db.table("meetings").delete().eq("workspace_id", str(workspace_id)).execute()
-            del_res = db.table("workspaces").delete().eq("id", str(workspace_id)).execute()
-            if not del_res.data:
-                raise RuntimeError("Workspace row was not deleted")
-        except Exception as fallback_exc:
-            logger.error("Fallback workspace deletion failed for %s: %s", workspace_id, fallback_exc)
+        msg = str(exc).lower()
+        if "only the workspace owner" in msg:
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to delete workspace. Ensure the workspace management database migration is applied.",
-            ) from fallback_exc
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the workspace owner can delete this workspace.",
+            ) from exc
+        if "workspace not found" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workspace not found",
+            ) from exc
+
+        logger.error("Workspace deletion RPC failed for %s: %s", workspace_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to delete workspace.",
+        ) from exc
+
+    pending_paths = remove_storage_paths_with_retry(db, bucket_paths)
 
     return WorkspaceDeleteResponse(
         workspace_id=str(workspace_id),
         deleted=True,
         name=actual_name,
+        storage_cleanup_ok=len(pending_paths) == 0,
+        pending_storage_paths=pending_paths,
     )
 
 @router.post("/{workspace_id}/invites", response_model=InviteCreateResponse, status_code=status.HTTP_201_CREATED)
