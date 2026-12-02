@@ -9,33 +9,33 @@ export default function ChatNotificationToast() {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm w-full"
+      className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-full max-w-sm flex-col gap-2"
     >
       {toastNotifications.map((toast) => (
         <div
           key={toast.id}
-          className="pointer-events-auto flex items-start gap-3 rounded-2xl border border-indigo-100 bg-white/95 p-3.5 shadow-xl backdrop-blur-md transition-all duration-300 animate-in slide-in-from-bottom-3 fade-in dark:border-indigo-900/40 dark:bg-slate-900/95"
+          className="pointer-events-auto flex items-start gap-3 rounded-xl border border-white/15 bg-[#0b0b0e]/95 p-3.5 text-white shadow-2xl backdrop-blur-md transition-all duration-300"
         >
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 text-xs font-bold text-white shadow-xs">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#15151b] text-xs font-semibold text-white">
             {toast.sender_name.charAt(0).toUpperCase()}
           </div>
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+              <span className="truncate text-xs font-semibold text-white">
                 {toast.sender_name}
               </span>
-              <span className="truncate text-[10px] text-slate-400">
+              <span className="truncate text-[10px] text-neutral-500">
                 in {toast.conversation_name}
               </span>
               {toast.is_mention && (
-                <span className="flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.2 text-[9px] font-bold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                  <AtSign className="h-2.5 w-2.5" /> mention
+                <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.2 font-mono text-[9px] font-medium text-amber-200">
+                  <AtSign className="size-2.5" /> mention
                 </span>
               )}
             </div>
 
-            <p className="mt-0.5 line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
+            <p className="mt-0.5 line-clamp-2 text-xs text-neutral-300">
               {toast.content}
             </p>
 
@@ -45,19 +45,19 @@ export default function ChatNotificationToast() {
                 setActiveConversationId(toast.conversation_id);
                 dismissToast(toast.id);
               }}
-              className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300"
+              className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-white transition-colors hover:text-neutral-300"
             >
-              View Conversation <ArrowRight className="h-3 w-3" />
+              View Conversation <ArrowRight className="size-3" />
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => dismissToast(toast.id)}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+            className="rounded p-1 text-neutral-400 transition-colors hover:bg-white/[0.07] hover:text-white"
             aria-label="Dismiss notification"
           >
-            <X className="h-4 w-4" />
+            <X className="size-4" />
           </button>
         </div>
       ))}

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { X } from 'lucide-react';
 import { STICKER_LIST } from './stickers';
 
 interface StickerPickerPopoverProps {
@@ -33,22 +34,21 @@ export default function StickerPickerPopover({
   return (
     <div
       ref={popoverRef}
-      className="absolute bottom-14 right-16 z-50 w-72 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl"
+      className="absolute bottom-14 right-16 z-50 w-72 rounded-xl border border-white/12 bg-[#0d0d11] p-3 text-white shadow-2xl"
     >
-      <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-        <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-          Work Stickers
-        </span>
+      <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
+        <span className="eyebrow">Work Stickers</span>
         <button
           type="button"
           onClick={onClose}
-          className="text-xs text-slate-400 hover:text-slate-600"
+          className="rounded p-1 text-neutral-400 transition-colors hover:bg-white/[0.07] hover:text-white"
+          aria-label="Close stickers"
         >
-          ✕
+          <X className="size-3.5" />
         </button>
       </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-2 max-h-60 overflow-y-auto p-1">
+      <div className="mt-3 grid max-h-60 grid-cols-2 gap-2 overflow-y-auto p-1">
         {STICKER_LIST.map((sticker) => (
           <button
             key={sticker.id}
@@ -57,7 +57,7 @@ export default function StickerPickerPopover({
               onSelect(sticker.id);
               onClose();
             }}
-            className={`group flex flex-col items-center justify-center rounded-xl bg-gradient-to-br ${sticker.color} p-3 text-center shadow-sm transition hover:scale-105 active:scale-95`}
+            className={`group flex flex-col items-center justify-center rounded-lg border border-white/10 bg-gradient-to-br ${sticker.color} p-2.5 text-center shadow-sm transition-transform hover:scale-[1.03] active:scale-95`}
           >
             <span className={`text-xs font-bold ${sticker.textClass}`}>
               {sticker.label}
@@ -71,4 +71,3 @@ export default function StickerPickerPopover({
     </div>
   );
 }
-
