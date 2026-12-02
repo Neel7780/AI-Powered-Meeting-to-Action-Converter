@@ -3,7 +3,7 @@ import { getTaskBoardStatus, taskBoardStatuses, taskBoardStatusLabels } from '@/
 import { Plus } from 'lucide-react';
 import { KanbanColumn } from '../kanban/KanbanColumn';
 import { WorkflowChainsView } from '../kanban/WorkflowChainsView';
-import { TaskDependencyModal } from '../kanban/TaskDependencyModal';
+import { TaskDetailsDialog, type TaskDetailsSection } from '../kanban/TaskDetailsDialog';
 import type { KanbanTaskItem, TaskStatus } from '../kanban/KanbanCard';
 import { Button } from '../ui/button';
 import { reviewApi } from '../../services/reviewApi';
@@ -21,17 +21,17 @@ export function MeetingTasks({
 }) {
   const [view, setView] = useState<'board' | 'chains'>('board');
   const [query, setQuery] = useState('');
-  const [selectedId, setSelectedId] = useState<string>();
+  const [details, setDetails] = useState<{ taskId: string; section: TaskDetailsSection }>();
   const [updating, setUpdating] = useState(new Set<string>());
   const [error, setError] = useState('');
-  const selected = tasks.find((task) => task.id === selectedId);
+  const selected = tasks.find((task) => task.id === details?.taskId);
   const search = query.trim().toLocaleLowerCase();
   const visibleTasks = tasks.filter((task) => (
     [task.title, task.description, task.source_excerpt]
       .some((text) => text?.toLocaleLowerCase().includes(search))
   ));
 
-  const updateStatus = async (id: string, status: TaskStatus) => {
+  const saveTaskStatus = async (id: string, status: TaskStatus) => {
     const task = tasks.find((item) => item.id === id);
     if (!task || !canMoveTask(task) || task.status === status || updating.has(id)) return;
     setUpdating((previous) => new Set(previous).add(id));
@@ -39,10 +39,16 @@ export function MeetingTasks({
     try {
       await reviewApi.updateTaskStatus(task.workspace_id, id, status);
       await onRefresh();
-    } catch (err) {
-      setError((err as Error).message);
     } finally {
       setUpdating((previous) => new Set([...previous].filter((key) => key !== id)));
+    }
+  };
+
+  const updateStatus = async (id: string, status: TaskStatus) => {
+    try {
+      await saveTaskStatus(id, status);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not move the task.');
     }
   };
 
@@ -80,22 +86,28 @@ export function MeetingTasks({
       {view === 'board' ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {taskBoardStatuses.map((status) => <KanbanColumn key={status} status={status} title={taskBoardStatusLabels[status]}
-            tasks={visibleTasks.filter((task) => getTaskBoardStatus(task.status) === status)} allTasks={tasks}
-            canMoveTask={canMoveTask} onStatusChange={updateStatus} onDropTask={updateStatus} updatingTaskIds={updating}
-            onOpenDependencyModal={(task) => setSelectedId(task.id)} />)}
+            tasks={visibleTasks.filter((task) => getTaskBoardStatus(task.status) === status)}
+            canMoveTask={canMoveTask} onDropTask={updateStatus} updatingTaskIds={updating}
+            onOpenDetails={(task) => setDetails({ taskId: task.id, section: 'overview' })} />)}
         </div>
-      ) : <WorkflowChainsView tasks={tasks} canMoveTask={canMoveTask} onStatusChange={updateStatus} onOpenDependencyModal={(task) => setSelectedId(task.id)} />}
-      {selected && <TaskDependencyModal isOpen task={selected} allTasks={tasks} onClose={() => setSelectedId(undefined)}
-        onStatusChange={canMoveTask(selected) ? updateStatus : undefined} onUpdateDependency={async (id, prerequisite, executionType) => {
-          try {
+      ) : <WorkflowChainsView tasks={tasks} canMoveTask={canMoveTask} onStatusChange={updateStatus}
+        onOpenDependencyModal={(task) => setDetails({ taskId: task.id, section: 'chains' })} />}
+      {details && selected && (
+        <TaskDetailsDialog
+          key={selected.id}
+          task={selected}
+          allTasks={tasks}
+          initialSection={details.section}
+          onClose={() => setDetails(undefined)}
+          isUpdating={updating.has(selected.id)}
+          onStatusChange={canMoveTask(selected) ? saveTaskStatus : undefined}
+          onUpdateDependency={async (id, prerequisite, executionType) => {
             await reviewApi.updateTaskDependency(selected.workspace_id, id, prerequisite, executionType);
             await onRefresh();
-            setSelectedId(undefined);
-          } catch (err) {
-            setError((err as Error).message);
-            setSelectedId(undefined);
-          }
-        }} />}
+          }}
+          onPrerequisiteLinked={() => { void onRefresh(); }}
+        />
+      )}
     </div>
   );
 }

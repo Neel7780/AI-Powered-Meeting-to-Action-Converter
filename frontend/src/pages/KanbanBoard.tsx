@@ -6,8 +6,7 @@ import { canMoveTask } from '@/lib/workspaceRoles';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { useAuth } from '@/context/AuthContext';
 import { KanbanColumn } from '@/components/kanban/KanbanColumn';
-import { TaskDependencyModal } from '@/components/kanban/TaskDependencyModal';
-import { TaskPrerequisiteDialog } from '@/components/kanban/TaskPrerequisiteDialog';
+import { TaskDetailsDialog, type TaskDetailsSection } from '@/components/kanban/TaskDetailsDialog';
 import { WorkflowChainsView } from '@/components/kanban/WorkflowChainsView';
 import { reviewApi } from '@/services/reviewApi';
 import { confirmGitHubDraft, getGitHubChatAccess } from '@/services/chatApi';
@@ -29,7 +28,6 @@ import {
   Bot,
   User,
   TrendingUp,
-  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
@@ -60,11 +58,10 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [updatingTaskIds, setUpdatingTaskIds] = useState<Set<string>>(new Set());
 
-  // Sprint 2 Feature State: Active View & Dependency Modal
   const [activeView, setActiveView] = useState<'kanban' | 'chains'>('kanban');
-  const [selectedTaskForDependency, setSelectedTaskForDependency] = useState<KanbanTaskItem | null>(null);
-  const [prereqModalTask, setPrereqModalTask] = useState<KanbanTaskItem | null>(null);
-  const [isPrereqModalOpen, setIsPrereqModalOpen] = useState(false);
+  const [details, setDetails] = useState<{ taskId: string; section: TaskDetailsSection }>();
+  const selectedTask = tasks.find((task) => task.id === details?.taskId && task.workspace_id === activeWorkspaceId);
+
   const [githubRepositories, setGitHubRepositories] = useState<GitHubChatRepository[]>([]);
   const [agentTask, setAgentTask] = useState<KanbanTaskItem | null>(null);
   const [agentRepoId, setAgentRepoId] = useState<number | ''>('');
@@ -73,21 +70,6 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
   const [agentDraft, setAgentDraft] = useState<GitHubDraft | null>(null);
   const [agentLinks, setAgentLinks] = useState<Array<{ label: string; url: string }>>([]);
   const [agentError, setAgentError] = useState<string | null>(null);
-
-  const handleOpenPrereqDialog = (task: KanbanTaskItem) => {
-    setPrereqModalTask(task);
-    setIsPrereqModalOpen(true);
-  };
-
-  const handlePrerequisiteLinked = (taskId: string, blockedById: string) => {
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === taskId
-          ? { ...t, blocked_by: blockedById, status: t.status === 'done' ? 'done' : 'blocked' }
-          : t
-      )
-    );
-  };
 
   // Filter states
   const [filterType, setFilterType] = useState<'all' | 'assigned'>('all');
@@ -98,6 +80,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
   // Reset workspace-specific states whenever activeWorkspaceId changes
   useEffect(() => {
     setSelectedMeetingId('all');
+    setDetails(undefined);
     setTasks([]);
     setMeetings([]);
     setGitHubRepositories([]);
@@ -283,7 +266,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
     };
   }, [fetchData, activeWorkspaceId]);
 
-  const handleStatusChange = async (taskId: string, newStatus: TaskStatus) => {
+  const saveTaskStatus = async (taskId: string, newStatus: TaskStatus) => {
     const targetTask = tasks.find((t) => t.id === taskId);
     if (!targetTask || !canMove(targetTask) || targetTask.status === newStatus || updatingTaskIds.has(taskId)) return;
     setErrorMsg(null);
@@ -292,8 +275,6 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
     try {
       await reviewApi.updateTaskStatus(targetTask.workspace_id, taskId, newStatus);
       await fetchData(true);
-    } catch (err: unknown) {
-      setErrorMsg(`Failed to move task: ${err instanceof Error ? err.message : 'Update error'}`);
     } finally {
       setUpdatingTaskIds((prev) => {
         const next = new Set(prev);
@@ -303,54 +284,11 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
     }
   };
 
-  // 5. Sprint 2: Handle Task Dependency & Execution Routing Update
-  const handleUpdateDependency = async (
-    taskId: string,
-    blockedById: string | null,
-    executionType?: 'human' | 'agent',
-    githubRepositoryId?: number | null
-  ) => {
-    setTasks((prev) => {
-      const prerequisite = blockedById ? prev.find((t) => t.id === blockedById) : null;
-      return prev.map((t) => {
-        if (t.id === taskId) {
-          // If a prerequisite is set that is not 'done', auto-mark this task as 'blocked'
-          let newStatus = t.status;
-          if (blockedById && prerequisite && prerequisite.status !== 'done') {
-            newStatus = 'blocked';
-          } else if (!blockedById && t.status === 'blocked') {
-            newStatus = 'todo';
-          }
-          const nextExecutionType = executionType || t.execution_type;
-          return {
-            ...t,
-            blocked_by: blockedById,
-            status: newStatus,
-            execution_type: nextExecutionType,
-            github_repository_id: nextExecutionType === 'agent'
-              ? (githubRepositoryId ?? t.github_repository_id ?? null)
-              : null,
-          };
-        }
-        return t;
-      });
-    });
-
+  const handleStatusChange = async (taskId: string, status: TaskStatus) => {
     try {
-      if (activeWorkspaceId) {
-        await reviewApi.updateTaskDependency(
-          activeWorkspaceId,
-          taskId,
-          blockedById,
-          executionType,
-          githubRepositoryId
-        );
-      }
-    } catch (err: any) {
-      console.warn('Backend dependency update warning, falling back to local state:', err);
-      if (err?.message) {
-        setErrorMsg(`Failed to update dependency: ${err.message}`);
-      }
+      await saveTaskStatus(taskId, status);
+    } catch (err: unknown) {
+      setErrorMsg(`Failed to move task: ${err instanceof Error ? err.message : 'Update error'}`);
     }
   };
 
@@ -419,6 +357,101 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
       setAgentLoading(false);
     }
   };
+
+  const agentPanel = agentTask && (
+    <div className="space-y-4">
+      {githubRepositories.length > 0 ? (
+        <div className="space-y-1.5">
+          <label htmlFor="kanban-agent-repo" className="block text-xs font-medium text-slate-600 dark:text-neutral-300">
+            Target Repository
+          </label>
+          <select
+            id="kanban-agent-repo"
+            value={agentRepoId}
+            disabled={agentLoading}
+            onChange={(e) => setAgentRepoId(e.target.value ? Number(e.target.value) : '')}
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-white/15 dark:bg-[#141418] dark:text-white"
+          >
+            {githubRepositories.map((repo) => (
+              <option key={repo.repository_id} value={repo.repository_id}>
+                {repo.full_name}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : (
+        <p className="text-xs text-amber-600 dark:text-amber-300">
+          No GitHub repositories are connected to this workspace yet. Connect a repository in Workspace Settings first.
+        </p>
+      )}
+
+      {agentError && (
+        <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-500 dark:text-rose-300">
+          {agentError}
+        </p>
+      )}
+
+      {agentAnswer && (
+        <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs whitespace-pre-wrap dark:border-white/10 dark:bg-[#141418] dark:text-neutral-200">
+          {agentAnswer}
+        </div>
+      )}
+
+      {agentDraft && (
+        <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3 text-xs space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold">
+              {agentDraft.repository} · {agentDraft.action === 'implement_issue' ? 'PR Proposal' : 'Issue Proposal'}
+            </span>
+            {agentDraft.branch_name && (
+              <span className="font-mono text-[11px] text-indigo-400">
+                {agentDraft.base_branch || 'main'} → {agentDraft.branch_name}
+              </span>
+            )}
+          </div>
+          {(agentDraft.pr_title || agentDraft.title) && (
+            <p className="font-medium">{agentDraft.pr_title || agentDraft.title}</p>
+          )}
+          {agentDraft.changes && agentDraft.changes.length > 0 && (
+            <ul className="space-y-1 font-mono text-[11px] text-slate-600 dark:text-neutral-300">
+              {agentDraft.changes.map((c, idx) => (
+                <li key={`${c.path}-${idx}`}>{c.operation.toUpperCase()} {c.path}</li>
+              ))}
+            </ul>
+          )}
+          <Button size="sm" disabled={agentLoading} onClick={handleConfirmAgentDraft}>
+            <GitPullRequest className="size-3.5" />
+            {agentDraft.action === 'implement_issue' ? 'Confirm & Open PR' : 'Confirm'}
+          </Button>
+        </div>
+      )}
+
+      {agentLinks.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {agentLinks.map((link) => (
+            <a
+              key={link.url}
+              href={link.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-600 hover:underline dark:text-emerald-300"
+            >
+              {link.label}
+              <ExternalLink className="size-3" />
+            </a>
+          ))}
+        </div>
+      )}
+
+      <div className="flex justify-end gap-2 border-t border-slate-100 pt-3 dark:border-white/10">
+        {githubRepositories.length > 0 && (
+          <Button size="sm" onClick={handleExecuteGitHubAgent} disabled={agentLoading || !agentRepoId}>
+            {agentLoading ? 'Running…' : agentAnswer ? 'Re-run Agent' : 'Draft Implementation'}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
 
   // 6. Filter & Search Logic
   const filteredTasks = useMemo(() => {
@@ -691,7 +724,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           canMoveTask={canMove}
           tasks={filteredTasks}
           allTasks={tasks}
-          onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
+          onOpenDependencyModal={(task) => setDetails({ taskId: task.id, section: 'chains' })}
           onStatusChange={handleStatusChange}
         />
       ) : (
@@ -703,160 +736,33 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
               status={status}
               title={taskBoardStatusLabels[status]}
               tasks={filteredTasks.filter((task) => getTaskBoardStatus(task.status) === status)}
-              allTasks={tasks}
-              onStatusChange={handleStatusChange}
               onDropTask={handleStatusChange}
-              onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
-              onOpenPrereqDialog={handleOpenPrereqDialog}
-              onRunGitHubAgent={handleOpenRunGitHubAgent}
+              onOpenDetails={(task) => setDetails({ taskId: task.id, section: 'overview' })}
               updatingTaskIds={updatingTaskIds}
             />
           ))}
         </div>
       )}
 
-      {/* Task Dependency & Workflow Chain Modal */}
-      <TaskDependencyModal
-        isOpen={Boolean(selectedTaskForDependency)}
-        onClose={() => setSelectedTaskForDependency(null)}
-        task={selectedTaskForDependency}
-        allTasks={tasks}
-        githubRepositories={githubRepositories}
-        onUpdateDependency={handleUpdateDependency}
-        onStatusChange={selectedTaskForDependency && canMove(selectedTaskForDependency) ? handleStatusChange : undefined}
-        onOpenPrereqDialog={handleOpenPrereqDialog}
-      />
-
-      {/* Run GitHub Agent Modal for AI-Assigned Tasks */}
-      {agentTask && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-[#202020] dark:bg-[#0c0c0e] dark:text-white space-y-4">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 dark:border-white/10">
-              <div>
-                <h3 className="text-base font-semibold flex items-center gap-2">
-                  <Bot className="size-4 text-purple-500" />
-                  Run GitHub Agent
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">{agentTask.title}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAgentTask(null)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-
-            {githubRepositories.length > 0 ? (
-              <div className="space-y-1.5">
-                <label htmlFor="kanban-agent-repo" className="block text-xs font-medium text-slate-600 dark:text-neutral-300">
-                  Target Repository
-                </label>
-                <select
-                  id="kanban-agent-repo"
-                  value={agentRepoId}
-                  disabled={agentLoading}
-                  onChange={(e) => setAgentRepoId(e.target.value ? Number(e.target.value) : '')}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-white/15 dark:bg-[#141418] dark:text-white"
-                >
-                  {githubRepositories.map((repo) => (
-                    <option key={repo.repository_id} value={repo.repository_id}>
-                      {repo.full_name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <p className="text-xs text-amber-600 dark:text-amber-300">
-                No GitHub repositories are connected to this workspace yet. Connect a repository in Workspace Settings first.
-              </p>
-            )}
-
-            {agentError && (
-              <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-500 dark:text-rose-300">
-                {agentError}
-              </p>
-            )}
-
-            {agentAnswer && (
-              <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs whitespace-pre-wrap dark:border-white/10 dark:bg-[#141418] dark:text-neutral-200">
-                {agentAnswer}
-              </div>
-            )}
-
-            {agentDraft && (
-              <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3 text-xs space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold">
-                    {agentDraft.repository} · {agentDraft.action === 'implement_issue' ? 'PR Proposal' : 'Issue Proposal'}
-                  </span>
-                  {agentDraft.branch_name && (
-                    <span className="font-mono text-[11px] text-indigo-400">
-                      {agentDraft.base_branch || 'main'} → {agentDraft.branch_name}
-                    </span>
-                  )}
-                </div>
-                {(agentDraft.pr_title || agentDraft.title) && (
-                  <p className="font-medium">{agentDraft.pr_title || agentDraft.title}</p>
-                )}
-                {agentDraft.changes && agentDraft.changes.length > 0 && (
-                  <ul className="space-y-1 font-mono text-[11px] text-slate-600 dark:text-neutral-300">
-                    {agentDraft.changes.map((c, idx) => (
-                      <li key={`${c.path}-${idx}`}>{c.operation.toUpperCase()} {c.path}</li>
-                    ))}
-                  </ul>
-                )}
-                <Button size="sm" disabled={agentLoading} onClick={handleConfirmAgentDraft}>
-                  <GitPullRequest className="size-3.5" />
-                  {agentDraft.action === 'implement_issue' ? 'Confirm & Open PR' : 'Confirm'}
-                </Button>
-              </div>
-            )}
-
-            {agentLinks.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {agentLinks.map((link) => (
-                  <a
-                    key={link.url}
-                    href={link.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-600 hover:underline dark:text-emerald-300"
-                  >
-                    {link.label}
-                    <ExternalLink className="size-3" />
-                  </a>
-                ))}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3 dark:border-white/10">
-              <Button variant="outline" size="sm" onClick={() => setAgentTask(null)} disabled={agentLoading}>
-                Close
-              </Button>
-              {githubRepositories.length > 0 && (
-                <Button size="sm" onClick={handleExecuteGitHubAgent} disabled={agentLoading || !agentRepoId}>
-                  {agentLoading ? 'Running…' : agentAnswer ? 'Re-run Agent' : 'Draft Implementation'}
-                </Button>
-              )}
-            </div>
-          </div>
-        </div>
+      {details && selectedTask && (
+        <TaskDetailsDialog
+          key={selectedTask.id}
+          task={selectedTask}
+          allTasks={tasks}
+          initialSection={details.section}
+          onClose={() => { setDetails(undefined); setAgentTask(null); }}
+          isUpdating={updatingTaskIds.has(selectedTask.id)}
+          onStatusChange={canMove(selectedTask) ? saveTaskStatus : undefined}
+          githubRepositories={githubRepositories}
+          agentPanel={agentPanel}
+          onOpenAgent={() => { if (agentTask?.id !== selectedTask.id) handleOpenRunGitHubAgent(selectedTask); }}
+          onUpdateDependency={async (id, prerequisite, executionType, githubRepositoryId) => {
+            await reviewApi.updateTaskDependency(selectedTask.workspace_id, id, prerequisite, executionType, githubRepositoryId);
+            await fetchData(true);
+          }}
+          onPrerequisiteLinked={() => { void fetchData(true); }}
+        />
       )}
-
-      {/* 2-Way Task Prerequisite Communication Dialog */}
-      <TaskPrerequisiteDialog
-        isOpen={isPrereqModalOpen}
-        onClose={() => {
-          setIsPrereqModalOpen(false);
-          setPrereqModalTask(null);
-        }}
-        task={prereqModalTask}
-        allTasks={tasks}
-        workspaceId={activeWorkspaceId}
-        onPrerequisiteLinked={handlePrerequisiteLinked}
-      />
     </div>
   );
 }
