@@ -13,6 +13,17 @@ export function getApiUrl(path: string): string {
   return `${API_BASE_URL}${cleanPath}`;
 }
 
+let sessionRefresh: ReturnType<typeof supabase.auth.refreshSession> | undefined;
+
+async function refreshAccessToken(rejectedToken: string, userId: string) {
+  const current = (await supabase.auth.getSession()).data.session;
+  if (current?.user.id !== userId) return;
+  if (current?.access_token && current.access_token !== rejectedToken) return current.access_token;
+  sessionRefresh ??= supabase.auth.refreshSession().finally(() => { sessionRefresh = undefined; });
+  const refreshed = (await sessionRefresh).data.session;
+  return refreshed?.user.id === userId ? refreshed.access_token : undefined;
+}
+
 /** Authenticated JSON requests, shared by external integration settings. */
 export async function requestApi<T>(path: string, options: RequestInit = {}): Promise<T> {
   const { data: { session } } = await supabase.auth.getSession();
@@ -21,7 +32,15 @@ export async function requestApi<T>(path: string, options: RequestInit = {}): Pr
     headers.set('Content-Type', 'application/json');
   }
   if (session?.access_token) headers.set('Authorization', `Bearer ${session.access_token}`);
-  const res = await fetch(getApiUrl(path), { cache: 'no-store', ...options, headers });
+  const send = () => fetch(getApiUrl(path), { cache: 'no-store', ...options, headers });
+  let res = await send();
+  if (res.status === 401 && session?.access_token && !(options.body instanceof ReadableStream)) {
+    const token = await refreshAccessToken(session.access_token, session.user.id);
+    if (token && token !== session.access_token) {
+      headers.set('Authorization', `Bearer ${token}`);
+      res = await send();
+    }
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);

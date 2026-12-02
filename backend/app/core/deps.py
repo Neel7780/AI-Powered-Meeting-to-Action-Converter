@@ -5,17 +5,20 @@ Service-role key is used for data queries, so all permission checks
 must be explicitly enforced here.
 """
 
+import logging
 from typing import Any
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
+from supabase_auth.errors import AuthApiError
 
 from app.core.config import settings
 from app.core.supabase import get_supabase_client
 
 security = HTTPBearer(auto_error=True)
+logger = logging.getLogger(__name__)
 
 OWNER_ROLES: set[str] = {"owner"}
 ADMIN_ROLES: set[str] = {"owner", "admin"}
@@ -51,8 +54,8 @@ def get_current_user(
             email="dev@actionpulse.app"
         )
 
-    client = get_supabase_client()
     try:
+        client = get_supabase_client()
         user_response = client.auth.get_user(token)
         user = getattr(user_response, "user", None)
         if not user or not getattr(user, "id", None):
@@ -67,12 +70,18 @@ def get_current_user(
         )
     except HTTPException:
         raise
+    except AuthApiError as exc:
+        if exc.status in (400, 401, 403, 404, 422):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired session. Sign in again to continue.",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+        logger.warning("Supabase Auth rejected token validation with status %s", exc.status)
+        raise HTTPException(503, "Authentication service is temporarily unavailable. Try again.") from exc
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication failed or token expired",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+        logger.warning("Supabase Auth validation failed (%s)", type(exc).__name__)
+        raise HTTPException(503, "Authentication service is temporarily unavailable. Try again.") from exc
 
 
 def require_role(

@@ -10,6 +10,7 @@ export interface KanbanColumnProps {
   canMoveTask: (task: KanbanTaskItem) => boolean;
   onDropTask: (taskId: string, targetStatus: TaskStatus) => Promise<void> | void;
   onOpenDetails: (task: KanbanTaskItem) => void;
+  isSubmitted: (task: KanbanTaskItem) => boolean;
   updatingTaskIds?: Set<string>;
 }
 
@@ -49,6 +50,7 @@ export const KanbanColumn: React.FC<KanbanColumnProps> = ({
   canMoveTask,
   onDropTask,
   onOpenDetails,
+  isSubmitted,
   updatingTaskIds = new Set(),
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
@@ -112,6 +114,7 @@ export const KanbanColumn: React.FC<KanbanColumnProps> = ({
             task={task}
             canMove={canMoveTask(task)}
             onOpenDetails={onOpenDetails}
+            submitted={isSubmitted(task)}
             isUpdating={updatingTaskIds.has(task.id)}
           />
         ))}

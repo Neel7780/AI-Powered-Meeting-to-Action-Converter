@@ -15,7 +15,10 @@ from app.services.task_submissions import SUBMISSIONS_BUCKET, send_submission_em
 router = APIRouter(prefix="/{workspace_id}/tasks/{task_id}/submissions")
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_TOTAL_BYTES = 50 * 1024 * 1024
-SUBMISSION_FIELDS = "id, task_id, submitted_by, link_url, attachments, created_at, submitted_at"
+SUBMISSION_FIELDS = (
+    "id, task_id, submitted_by, link_url, attachments, created_at, submitted_at, "
+    "replaces_submission_id, retained_attachment_ids"
+)
 
 
 class UploadFileRequest(BaseModel):
@@ -35,11 +38,20 @@ class StartSubmission(BaseModel):
     id: UUID
     link: HttpUrl | None = None
     files: list[UploadFileRequest] = Field(default_factory=list, max_length=5)
+    replaces_submission_id: UUID | None = None
+    retain_attachment_ids: list[UUID] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def check_contents(self):
-        if not self.link and not self.files:
+        if not self.link and not self.files and not self.retain_attachment_ids:
             raise ValueError("Add a link or at least one file.")
+        if self.retain_attachment_ids and not self.replaces_submission_id:
+            raise ValueError("Existing files can only be kept when modifying a submission.")
+        if (
+            len(self.retain_attachment_ids) != len(set(self.retain_attachment_ids))
+            or len(self.retain_attachment_ids) + len(self.files) > 5
+        ):
+            raise ValueError("Select up to five distinct attachments.")
         if self.link and (self.link.username is not None or self.link.password is not None):
             raise ValueError("Use a link without embedded credentials.")
         if sum(file.size_bytes for file in self.files) > MAX_TOTAL_BYTES:
@@ -67,6 +79,13 @@ class SubmissionList(BaseModel):
     can_review: bool
     items: list[Submission]
     has_more: bool
+    my_submission: Submission | None
+    marked_done: bool
+    done_without_files: list[str]
+
+
+class MarkDoneRequest(BaseModel):
+    done: bool
 
 
 class PendingUpload(BaseModel):
@@ -111,8 +130,12 @@ class TaskSubmissionAccess:
     def visible_submissions(self):
         query = self.db.table("task_submissions").select(SUBMISSION_FIELDS).eq(
             "task_id", self.task_id
-        ).not_.is_("submitted_at", "null")
+        ).eq("is_current", True)
         return query if self.can_review else query.eq("submitted_by", self.user_id)
+
+    def current_submission(self) -> dict | None:
+        rows = self.visible_submissions().eq("submitted_by", self.user_id).limit(1).execute().data
+        return rows[0] if rows else None
 
 
 @router.get("", response_model=SubmissionList)
@@ -126,21 +149,54 @@ def list_task_submissions(
     rows = access.visible_submissions().order("submitted_at", desc=True).order("id", desc=True).range(
         offset, offset + page_size
     ).execute().data
-    submitters = {row["submitted_by"] for row in rows[:page_size] if row["submitted_by"]}
+    own = access.current_submission() if access.can_submit else None
+    done_query = access.db.table("task_work_done").select("user_id").eq("task_id", access.task_id)
+    marks = (done_query if access.can_review else done_query.eq("user_id", access.user_id)).execute().data
+    mark_ids = {row["user_id"] for row in marks}
+    with_work = (
+        access.visible_submissions().in_("submitted_by", list(mark_ids)).execute().data
+        if mark_ids else []
+    )
+    done_only = mark_ids - {row["submitted_by"] for row in with_work}
+    submitters = {row["submitted_by"] for row in rows[:page_size] if row["submitted_by"]} | done_only
+    if own:
+        submitters.add(access.user_id)
     profiles = (
         access.db.table("profiles").select("id, display_name").in_("id", list(submitters)).execute().data
         if submitters else []
     )
     names = {profile["id"]: profile.get("display_name") for profile in profiles}
+    def display(row):
+        return Submission(submitter_name=names.get(row["submitted_by"]) or "Workspace member", **row)
+
     return SubmissionList(
         can_submit=access.can_submit,
         can_review=access.can_review,
-        items=[
-            Submission(submitter_name=names.get(row["submitted_by"]) or "Workspace member", **row)
-            for row in rows[:page_size]
-        ],
+        items=[display(row) for row in rows[:page_size]],
         has_more=len(rows) > page_size,
+        my_submission=display(own) if own else None,
+        marked_done=access.user_id in mark_ids,
+        done_without_files=sorted(names.get(user_id) or "Workspace member" for user_id in done_only),
     )
+
+
+@router.put("/mark-done", status_code=204)
+def mark_task_work_done(
+    workspace_id: UUID, task_id: UUID, payload: MarkDoneRequest,
+    user: CurrentUser = Depends(get_current_user),
+) -> None:
+    access = TaskSubmissionAccess(workspace_id, task_id, user)
+    access.require_assignee()
+    table = access.db.table("task_work_done")
+    if payload.done:
+        try:
+            table.upsert({"task_id": access.task_id, "user_id": access.user_id}, ignore_duplicates=True).execute()
+        except APIError as exc:
+            if exc.code == "23503":
+                raise HTTPException(403, "Only assignees can mark work done.") from exc
+            raise
+    else:
+        table.delete().eq("task_id", access.task_id).eq("user_id", access.user_id).execute()
 
 
 @router.post("", response_model=PreparedSubmission)
@@ -152,6 +208,8 @@ def prepare_task_submission(
     access.require_assignee()
     response.headers["Cache-Control"] = "no-store"
     submission_id = str(payload.id)
+    replaces = str(payload.replaces_submission_id) if payload.replaces_submission_id else None
+    retain = [str(file_id) for file_id in payload.retain_attachment_ids]
     link = str(payload.link) if payload.link else None
     if link and len(link) > 2048:
         raise HTTPException(422, "The link must be 2048 characters or fewer.")
@@ -163,28 +221,47 @@ def prepare_task_submission(
             "id": str(attachment_id),
             "path": f"{workspace_id}/{task_id}/{submission_id}/{attachment_id}",
         })
-    # Do not overwrite an existing reservation when a request is retried.
-    inserted = access.db.table("task_submissions").upsert({
-        "id": submission_id,
-        "task_id": access.task_id,
-        "submitted_by": access.user_id,
-        "link_url": link,
-        "attachments": attachments,
-    }, on_conflict="id", ignore_duplicates=True).execute().data
+    def reservation():
+        return access.db.table("task_submissions").select(SUBMISSION_FIELDS).eq("id", submission_id).eq(
+            "task_id", access.task_id
+        ).eq("submitted_by", access.user_id).execute().data
+
+    rows = reservation()
+    inserted = []
+    if not rows:
+        current = access.current_submission()
+        if (current["id"] if current else None) != replaces:
+            raise HTTPException(409, "Reload the task and choose Modify submission to update existing work.")
+        retained_files = [item for item in (current["attachments"] if current else []) if item["id"] in retain]
+        if len(retained_files) != len(retain):
+            raise HTTPException(422, "A file being kept does not belong to the current submission.")
+        if sum(item["size_bytes"] for item in [*retained_files, *attachments]) > MAX_TOTAL_BYTES:
+            raise HTTPException(422, "Attachments must total 50 MB or less.")
+        inserted = access.db.table("task_submissions").upsert({
+            "id": submission_id,
+            "task_id": access.task_id,
+            "submitted_by": access.user_id,
+            "link_url": link,
+            "attachments": attachments,
+            "replaces_submission_id": replaces,
+            "retained_attachment_ids": retain,
+        }, on_conflict="id", ignore_duplicates=True).execute().data
     if inserted:
         row = inserted[0]
         missing = {attachment["path"] for attachment in row["attachments"]}
     else:
-        rows = access.db.table("task_submissions").select(SUBMISSION_FIELDS).eq("id", submission_id).eq(
-            "task_id", access.task_id
-        ).eq("submitted_by", access.user_id).execute().data
+        rows = rows or reservation()
         if not rows:
             raise HTTPException(409, "This submission ID is already in use.")
         row = rows[0]
         existing_files = [
-            UploadFileRequest(name=item["name"], size_bytes=item["size_bytes"]) for item in row["attachments"]
+            UploadFileRequest(name=item["name"], size_bytes=item["size_bytes"])
+            for item in row["attachments"] if item["id"] not in retain
         ]
-        if link != row["link_url"] or payload.files != existing_files:
+        if (
+            link != row["link_url"] or payload.files != existing_files or replaces != row["replaces_submission_id"]
+            or retain != row["retained_attachment_ids"]
+        ):
             raise HTTPException(409, "The submission changed. Start a new upload.")
         if row["submitted_at"]:
             return PreparedSubmission(uploads=[], submitted=True)

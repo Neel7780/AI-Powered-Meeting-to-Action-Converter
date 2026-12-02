@@ -14,6 +14,16 @@ export interface SubmissionPage {
   can_review: boolean;
   items: TaskSubmission[];
   has_more: boolean;
+  my_submission: TaskSubmission | null;
+  marked_done: boolean;
+  done_without_files: string[];
+}
+
+export interface TaskWorkSummary {
+  task_id: string;
+  submitted_by_me: boolean;
+  review_count: number;
+  latest_at: string;
 }
 
 export const MAX_SUBMISSION_FILES = 5;
@@ -28,15 +38,38 @@ export function getTaskSubmissions(workspaceId: string, taskId: string, offset =
   return requestApi<SubmissionPage>(`${submissionPath(workspaceId, taskId)}?offset=${offset}`);
 }
 
+export async function getTaskWorkSummary(workspaceId: string) {
+  const items: TaskWorkSummary[] = [];
+  const batchSize = 500;
+  for (let offset = 0; ; offset += batchSize) {
+    const { data, error } = await supabase.rpc('get_task_work_summary', { p_workspace_id: workspaceId })
+      .order('task_id')
+      .range(offset, offset + batchSize - 1);
+    if (error) throw error;
+    items.push(...(data as TaskWorkSummary[]));
+    if (data.length < batchSize) return items;
+  }
+}
+
+export function setTaskWorkDone(workspaceId: string, taskId: string, done: boolean) {
+  return requestApi<void>(`${submissionPath(workspaceId, taskId)}/mark-done`, {
+    method: 'PUT', body: JSON.stringify({ done }),
+  });
+}
+
 export async function submitTaskWork(
   workspaceId: string, taskId: string, id: string, link: string, files: File[],
+  replaces: string | null, retainAttachmentIds: string[],
   onProgress: (message: string) => void,
 ) {
   const path = submissionPath(workspaceId, taskId);
   const prepared = await requestApi<{ submitted: boolean; uploads: { index: number; path: string; token: string }[] }>(
     path, {
       method: 'POST',
-      body: JSON.stringify({ id, link: link || null, files: files.map((file) => ({ name: file.name, size_bytes: file.size })) }),
+      body: JSON.stringify({
+        id, link: link || null, replaces_submission_id: replaces, retain_attachment_ids: retainAttachmentIds,
+        files: files.map((file) => ({ name: file.name, size_bytes: file.size })),
+      }),
     },
   );
   if (prepared.submitted) return;

@@ -1,5 +1,5 @@
 import { useState, type DragEvent } from 'react';
-import { ArrowUpRight, CalendarDays, CircleUserRound } from 'lucide-react';
+import { ArrowUpRight, CalendarDays, CheckCircle2, CircleUserRound } from 'lucide-react';
 import type { TaskStatus } from '@/lib/taskBoardStatus';
 
 export type { TaskStatus } from '@/lib/taskBoardStatus';
@@ -51,6 +51,7 @@ interface KanbanCardProps {
   canMove: boolean;
   onOpenDetails: (task: KanbanTaskItem) => void;
   isUpdating: boolean;
+  submitted?: boolean;
 }
 
 export function getTaskAssignee(task: KanbanTaskItem) {
@@ -65,7 +66,7 @@ export function getTaskDeadline(task: KanbanTaskItem) {
   return { date, overdue: task.status !== 'done' && date.getTime() < Date.now() };
 }
 
-export function KanbanCard({ task, canMove, onOpenDetails, isUpdating }: KanbanCardProps) {
+export function KanbanCard({ task, canMove, onOpenDetails, isUpdating, submitted = false }: KanbanCardProps) {
   const [isDragging, setIsDragging] = useState(false);
   const { name, avatarUrl } = getTaskAssignee(task);
   const deadline = getTaskDeadline(task);
@@ -114,14 +115,19 @@ export function KanbanCard({ task, canMove, onOpenDetails, isUpdating }: KanbanC
         </span>
       </div>
 
-      <div className="flex justify-end border-t border-slate-100 pt-1.5 dark:border-white/10">
+      <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-1.5 dark:border-white/10">
+        {submitted && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-200">
+            <CheckCircle2 aria-hidden="true" className="size-3.5" /> Submitted
+          </span>
+        )}
         <button
           id={`task-details-trigger-${task.id}`}
           type="button"
           aria-haspopup="dialog"
           aria-label={`More info about ${task.title}`}
           onClick={() => onOpenDetails(task)}
-          className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-indigo-200 dark:hover:bg-indigo-400/15"
+          className="ml-auto inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-indigo-200 dark:hover:bg-indigo-400/15"
         >
           More info <ArrowUpRight aria-hidden="true" className="size-3.5" />
         </button>

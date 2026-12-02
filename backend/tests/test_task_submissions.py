@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from postgrest.exceptions import APIError
 from sqlite_supabase import SQLiteSupabase, _Query
+from supabase_auth.errors import AuthApiError
 
 import app.core.supabase as supabase_module
 from app.services import task_submissions
@@ -40,11 +41,14 @@ class SubmissionQuery(_Query):
 
     def execute(self):
         if self.op == "reserve":
-            serialized = {**self.payload, "attachments": json.dumps(self.payload["attachments"])}
+            serialized = {**self.payload}
+            for key in ("attachments", "retained_attachment_ids"):
+                if key in serialized:
+                    serialized[key] = json.dumps(serialized[key])
             columns = ", ".join(serialized)
             marks = ", ".join("?" for _ in serialized)
             result = SimpleNamespace(data=self.db.run([
-                (f"INSERT OR IGNORE INTO task_submissions ({columns}) VALUES ({marks}) RETURNING *",
+                (f"INSERT OR IGNORE INTO {self.table} ({columns}) VALUES ({marks}) RETURNING *",
                  list(serialized.values())),
             ]))
         else:
@@ -52,6 +56,7 @@ class SubmissionQuery(_Query):
         if self.table == "task_submissions":
             for row in result.data:
                 row["attachments"] = json.loads(row["attachments"])
+                row["retained_attachment_ids"] = json.loads(row["retained_attachment_ids"])
         return result
 
 
@@ -61,10 +66,12 @@ class SubmissionDatabase(SQLiteSupabase):
         self.conn.executescript("""
             create table task_submissions(
               id text primary key, task_id text, submitted_by text, link_url text, attachments text,
+              is_current integer default 0, replaces_submission_id text, retained_attachment_ids text default '[]',
               created_at text default (strftime('%Y-%m-%dT%H:%M:%S+00:00','now')), submitted_at text,
               email_attempts integer default 0, email_sent_at text,
               email_next_attempt_at text default (strftime('%Y-%m-%dT%H:%M:%S+00:00','now'))
             );
+            create table task_work_done(task_id text, user_id text, primary key(task_id, user_id));
             create table task_submission_file_cleanup(path text, remove_after text);
         """)
         self.bucket = SimpleNamespace(
@@ -92,10 +99,22 @@ class SubmissionDatabase(SQLiteSupabase):
                 return SimpleNamespace(data=False)
             if missing:
                 raise APIError({"code": "22023", "message": "One or more files have not finished uploading."})
+            previous = self.table("task_submissions").eq("task_id", row["task_id"]).eq(
+                "submitted_by", row["submitted_by"]
+            ).eq("is_current", True).execute().data
+            if (previous[0]["id"] if previous else None) != row["replaces_submission_id"]:
+                raise APIError({"code": "22023", "message": "There is a newer submission."})
+            retained = [
+                file for file in (previous[0]["attachments"] if previous else [])
+                if file["id"] in row["retained_attachment_ids"]
+            ]
+            if previous:
+                self.table("task_submissions").delete().eq("id", previous[0]["id"]).execute()
             now = datetime.now(UTC).isoformat()
-            self.table("task_submissions").update({"submitted_at": now, "email_next_attempt_at": now}).eq(
-                "id", row["id"]
-            ).execute()
+            self.table("task_submissions").update({
+                "submitted_at": now, "email_next_attempt_at": now, "is_current": True,
+                "attachments": json.dumps(retained + row["attachments"]),
+            }).eq("id", row["id"]).execute()
             return SimpleNamespace(data=True)
 
         return SimpleNamespace(execute=execute)
@@ -147,7 +166,10 @@ def scenario(monkeypatch):
 def test_submission_file_and_link_stay_private_until_finalized(scenario):
     s = scenario
     original = s.call("GET", s.manager).json()
-    assert original == {"can_submit": False, "can_review": True, "items": [], "has_more": False}
+    assert original == {
+        "can_submit": False, "can_review": True, "items": [], "has_more": False,
+        "my_submission": None, "marked_done": False, "done_without_files": [],
+    }
     payload = {
         "id": str(uuid4()), "link": "https://example.org/work",
         "files": [{"name": "work.pdf", "size_bytes": 320}],
@@ -233,3 +255,55 @@ def test_private_meeting_notifies_a_manager_who_can_review(scenario):
     assert s.call("GET", s.manager).status_code == 404
     assert len(s.call("GET", s.owner).json()["items"]) == 1
     assert [message["to"] for message in s.messages] == ["owner@example.com"]
+
+
+def test_edit_replaces_current_work_and_keeps_selected_attachments(scenario):
+    s = scenario
+    first = str(uuid4())
+    initial = {"id": first, "files": [{"name": "proof.pdf", "size_bytes": 25}]}
+    uploads = s.call("POST", s.alice, json=initial).json()["uploads"]
+    s.db.uploaded[uploads[0]["path"]] = 25
+    assert s.call("PATCH", s.alice, f"/{first}").status_code == 204
+    [attachment] = s.call("GET", s.alice).json()["my_submission"]["attachments"]
+
+    fresh = {"id": str(uuid4()), "link": "https://example.com/updated"}
+    assert s.call("POST", s.alice, json=fresh).status_code == 409
+    edit = {**fresh, "replaces_submission_id": first, "retain_attachment_ids": [attachment["id"]]}
+    assert s.call("POST", s.bob, json=edit).status_code == 409
+    assert s.call("POST", s.alice, json=edit).json() == {"submitted": False, "uploads": []}
+    assert s.call("GET", s.manager).json()["items"][0]["id"] == first
+
+    assert s.call("PATCH", s.alice, f"/{fresh['id']}").status_code == 204
+    assert s.call("POST", s.alice, json=edit).json() == {"submitted": True, "uploads": []}
+    [current] = s.call("GET", s.manager).json()["items"]
+    assert current["id"] == fresh["id"]
+    assert current["link_url"] == fresh["link"]
+    assert current["attachments"] == [attachment]
+    assert len(s.messages) == 2
+
+
+def test_done_toggle_without_files_shows_manager_the_status(scenario):
+    s = scenario
+    assert s.call("PUT", s.stranger, "/mark-done", json={"done": True}).status_code == 403
+    assert s.call("PUT", s.alice, "/mark-done", json={"done": True}).status_code == 204
+    assert s.call("PUT", s.alice, "/mark-done", json={"done": True}).status_code == 204
+    assert s.call("GET", s.manager).json()["done_without_files"] == ["Alice"]
+    assert s.call("GET", s.alice).json()["marked_done"] is True
+    assert s.call("GET", s.bob).json()["done_without_files"] == []
+    assert s.call("PUT", s.alice, "/mark-done", json={"done": False}).status_code == 204
+    assert s.call("GET", s.manager).json()["done_without_files"] == []
+    assert s.call("GET", s.alice).json()["marked_done"] is False
+
+
+@pytest.mark.parametrize(("auth_error", "expected"), [
+    (AuthApiError("JWT expired", 401, "bad_jwt"), 401),
+    (AuthApiError("Rate limited", 429, None), 503),
+    (TimeoutError("Auth backend times out"), 503),
+])
+def test_manager_auth_errors_distinguish_expiry_from_provider_failure(scenario, monkeypatch, auth_error, expected):
+    def fail(_token):
+        raise auth_error
+
+    monkeypatch.setattr(scenario.db.auth, "get_user", fail)
+    response = scenario.call("GET", scenario.manager)
+    assert response.status_code == expected
