@@ -5,6 +5,7 @@ import { useWorkspace } from '../../context/WorkspaceContext';
 import { useAuth } from '../../context/AuthContext';
 import * as chatService from '../../services/chatService';
 import type { WorkspaceMessage } from '../../types/workspaceChat';
+import ChatModalShell from './ChatModalShell';
 
 interface ForwardMessageModalProps {
   message: WorkspaceMessage;
@@ -67,17 +68,13 @@ export default function ForwardMessageModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Forward message"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-      onClick={onClose}
+    <ChatModalShell
+      isOpen
+      onClose={onClose}
+      ariaLabel="Forward message"
+      maxWidthClass="max-w-md"
+      containerClassName="p-5"
     >
-      <div
-        className="w-full max-w-md rounded-xl border border-white/12 bg-[#0b0b0e] p-5 text-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
           <h3 className="text-sm font-semibold text-white">Forward Message</h3>
@@ -139,7 +136,9 @@ export default function ForwardMessageModal({
                     ) : (
                       <MessageSquare className="size-3.5 shrink-0 text-neutral-400" />
                     )}
-                    <span className="truncate">{conv.name || 'Direct Message'}</span>
+                    <span className="truncate">
+                      {(conv.name || (isChannel ? 'channel' : 'Direct Message'))}
+                    </span>
                   </div>
                   {isSelected && <Check className="size-3.5 shrink-0 text-white" />}
                 </button>
@@ -196,7 +195,6 @@ export default function ForwardMessageModal({
             )}
           </button>
         </div>
-      </div>
-    </div>
+    </ChatModalShell>
   );
 }

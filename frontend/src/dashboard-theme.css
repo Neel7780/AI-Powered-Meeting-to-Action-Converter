@@ -32,9 +32,9 @@
   --dashboard-canvas: #f8f7f5;
   --dashboard-sidebar: #f5f0f3;
   --dashboard-paper: #fff;
-  --dashboard-ink: #29232b;
-  --dashboard-copy: #514654;
-  --dashboard-muted: #6b5e6b;
+  --dashboard-ink: #1d1820;
+  --dashboard-copy: #3a313e;
+  --dashboard-muted: #524654;
   --dashboard-line: #e5dce3;
   --dashboard-subtle: #f4f0f3;
   --dashboard-inset: #fbf9fa;
@@ -131,15 +131,54 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
   border-color: var(--dashboard-paper);
 }
 
-[data-dashboard-theme="light"] :is(.text-white, .text-neutral-100, .text-neutral-200, .text-slate-100, .text-slate-200) {
+[data-dashboard-theme="light"] :is(
+  .text-white,
+  .text-neutral-50,
+  .text-neutral-100,
+  .text-neutral-200,
+  .text-slate-50,
+  .text-slate-100,
+  .text-slate-200,
+  .text-gray-50,
+  .text-gray-100,
+  .text-gray-200,
+  .text-zinc-50,
+  .text-zinc-100,
+  .text-zinc-200,
+  [class~="text-white/95"],
+  [class~="text-white/90"],
+  [class~="text-white/85"],
+  [class~="text-white/80"],
+  [class~="text-white/75"],
+  [class~="text-white/70"]
+) {
   color: var(--dashboard-ink);
 }
 
-[data-dashboard-theme="light"] :is(.text-neutral-300, .text-neutral-400, .text-slate-300, .field-label) {
+[data-dashboard-theme="light"] :is(
+  .text-neutral-300,
+  .text-neutral-400,
+  .text-slate-300,
+  .text-gray-300,
+  .text-gray-400,
+  .text-zinc-300,
+  .text-zinc-400,
+  [class~="text-white/60"],
+  [class~="text-white/50"],
+  .field-label
+) {
   color: var(--dashboard-copy);
 }
 
-[data-dashboard-theme="light"] :is(.text-neutral-500, .text-neutral-600, .text-slate-400, .eyebrow) {
+[data-dashboard-theme="light"] :is(
+  .text-neutral-500,
+  .text-neutral-600,
+  .text-slate-400,
+  .text-gray-500,
+  .text-zinc-500,
+  [class~="text-white/40"],
+  .eyebrow
+) {
   color: var(--dashboard-muted);
 }
 
@@ -254,7 +293,14 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
   background-color: var(--dashboard-hover);
 }
 
-[data-dashboard-theme="light"] :is([class~="hover:text-white"]:hover, .group:hover [class~="group-hover:text-white"]) {
+[data-dashboard-theme="light"] :is(
+  [class~="hover:text-white"]:hover,
+  [class~="hover:text-neutral-100"]:hover,
+  [class~="hover:text-neutral-200"]:hover,
+  [class~="hover:text-slate-100"]:hover,
+  [class~="hover:text-slate-200"]:hover,
+  .group:hover [class~="group-hover:text-white"]
+) {
   color: var(--dashboard-ink);
 }
 

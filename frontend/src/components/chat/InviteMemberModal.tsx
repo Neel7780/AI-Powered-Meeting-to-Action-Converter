@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { UserPlus, Search, X, Loader2, Check, AlertCircle } from 'lucide-react';
 
 import { useChat } from '../../context/ChatContext';
+import ChatModalShell from './ChatModalShell';
 
 interface InviteMemberModalProps {
   isOpen: boolean;
@@ -26,8 +27,6 @@ export default function InviteMemberModal({
   const [addingId, setAddingId] = useState<string | null>(null);
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
-
-  if (!isOpen) return null;
 
   const currentMemberIds = new Set([...existingMemberIds, ...addedIds]);
 
@@ -59,17 +58,13 @@ export default function InviteMemberModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Add members"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-      onClick={onClose}
+    <ChatModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="Add members"
+      maxWidthClass="max-w-md"
+      containerClassName="flex h-[80vh] max-h-[550px] flex-col"
     >
-      <div
-        className="flex h-[80vh] max-h-[550px] w-full max-w-md flex-col overflow-hidden rounded-xl border border-white/12 bg-[#0b0b0e] text-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
           <div className="flex items-center gap-3">
@@ -201,7 +196,6 @@ export default function InviteMemberModal({
             Done
           </button>
         </div>
-      </div>
-    </div>
+    </ChatModalShell>
   );
 }
