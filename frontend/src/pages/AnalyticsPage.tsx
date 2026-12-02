@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { BarChart3, RefreshCw, AlertCircle, LoaderCircle } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import {
@@ -20,31 +20,43 @@ export default function AnalyticsPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const activeRequest = useRef<AbortController | null>(null);
+  const visibleData = data?.workspace_id === workspaceId && data?.timeframe === timeframe ? data : null;
 
   const loadAnalytics = useCallback(async (isManual = false) => {
     if (!workspaceId) {
       setLoading(false);
+      setRefreshing(false);
+      setError(null);
+      setData(null);
       return;
     }
-    if (isManual) setRefreshing(true);
-    else setLoading(true);
+    activeRequest.current?.abort();
+    const request = new AbortController();
+    activeRequest.current = request;
+    setRefreshing(isManual);
+    setLoading(!isManual);
     setError(null);
 
     try {
-      const resp = await fetchWorkspaceAnalytics(workspaceId, timeframe);
-      setData(resp);
-    } catch (err: any) {
+      const resp = await fetchWorkspaceAnalytics(workspaceId, timeframe, undefined, request.signal);
+      if (!request.signal.aborted) setData(resp);
+    } catch (err) {
+      if (request.signal.aborted) return;
       console.error('Failed to load analytics:', err);
-      setError(err?.message || 'Failed to fetch workspace analytics');
+      setError(err instanceof Error ? err.message : 'Failed to fetch workspace analytics');
       setData(null);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!request.signal.aborted) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [workspaceId, timeframe]);
 
   useEffect(() => {
-    loadAnalytics();
+    void loadAnalytics();
+    return () => activeRequest.current?.abort();
   }, [loadAnalytics]);
 
   return (
@@ -90,7 +102,7 @@ export default function AnalyticsPage() {
             variant="ghost"
             size="sm"
             onClick={() => loadAnalytics(true)}
-            disabled={refreshing || !workspaceId}
+            disabled={loading || refreshing || !workspaceId}
             className="border border-white/10 bg-white/[0.03] hover:bg-white/[0.07] text-neutral-300"
           >
             <RefreshCw className={`size-3.5 mr-1.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -114,13 +126,13 @@ export default function AnalyticsPage() {
       )}
 
       {!workspaceId && !loading && <p className="text-sm text-neutral-400">Select a workspace to view analytics.</p>}
-      {data && (
+      {visibleData && (
         <>
-          <KpiCards kpis={data.kpis} />
-          <MemberEvaluationTable memberEvaluations={data.member_evaluations} userRole={currentRole || data.user_role} />
-          <TaskBreakdownSection statusBreakdown={data.kpis.status_breakdown}
-            priorityBreakdown={data.kpis.priority_breakdown} meetingYield={data.meeting_yield} />
-          <BottleneckSection bottlenecks={data.bottlenecks} />
+          <KpiCards kpis={visibleData.kpis} />
+          <MemberEvaluationTable memberEvaluations={visibleData.member_evaluations} userRole={currentRole || visibleData.user_role} />
+          <TaskBreakdownSection statusBreakdown={visibleData.kpis.status_breakdown}
+            priorityBreakdown={visibleData.kpis.priority_breakdown} meetingYield={visibleData.meeting_yield} />
+          <BottleneckSection bottlenecks={visibleData.bottlenecks} />
         </>
       )}
     </div>

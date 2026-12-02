@@ -82,7 +82,8 @@ def get_workspace_analytics(
         client.table("tasks")
         .select(
             "id, title, status, priority, deadline_utc, blocked_by, "
-            "created_at, updated_at, completed_at, meeting_id, external_owner_label"
+            "created_at, completed_at, meeting_id, external_owner_label, "
+            "task_assignees(user_id, is_primary)"
         )
         .eq("workspace_id", str(workspace_id))
     )
@@ -93,28 +94,19 @@ def get_workspace_analytics(
     if timeframe_start:
         tasks_query = tasks_query.gte("created_at", timeframe_start.isoformat())
 
-    tasks_resp = tasks_query.execute()
-    tasks_data = tasks_resp.data or []
+    # Use a stable order and read bounded pages to avoid PostgREST's row cap.
+    tasks_query = tasks_query.order("id")
+    tasks_data: list[dict] = []
+    page_size = 200
+    while True:
+        offset = len(tasks_data)
+        page = tasks_query.range(offset, offset + page_size - 1).execute().data or []
+        tasks_data.extend(page)
+        if len(page) < page_size:
+            break
 
-    # Map of all tasks in workspace for dependency lookups (by task ID)
+    # Index the filtered tasks and their persisted assignments.
     task_map: dict[str, dict] = {t["id"]: t for t in tasks_data}
-
-    # 3. Query Task Assignees for Tasks in Workspace
-    task_ids = [t["id"] for t in tasks_data]
-    assignee_map: dict[str, list[dict]] = {}
-    if task_ids:
-        # Fetch assignees for these tasks
-        assignees_resp = (
-            client.table("task_assignees")
-            .select("task_id, user_id, is_primary")
-            .in_("task_id", task_ids)
-            .execute()
-        )
-        for a in (assignees_resp.data or []):
-            tid = a["task_id"]
-            if tid not in assignee_map:
-                assignee_map[tid] = []
-            assignee_map[tid].append(a)
 
     # 4. Compute High-Level Workspace KPIs
     total_tasks = len(tasks_data)
@@ -172,8 +164,10 @@ def get_workspace_analytics(
                 blocked_by_title = task_map[str(blocked_by_id)].get("title")
 
             # Determine primary assignee name if available
-            t_assignees = assignee_map.get(t["id"], [])
-            assignee_user_id = t_assignees[0]["user_id"] if t_assignees else None
+            t_assignees = t.get("task_assignees") or []
+            assignee = next((a for a in t_assignees if a["is_primary"]), None)
+            assignee = assignee or (t_assignees[0] if t_assignees else None)
+            assignee_user_id = assignee["user_id"] if assignee else None
             assignee_display = t.get("external_owner_label") or (
                 f"User {assignee_user_id[:8]}" if assignee_user_id else "Unassigned"
             )
@@ -294,11 +288,10 @@ def get_workspace_analytics(
             avatar = prof.get("avatar_url")
 
             # Find all tasks assigned to this member
-            assigned_task_ids = {
-                tid for tid, assignees in assignee_map.items()
-                if any(a.get("user_id") == uid for a in assignees)
-            }
-            assigned_tasks = [t for t in tasks_data if t["id"] in assigned_task_ids]
+            assigned_tasks = [
+                t for t in tasks_data
+                if any(a["user_id"] == uid for a in (t.get("task_assignees") or []))
+            ]
 
             m_total = len(assigned_tasks)
             m_completed = 0

@@ -84,11 +84,8 @@ def test_get_analytics_as_manager_includes_member_evaluations(role):
         },
     ]
 
-    assignees_mock_data = [
-        {"task_id": "task-1", "user_id": user_id_1, "is_primary": True},
-        {"task_id": "task-2", "user_id": user_id_1, "is_primary": True},
-        {"task_id": "task-3", "user_id": user_id_2, "is_primary": True},
-    ]
+    for task, user_id in zip(tasks_mock_data, (user_id_1, user_id_1, user_id_2)):
+        task["task_assignees"] = [{"user_id": user_id, "is_primary": True}]
 
     members_mock_data = [
         {"user_id": user_id_1, "role": "member"},
@@ -115,13 +112,8 @@ def test_get_analytics_as_manager_includes_member_evaluations(role):
         def mock_table(name: str):
             table_mock = MagicMock()
             if name == "tasks":
-                table_mock.select.return_value.eq.return_value.gte.return_value.execute.return_value = MagicMock(
-                    data=tasks_mock_data
-                )
-            elif name == "task_assignees":
-                table_mock.select.return_value.in_.return_value.execute.return_value = MagicMock(
-                    data=assignees_mock_data
-                )
+                query = table_mock.select.return_value.eq.return_value.gte.return_value
+                query.order.return_value.range.return_value.execute.return_value.data = tasks_mock_data
             elif name == "meetings":
                 m_mock = table_mock.select.return_value.eq.return_value.order.return_value.limit.return_value
                 m_mock.execute.return_value = MagicMock(data=meetings_mock_data)
@@ -183,7 +175,7 @@ def test_get_analytics_as_member_restricts_employee_evaluations():
             table_mock = MagicMock()
             if name == "tasks":
                 t_mock = table_mock.select.return_value.eq.return_value.gte.return_value
-                t_mock.execute.return_value = MagicMock(data=[])
+                t_mock.order.return_value.range.return_value.execute.return_value.data = []
             elif name == "meetings":
                 m_mock = table_mock.select.return_value.eq.return_value.order.return_value.limit.return_value
                 m_mock.execute.return_value = MagicMock(data=[])
@@ -215,3 +207,29 @@ def test_get_analytics_non_member_returns_404():
         assert resp.status_code == 404
 
     app.dependency_overrides.clear()
+
+
+def test_get_analytics_counts_tasks_across_paginated_results():
+    workspace_id = str(uuid4())
+    tasks = [
+        {"id": str(index), "status": "done" if index == 200 else "todo"}
+        for index in range(201)
+    ]
+
+    with patch.dict(app.dependency_overrides, {get_current_user: mock_user_member}), \
+         patch("app.api.analytics.require_role", return_value="member"), \
+         patch("app.api.analytics.get_supabase_client") as mock_db_getter:
+        tables = {name: MagicMock() for name in ("tasks", "meetings")}
+        mock_db_getter.return_value.table.side_effect = tables.__getitem__
+        task_query = tables["tasks"].select.return_value.eq.return_value.order.return_value
+        task_query.range.side_effect = lambda start, end: MagicMock(
+            **{"execute.return_value.data": tasks[start:end + 1]}
+        )
+        meeting_query = tables["meetings"].select.return_value.eq.return_value.order.return_value
+        meeting_query.limit.return_value.execute.return_value.data = []
+
+        response = client.get(f"/api/workspaces/{workspace_id}/analytics?timeframe=all")
+
+    assert response.status_code == 200
+    assert response.json()["kpis"]["total_tasks"] == 201
+    assert response.json()["kpis"]["completed_tasks"] == 1
