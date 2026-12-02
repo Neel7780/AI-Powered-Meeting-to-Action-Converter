@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
+import { canMoveTask } from '@/lib/workspaceRoles';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { useAuth } from '@/context/AuthContext';
 import { KanbanColumn } from '@/components/kanban/KanbanColumn';
@@ -37,10 +38,14 @@ export interface KanbanBoardProps {
 }
 
 export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps = {}) {
-  const { currentWorkspace, loading: workspaceLoading } = useWorkspace();
+  const { currentWorkspace, currentRole, workspaces, loading: workspaceLoading } = useWorkspace();
   const { user: authUser } = useAuth();
   const activeWorkspaceId = propWorkspaceId || currentWorkspace?.id;
   const currentUserId = authUser?.id || null;
+  const role = activeWorkspaceId === currentWorkspace?.id
+    ? currentRole
+    : workspaces.find((workspace) => workspace.id === activeWorkspaceId)?.role;
+  const canMove = (task: KanbanTaskItem) => canMoveTask(role, currentUserId, task.task_assignees);
 
   const [tasks, setTasks] = useState<KanbanTaskItem[]>([]);
   const [meetings, setMeetings] = useState<MeetingOption[]>([]);
@@ -254,81 +259,17 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
     };
   }, [fetchData, activeWorkspaceId]);
 
-  // Handle Status Change with backend validation & cascade
   const handleStatusChange = async (taskId: string, newStatus: TaskStatus) => {
     const targetTask = tasks.find((t) => t.id === taskId);
-    if (!targetTask || targetTask.status === newStatus) return;
-
-    // Prerequisite check: Cannot move task out of blocked if prerequisite is not completed
-    if (newStatus !== 'blocked' && targetTask.blocked_by) {
-      const prereq = tasks.find((t) => t.id === targetTask.blocked_by);
-      if (prereq && prereq.status !== 'done') {
-        setErrorMsg(`Cannot advance "${targetTask.title}": Prerequisite task is not completed yet.`);
-        return;
-      }
-    }
-
-    const previousStatus = targetTask.status;
-
-    // Optimistic UI update
-    setTasks((prev) =>
-      prev.map((t) => {
-        if (t.id === taskId) {
-          return { ...t, status: newStatus };
-        }
-        // If this task is completed ('done'), automatically unblock downstream tasks
-        if (newStatus === 'done' && t.blocked_by === taskId && t.status === 'blocked') {
-          return { ...t, status: 'todo' };
-        }
-        // If moved backwards from done, re-block downstream tasks
-        if (previousStatus === 'done' && newStatus !== 'done' && t.blocked_by === taskId && t.status !== 'blocked') {
-          return { ...t, status: 'blocked' };
-        }
-        return t;
-      })
-    );
-
+    if (!targetTask || !canMove(targetTask) || targetTask.status === newStatus || updatingTaskIds.has(taskId)) return;
+    setErrorMsg(null);
     setUpdatingTaskIds((prev) => new Set(prev).add(taskId));
 
     try {
-      if (activeWorkspaceId) {
-        await reviewApi.updateTaskStatus(activeWorkspaceId, taskId, newStatus);
-      } else {
-        await supabase
-          .from('tasks')
-          .update({ status: newStatus })
-          .eq('id', taskId);
-      }
-    } catch (err: any) {
-      console.warn('Backend update failed, trying direct Supabase fallback:', err);
-      try {
-        const { error } = await supabase
-          .from('tasks')
-          .update({ status: newStatus })
-          .eq('id', taskId);
-
-        if (error) {
-          throw error;
-        } else if (newStatus === 'done') {
-          await supabase
-            .from('tasks')
-            .update({ status: 'todo' })
-            .eq('blocked_by', taskId)
-            .eq('status', 'blocked');
-        } else if (previousStatus === 'done') {
-          await supabase
-            .from('tasks')
-            .update({ status: 'blocked' })
-            .eq('blocked_by', taskId)
-            .neq('status', 'blocked');
-        }
-      } catch (dbErr: any) {
-        console.error('Supabase status update error:', dbErr?.message || err?.message);
-        setTasks((prev) =>
-          prev.map((t) => (t.id === taskId ? { ...t, status: previousStatus } : t))
-        );
-        setErrorMsg(`Failed to move task: ${dbErr?.message || err?.message || 'Update error'}`);
-      }
+      await reviewApi.updateTaskStatus(targetTask.workspace_id, taskId, newStatus);
+      await fetchData(true);
+    } catch (err: unknown) {
+      setErrorMsg(`Failed to move task: ${err instanceof Error ? err.message : 'Update error'}`);
     } finally {
       setUpdatingTaskIds((prev) => {
         const next = new Set(prev);
@@ -657,6 +598,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
       ) : activeView === 'chains' ? (
         /* Sprint 2 View: Interactive Workflow Chains & Dependency Graph (Meeting-Aware) */
         <WorkflowChainsView
+          canMoveTask={canMove}
           tasks={filteredTasks}
           allTasks={tasks}
           onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
@@ -666,6 +608,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
         /* Sprint 1 View: 4-Column Kanban Board */
         <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:grid-cols-4">
           <KanbanColumn
+            canMoveTask={canMove}
             status="todo"
             title="To Do"
             tasks={todoTasks}
@@ -678,6 +621,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           />
 
           <KanbanColumn
+            canMoveTask={canMove}
             status="in_progress"
             title="In Progress"
             tasks={inProgressTasks}
@@ -690,6 +634,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           />
 
           <KanbanColumn
+            canMoveTask={canMove}
             status="blocked"
             title="Blocked"
             tasks={blockedTasks}
@@ -702,6 +647,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           />
 
           <KanbanColumn
+            canMoveTask={canMove}
             status="done"
             title="Done"
             tasks={doneTasks}
@@ -722,7 +668,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
         task={selectedTaskForDependency}
         allTasks={tasks}
         onUpdateDependency={handleUpdateDependency}
-        onStatusChange={handleStatusChange}
+        onStatusChange={selectedTaskForDependency && canMove(selectedTaskForDependency) ? handleStatusChange : undefined}
         onOpenPrereqDialog={handleOpenPrereqDialog}
       />
 

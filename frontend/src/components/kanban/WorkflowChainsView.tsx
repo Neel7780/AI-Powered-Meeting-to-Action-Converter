@@ -18,6 +18,7 @@ export interface WorkflowChainsViewProps {
   tasks: KanbanTaskItem[];
   allTasks?: KanbanTaskItem[];
   onOpenDependencyModal: (task: KanbanTaskItem) => void;
+  canMoveTask: (task: KanbanTaskItem) => boolean;
   onStatusChange: (taskId: string, newStatus: TaskStatus) => Promise<void> | void;
 }
 
@@ -25,6 +26,7 @@ export const WorkflowChainsView: React.FC<WorkflowChainsViewProps> = ({
   tasks,
   allTasks,
   onOpenDependencyModal,
+  canMoveTask,
   onStatusChange,
 }) => {
   const [filterMode, setFilterMode] = useState<'all' | 'blocked' | 'agent' | 'chains'>('all');
@@ -278,6 +280,7 @@ export const WorkflowChainsView: React.FC<WorkflowChainsViewProps> = ({
                   <div className="mt-3 flex items-center justify-between text-[11px]">
                     <button
                       type="button"
+                      disabled={!canMoveTask(chain.root)}
                       onClick={(e) => {
                         e.stopPropagation();
                         onStatusChange(chain.root.id, chain.root.status === 'done' ? 'todo' : 'done');
@@ -361,6 +364,7 @@ export const WorkflowChainsView: React.FC<WorkflowChainsViewProps> = ({
                         <div className="mt-3 flex items-center justify-between text-[11px]">
                           <button
                             type="button"
+                            disabled={!canMoveTask(dep)}
                             onClick={(e) => {
                               e.stopPropagation();
                               onStatusChange(dep.id, dep.status === 'done' ? 'todo' : 'done');

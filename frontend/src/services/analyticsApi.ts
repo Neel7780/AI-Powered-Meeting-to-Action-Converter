@@ -37,6 +37,7 @@ export interface BottleneckTask {
   deadline_utc: string | null;
   blocked_by_id: string | null;
   blocked_by_title: string | null;
+  blocked_by_deadline_utc?: string | null;
   assignee_name: string | null;
   days_open: number;
 }
@@ -82,8 +83,9 @@ export function fetchWorkspaceAnalytics(
   workspaceId: string,
   timeframe: string = '30d',
   meetingId?: string,
+  signal?: AbortSignal,
 ): Promise<WorkspaceAnalyticsResponse> {
   const query = new URLSearchParams({ timeframe });
   if (meetingId) query.set('meeting_id', meetingId);
-  return requestApi<WorkspaceAnalyticsResponse>(`/api/workspaces/${workspaceId}/analytics?${query}`);
+  return requestApi<WorkspaceAnalyticsResponse>(`/api/workspaces/${workspaceId}/analytics?${query}`, { signal });
 }
