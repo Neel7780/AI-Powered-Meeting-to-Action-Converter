@@ -80,7 +80,8 @@ def get_sprint_velocity(
         .eq("workspace_id", str(workspace_id))
         .execute()
     )
-    tasks_data = tasks_resp.data or []
+    active_meeting_ids = {str(meeting["id"]) for meeting in meetings_data}
+    tasks_data = [task for task in (tasks_resp.data or []) if str(task.get("meeting_id")) in active_meeting_ids]
     task_map = {t["id"]: t for t in tasks_data}
 
     # Helper mapper

@@ -39,6 +39,7 @@ export default function MeetingsPage() {
   const [meetings, setMeetings] = useState<MeetingListEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
+  const [deleteError, setDeleteError] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
   const view = params.get('view') || 'attention';
@@ -59,14 +60,14 @@ export default function MeetingsPage() {
     }
 
     setDeletingId(meeting.id);
-    setError('');
+    setDeleteError('');
     try {
       await requestApi(`/api/workspaces/${workspaceId}/meetings/${meeting.id}`, {
         method: 'DELETE',
       });
       setMeetings((prev) => prev.filter((item) => item.id !== meeting.id));
     } catch (err) {
-      setError((err as Error).message || 'Could not delete meeting.');
+      setDeleteError(err instanceof Error ? err.message : 'Could not delete meeting.');
     } finally {
       setDeletingId((current) => (current === meeting.id ? null : current));
     }
@@ -187,6 +188,7 @@ export default function MeetingsPage() {
         </>
       )}
 
+      {deleteError && <p role="alert" className="text-sm text-rose-300">{deleteError}</p>}
       {error && <div role="alert" className="flex items-center gap-3 text-sm text-rose-300">{error}<Button size="sm" variant="outline" onClick={reload}>Retry</Button></div>}
       {workspaceLoading || (workspaceId && !loaded) ? <p role="status" className="text-sm text-neutral-400">Loading meetings…</p>
         : !workspaceId ? <p className="text-sm text-neutral-400">Select a workspace to see meetings.</p>
