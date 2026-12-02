@@ -163,6 +163,30 @@ def test_update_member_role_admin_cannot_demote_admin():
     app.dependency_overrides.clear()
 
 
+def test_update_member_role_cannot_demote_owner_without_transfer():
+    owner_user = CurrentUser(id=uuid4(), email="owner@example.com")
+    app.dependency_overrides[get_current_user] = lambda: owner_user
+
+    with patch("app.api.workspaces.require_role") as mock_req_role, \
+         patch("app.api.workspaces.get_supabase_client") as mock_get_db:
+        mock_req_role.return_value = "owner"
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_db.table().select().eq().eq().execute.return_value = MagicMock(data=[{"role": "owner"}])
+
+        ws_id = str(uuid4())
+        response = client.patch(
+            f"/api/workspaces/{ws_id}/members/{owner_user.id}/role",
+            json={"role": "admin"},
+        )
+
+        assert response.status_code == 400
+        assert "transfer" in response.json()["detail"].lower()
+        mock_db.table().update.assert_not_called()
+
+    app.dependency_overrides.clear()
+
+
 def test_get_workspace_details_success():
     app.dependency_overrides[get_current_user] = mock_get_current_user
 

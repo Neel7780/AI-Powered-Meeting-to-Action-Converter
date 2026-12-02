@@ -150,6 +150,10 @@ def test_workspace_management_migration_reconciles_multi_owners_before_unique_in
     assert reconcile_pos < unique_idx_pos, "Reconciliation must execute before creating unique index"
 
     assert "if p_new_role = 'owner' then" in sql_lower
+    assert "if v_target_old_role = 'owner' and p_new_role <> 'owner' then" in sql_lower
+    assert "if old.role = 'owner' then" in sql_lower
+    assert "app.transferring_ownership_ws_id" in sql_lower
+    assert "app.deleting_workspace_id" in sql_lower
     assert "revoke delete on public.workspaces from public, anon, authenticated;" in sql_lower
     assert "grant execute on function public.delete_workspace(uuid, uuid) to service_role;" in sql_lower
     assert "grant execute on function public.transfer_workspace_ownership(uuid, uuid, uuid) to service_role;" in sql_lower

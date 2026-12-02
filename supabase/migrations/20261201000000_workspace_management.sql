@@ -83,6 +83,10 @@ begin
   end if;
 
   -- Only owner can grant or revoke admin / owner role
+  if v_target_old_role = 'owner' and p_new_role <> 'owner' then
+    raise exception 'Transfer workspace ownership before changing the owner''s role';
+  end if;
+
   if (p_new_role in ('owner', 'admin') or v_target_old_role in ('owner', 'admin')) and not v_is_owner then
     raise exception 'Only the workspace owner can make a member admin or modify admin roles';
   end if;
@@ -180,8 +184,11 @@ $$;
 
 revoke execute on function private.audit_row_change() from public, anon, authenticated;
 
--- 4. Update prevent_last_admin_removal so full-workspace deletion is allowed
---    while normal member removal and leave_workspace remain strictly protected.
+-- 4. Update prevent_last_admin_removal so:
+--    - Full-workspace deletion is allowed (via app.deleting_workspace_id or deleted parent).
+--    - Sole owner cannot leave, be removed, or be demoted without transferring ownership first
+--      (except inside transactional transfer_workspace_ownership via app.transferring_ownership_ws_id).
+--    - Normal member removal and leave_workspace still require at least one owner or admin.
 create or replace function private.prevent_last_admin_removal()
 returns trigger
 language plpgsql
@@ -190,11 +197,23 @@ set search_path = ''
 as $$
 declare
   v_admin_count integer;
+  v_owner_count integer;
 begin
   if tg_op = 'DELETE' then
-    if current_setting('app.deleting_workspace_id', true) = old.workspace_id::text
+    if coalesce(current_setting('app.deleting_workspace_id', true), '') = old.workspace_id::text
        or not exists (select 1 from public.workspaces where id = old.workspace_id) then
       return old;
+    end if;
+
+    if old.role = 'owner' then
+      select count(*) into v_owner_count
+      from public.workspace_members
+      where workspace_id = old.workspace_id
+        and role = 'owner'
+        and user_id <> old.user_id;
+      if v_owner_count = 0 then
+        raise exception 'Transfer workspace ownership before leaving or removing the workspace owner';
+      end if;
     end if;
 
     if old.role in ('owner', 'admin') then
@@ -208,6 +227,19 @@ begin
       end if;
     end if;
     return old;
+  end if;
+
+  if old.role = 'owner' and new.role <> 'owner' then
+    if current_setting('app.transferring_ownership_ws_id', true) is distinct from old.workspace_id::text then
+      select count(*) into v_owner_count
+      from public.workspace_members
+      where workspace_id = old.workspace_id
+        and role = 'owner'
+        and user_id <> old.user_id;
+      if v_owner_count = 0 then
+        raise exception 'Transfer workspace ownership before changing the owner''s role';
+      end if;
+    end if;
   end if;
 
   if old.role in ('owner', 'admin') and new.role not in ('owner', 'admin') then
@@ -335,6 +367,7 @@ begin
   end if;
 
   perform set_config('app.audit_actor_id', p_current_owner_id::text, true);
+  perform set_config('app.transferring_ownership_ws_id', p_workspace_id::text, true);
 
   -- Demote current owner to admin first (satisfies prevent_last_admin_demotion
   -- and respects workspace_members_single_owner_uq), then promote new owner.

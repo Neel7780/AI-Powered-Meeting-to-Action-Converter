@@ -632,6 +632,12 @@ def update_member_role(
         )
     target_current_role = target_res.data[0]["role"]
 
+    if target_current_role == "owner":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Transfer workspace ownership before changing the owner's role.",
+        )
+
     # Owner restriction: Only the workspace owner can make a member admin or modify an admin/owner
     if payload.role == "admin" or target_current_role in ("admin", "owner"):
         if caller_role != "owner":
