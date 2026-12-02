@@ -21,11 +21,19 @@ import { useAuth } from "./AuthContext";
 
 export type AppRole = "owner" | "admin" | "organiser" | "member";
 export type RetentionDays = 30 | 90 | 180 | 365;
+export type EmployeePerformanceVisibility = "admins" | "organisers" | "members";
+
+interface WorkspaceUpdates {
+  name?: string;
+  retention_days?: RetentionDays;
+  employee_performance_visibility?: EmployeePerformanceVisibility;
+}
 
 export interface Workspace {
   id: string;
   name: string;
   retention_days?: number;
+  employee_performance_visibility?: EmployeePerformanceVisibility;
   role?: AppRole;
 }
 
@@ -52,7 +60,7 @@ interface WorkspaceContextType {
   joinWorkspaceByCode: (inviteCode: string) => Promise<JoinWorkspaceResult>;
   updateWorkspace: (
     workspaceId: string,
-    updates: { name?: string; retention_days?: RetentionDays }
+    updates: WorkspaceUpdates
   ) => Promise<Workspace>;
   transferOwnership: (workspaceId: string, newOwnerId: string) => Promise<void>;
   deleteWorkspace: (workspaceId: string, confirmName: string) => Promise<void>;
@@ -407,22 +415,19 @@ export function WorkspaceProvider({
 
   const updateWorkspace = async (
     workspaceId: string,
-    updates: { name?: string; retention_days?: RetentionDays }
+    updates: WorkspaceUpdates
   ): Promise<Workspace> => {
     if (!user) {
       throw new Error("You must be logged in to update a workspace.");
     }
 
-    const payload: { name?: string; retention_days?: RetentionDays } = {};
+    const payload: WorkspaceUpdates = { ...updates };
     if (updates.name !== undefined) {
       const trimmed = updates.name.trim();
       if (!trimmed || trimmed.length > 120) {
         throw new Error("Workspace name must be between 1 and 120 characters.");
       }
       payload.name = trimmed;
-    }
-    if (updates.retention_days !== undefined) {
-      payload.retention_days = updates.retention_days;
     }
 
     if (user.id === "00000000-0000-0000-0000-000000000001") {
@@ -464,6 +469,7 @@ export function WorkspaceProvider({
       id: updated.id,
       name: updated.name,
       retention_days: updated.retention_days,
+      employee_performance_visibility: updated.employee_performance_visibility,
       role: updated.role,
     };
 
@@ -471,11 +477,9 @@ export function WorkspaceProvider({
       prev.map((w) => (w.id === workspaceId ? { ...w, ...normalized } : w))
     );
 
-    if (currentWorkspace?.id === workspaceId) {
-      const nextWorkspace = { ...currentWorkspace, ...normalized };
-      const nextRole = normalized.role ?? currentRole;
-      setCurrentWorkspace(nextWorkspace);
-      persistActiveWorkspace(nextWorkspace, nextRole);
+    if (localStorage.getItem("currentWorkspaceId") === workspaceId) {
+      setCurrentWorkspace(normalized);
+      persistActiveWorkspace(normalized, normalized.role ?? currentRole);
     }
 
     return normalized;
