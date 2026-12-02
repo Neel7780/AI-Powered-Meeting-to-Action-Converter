@@ -10,6 +10,7 @@ from app.core.supabase import get_supabase_client
 from app.services.caption_cleaner import prepare_transcript_for_llm
 from app.services.llm.chain import extract
 from app.services.llm.prompt import build_roster, strip_transcript_tags
+from app.services.llm.title_service import resolve_meeting_heading
 from app.services.llm.validate import validate_items
 
 _FALLBACK_TIMEZONES = {
@@ -124,7 +125,21 @@ def run_extraction(meeting_id: UUID | str) -> None:
                         }).eq("id", curr_id).execute()
                     except Exception as err:
                         logger.warning("Failed to link candidate dependency: %s", err)
+        upgraded_title = resolve_meeting_heading(
+            meeting.get("title"),
+            llm_heading=getattr(result, "meeting_title", None),
+            extracted_items=rows,
+            segments=segments,
+            canonical_text=canonical_text,
+        )
         db.table("meetings").update({"status": "ready"}).eq("id", mid).execute()
+        if upgraded_title and meeting.get("title") is not None:
+            try:
+                db.table("meetings").update({"title": upgraded_title}).eq(
+                    "id", mid
+                ).eq("title", meeting["title"]).execute()
+            except Exception as exc:
+                logger.warning("Failed to persist generated meeting heading for %s: %s", mid, exc)
         logger.info(
             "extraction ready meeting=%s items=%d flagged=%d latency_ms=%d",
             mid, len(rows), sum(r["uncertainty_flag"] for r in rows), sum(c.latency_ms for c in calls),

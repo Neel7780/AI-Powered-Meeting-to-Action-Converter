@@ -1,6 +1,7 @@
 export type InviteCodeErrorKind =
   | "already_member"
   | "invalid_code"
+  | "rate_limited"
   | "unauthorized"
   | "validation"
   | "network";
@@ -33,6 +34,60 @@ export function validateInviteCodeInput(raw: string): string | null {
   return null;
 }
 
+export interface JoinCodeRpcPayload {
+  ok?: boolean;
+  error_code?: string;
+  message?: string;
+  retry_after_seconds?: number;
+  attempts_remaining?: number;
+  workspace_id?: string;
+  workspace_name?: string;
+  role?: string;
+}
+
+function formatRetryWindow(seconds?: number): string {
+  if (!seconds || seconds <= 0) {
+    return "shortly";
+  }
+  if (seconds < 60) {
+    return `in ${seconds} second${seconds === 1 ? "" : "s"}`;
+  }
+  const minutes = Math.ceil(seconds / 60);
+  return `in ${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
+
+export function classifyInviteCodeResult(payload: JoinCodeRpcPayload): WorkspaceInviteCodeError {
+  switch (payload.error_code) {
+    case "rate_limited": {
+      const waitText = formatRetryWindow(payload.retry_after_seconds);
+      return new WorkspaceInviteCodeError(
+        `Too many invalid invitation code attempts. Please try again ${waitText}.`,
+        "rate_limited"
+      );
+    }
+    case "already_member":
+      return new WorkspaceInviteCodeError(
+        "You are already a member of this workspace.",
+        "already_member"
+      );
+    case "invalid_code":
+      return new WorkspaceInviteCodeError(
+        "Invalid or expired workspace invitation code. Please double-check the code with your workspace admin.",
+        "invalid_code"
+      );
+    case "validation":
+      return new WorkspaceInviteCodeError(
+        payload.message || "Please enter a valid invitation code.",
+        "validation"
+      );
+    default:
+      return new WorkspaceInviteCodeError(
+        payload.message || "Unable to process invitation code. Please try again.",
+        "network"
+      );
+  }
+}
+
 interface RawSupabaseError {
   code?: string;
   message?: string;
@@ -54,6 +109,17 @@ export function classifyInviteCodeError(err: unknown): WorkspaceInviteCodeError 
         ? raw.message
         : "An unexpected error occurred.";
   const lower = message.toLowerCase();
+
+  if (
+    code === "42901" ||
+    lower.includes("too many invalid") ||
+    lower.includes("rate limit")
+  ) {
+    return new WorkspaceInviteCodeError(
+      "Too many invalid invitation code attempts. Please wait a few minutes before trying again.",
+      "rate_limited"
+    );
+  }
 
   if (
     code === "23505" ||

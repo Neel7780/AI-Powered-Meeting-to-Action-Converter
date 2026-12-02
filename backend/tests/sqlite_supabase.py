@@ -7,8 +7,10 @@ service-role key, which bypasses it), audit log, auth.users (profiles stands in 
 The client answers only the query-builder calls the backend uses.
 """
 
+import secrets
 import sqlite3
 import threading
+import time
 import uuid
 from datetime import datetime
 from types import SimpleNamespace
@@ -218,6 +220,12 @@ CREATE TABLE llm_runs (
   error_code TEXT,
   created_at {TS}
 );
+
+CREATE TABLE workspace_join_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  attempted_at REAL NOT NULL
+);
 """
 
 # private.validate_task_source(), same rules and messages
@@ -357,6 +365,170 @@ class SQLiteSupabase:
 
     def table(self, name: str) -> _Query:
         return _Query(self, name)
+
+    def rpc(self, fn_name: str, params: dict | None = None):
+        params = params or {}
+
+        def _execute():
+            if fn_name == "service_join_workspace_by_code":
+                return SimpleNamespace(data=self._rpc_join_workspace_by_code(
+                    params.get("p_user_id"),
+                    params.get("p_invite_code"),
+                ))
+            if fn_name == "service_get_workspace_invite_code":
+                return SimpleNamespace(data=self._rpc_get_workspace_invite_code(
+                    params.get("p_workspace_id"),
+                    params.get("p_actor_id"),
+                ))
+            if fn_name == "service_regenerate_workspace_invite_code":
+                return SimpleNamespace(data=self._rpc_regenerate_workspace_invite_code(
+                    params.get("p_workspace_id"),
+                    params.get("p_actor_id"),
+                ))
+            raise RuntimeError(f"Could not find the function public.{fn_name} in the schema cache (PGRST202)")
+
+        return SimpleNamespace(execute=_execute)
+
+    def _rpc_get_workspace_invite_code(self, workspace_id: str | None, actor_id: str | None) -> str:
+        with self.lock:
+            member = self.conn.execute(
+                "SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
+                (workspace_id, actor_id),
+            ).fetchone()
+            if not member or member["role"] not in ("owner", "admin"):
+                raise RuntimeError("Only workspace administrators can view the invitation code")
+            ws = self.conn.execute(
+                "SELECT invite_code FROM workspaces WHERE id = ?",
+                (workspace_id,),
+            ).fetchone()
+            if not ws:
+                raise RuntimeError("Workspace not found")
+            return ws["invite_code"]
+
+    def _rpc_regenerate_workspace_invite_code(self, workspace_id: str | None, actor_id: str | None) -> str:
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                member = self.conn.execute(
+                    "SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
+                    (workspace_id, actor_id),
+                ).fetchone()
+                if not member or member["role"] not in ("owner", "admin"):
+                    raise RuntimeError("Only workspace administrators can regenerate the invitation code")
+                ws = self.conn.execute(
+                    "SELECT id FROM workspaces WHERE id = ?",
+                    (workspace_id,),
+                ).fetchone()
+                if not ws:
+                    raise RuntimeError("Workspace not found")
+
+                new_code = ""
+                for _ in range(20):
+                    candidate = "ACTION-" + "".join(secrets.choice(alphabet) for _ in range(6))
+                    exists = self.conn.execute(
+                        "SELECT 1 FROM workspaces WHERE invite_code = ?",
+                        (candidate,),
+                    ).fetchone()
+                    if not exists:
+                        new_code = candidate
+                        break
+                if not new_code:
+                    raise RuntimeError("Could not generate a unique workspace invitation code")
+
+                self.conn.execute(
+                    "UPDATE workspaces SET invite_code = ? WHERE id = ?",
+                    (new_code, workspace_id),
+                )
+                self.conn.execute("COMMIT")
+                return new_code
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+
+    def _rpc_join_workspace_by_code(self, user_id: str | None, invite_code: str | None) -> dict:
+        if not user_id:
+            raise RuntimeError("Authentication required")
+        code = (invite_code or "").strip().upper()
+        if not code:
+            return {
+                "ok": False,
+                "error_code": "validation",
+                "message": "Please enter a workspace invitation code",
+            }
+
+        max_attempts = 5
+        window_seconds = 15 * 60
+        now = time.time()
+        window_start = now - window_seconds
+
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.conn.execute(
+                    "DELETE FROM workspace_join_attempts WHERE user_id = ? AND attempted_at < ?",
+                    (user_id, window_start),
+                )
+                row = self.conn.execute(
+                    "SELECT COUNT(*) AS cnt, MIN(attempted_at) AS oldest FROM workspace_join_attempts WHERE user_id = ? AND attempted_at >= ?",
+                    (user_id, window_start),
+                ).fetchone()
+                recent_failures = int(row["cnt"] or 0)
+                if recent_failures >= max_attempts:
+                    retry_after = max(1, int((float(row["oldest"]) + window_seconds) - now))
+                    self.conn.execute("COMMIT")
+                    return {
+                        "ok": False,
+                        "error_code": "rate_limited",
+                        "message": "Too many invalid invitation code attempts. Please wait before trying again.",
+                        "retry_after_seconds": retry_after,
+                    }
+
+                ws = self.conn.execute(
+                    "SELECT id, name FROM workspaces WHERE invite_code = ?",
+                    (code,),
+                ).fetchone()
+                if not ws:
+                    self.conn.execute(
+                        "INSERT INTO workspace_join_attempts (user_id, attempted_at) VALUES (?, ?)",
+                        (user_id, now),
+                    )
+                    self.conn.execute("COMMIT")
+                    return {
+                        "ok": False,
+                        "error_code": "invalid_code",
+                        "message": "Invalid or expired workspace invitation code",
+                        "attempts_remaining": max(0, max_attempts - (recent_failures + 1)),
+                    }
+
+                existing = self.conn.execute(
+                    "SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
+                    (ws["id"], user_id),
+                ).fetchone()
+                if existing:
+                    self.conn.execute("COMMIT")
+                    return {
+                        "ok": False,
+                        "error_code": "already_member",
+                        "message": "You are already a member of this workspace",
+                        "workspace_id": ws["id"],
+                        "workspace_name": ws["name"],
+                    }
+
+                self.conn.execute(
+                    "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'member')",
+                    (ws["id"], user_id),
+                )
+                self.conn.execute("COMMIT")
+                return {
+                    "ok": True,
+                    "workspace_id": ws["id"],
+                    "workspace_name": ws["name"],
+                    "role": "member",
+                }
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
 
     def columns(self, table: str) -> set[str]:
         if table not in self._columns:

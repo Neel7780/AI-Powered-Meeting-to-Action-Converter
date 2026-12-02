@@ -34,6 +34,17 @@ export default function ChatSearchModal({
   }, [isOpen]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
     if (searchTimeoutRef.current) {
       clearTimeout(searchTimeoutRef.current);
     }
@@ -76,13 +87,14 @@ export default function ChatSearchModal({
 
   const highlightMatch = (text: string, term: string) => {
     if (!term.trim()) return text;
-    const regex = new RegExp(`(${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(${escaped})`, 'gi');
     const parts = text.split(regex);
     return parts.map((part, i) =>
-      regex.test(part) ? (
+      part.toLowerCase() === term.trim().toLowerCase() ? (
         <mark
           key={i}
-          className="rounded-xs bg-amber-200 px-0.5 font-semibold text-slate-900 dark:bg-amber-800 dark:text-white"
+          className="rounded bg-white/20 px-0.5 font-semibold text-white"
         >
           {part}
         </mark>
@@ -109,47 +121,48 @@ export default function ChatSearchModal({
       role="dialog"
       aria-modal="true"
       aria-label="Search messages"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-16 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 p-4 pt-16 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl transition animate-in fade-in zoom-in-95 dark:border-slate-800 dark:bg-slate-900"
+        className="w-full max-w-2xl overflow-hidden rounded-xl border border-white/12 bg-[#0b0b0e] text-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Input Bar */}
-        <div className="flex items-center gap-3 border-b border-slate-100 p-4 dark:border-slate-800">
-          <Search className="h-5 w-5 shrink-0 text-slate-400" />
+        <div className="flex items-center gap-3 border-b border-white/[0.08] p-4">
+          <Search className="size-4 shrink-0 text-neutral-400" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search messages, files, keywords across workspace..."
-            className="flex-1 bg-transparent text-sm text-slate-900 placeholder-slate-400 outline-none dark:text-white"
+            className="flex-1 bg-transparent text-sm text-white placeholder-neutral-500 outline-none"
           />
-          {isSearching && <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />}
+          {isSearching && <Loader2 className="size-4 animate-spin text-neutral-300" />}
           {query && !isSearching && (
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="rounded p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              className="rounded p-1 text-neutral-400 hover:bg-white/[0.07] hover:text-white"
+              aria-label="Clear search"
             >
-              <X className="h-4 w-4" />
+              <X className="size-4" />
             </button>
           )}
         </div>
 
         {/* Scope Selector Filters */}
-        <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/40">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#08080a] px-4 py-2 text-xs">
           <div className="flex items-center gap-2">
-            <span className="text-slate-500 font-medium">Scope:</span>
+            <span className="eyebrow">Scope</span>
             <button
               type="button"
               onClick={() => setScopeToCurrent(false)}
-              className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+              className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${
                 !scopeToCurrent
-                  ? 'bg-white text-indigo-600 shadow-xs dark:bg-slate-700 dark:text-white'
-                  : 'text-slate-600 hover:bg-slate-200/50 dark:text-slate-400'
+                  ? 'border-white/20 bg-white/[0.09] text-white'
+                  : 'border-transparent text-neutral-400 hover:bg-white/[0.05] hover:text-neutral-200'
               }`}
             >
               Entire Workspace
@@ -158,38 +171,39 @@ export default function ChatSearchModal({
               <button
                 type="button"
                 onClick={() => setScopeToCurrent(true)}
-                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition ${
+                className={`flex items-center gap-1 rounded-md border px-2.5 py-1 font-medium transition-colors ${
                   scopeToCurrent
-                    ? 'bg-white text-indigo-600 shadow-xs dark:bg-slate-700 dark:text-white'
-                    : 'text-slate-600 hover:bg-slate-200/50 dark:text-slate-400'
+                    ? 'border-white/20 bg-white/[0.09] text-white'
+                    : 'border-transparent text-neutral-400 hover:bg-white/[0.05] hover:text-neutral-200'
                 }`}
               >
                 {activeConversation.type === 'channel' ? (
-                  <Hash className="h-3 w-3" />
+                  <Hash className="size-3" />
                 ) : (
-                  <MessageSquare className="h-3 w-3" />
+                  <MessageSquare className="size-3" />
                 )}
                 <span>{activeConversation.name || 'Current'}</span>
               </button>
             )}
           </div>
-          <span className="text-[11px] text-slate-400">
-            {hasSearched ? `${results.length} result${results.length === 1 ? '' : 's'}` : 'Press ESC to close'}
+          <span className="font-mono text-[10px] text-neutral-500">
+            {hasSearched ? `${results.length} result${results.length === 1 ? '' : 's'}` : 'ESC to close'}
           </span>
         </div>
 
         {/* Results List */}
         <div className="max-h-96 overflow-y-auto p-2">
           {!query.trim() ? (
-            <div className="py-12 text-center text-xs text-slate-400">
+            <div className="py-12 text-center text-xs text-neutral-500">
               Type keywords above to search accessible conversations.
             </div>
           ) : isSearching && results.length === 0 ? (
-            <div className="flex items-center justify-center py-12 text-xs text-slate-400">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-600" /> Searching messages...
+            <div className="flex items-center justify-center py-12 text-xs text-neutral-400">
+              <Loader2 className="mr-2 size-4 animate-spin text-neutral-300" />
+              Searching messages...
             </div>
           ) : results.length === 0 && hasSearched ? (
-            <div className="py-12 text-center text-xs text-slate-400">
+            <div className="py-12 text-center text-xs text-neutral-500">
               No messages found matching &quot;{query}&quot;.
             </div>
           ) : (
@@ -199,36 +213,34 @@ export default function ChatSearchModal({
                   key={res.id}
                   type="button"
                   onClick={() => handleSelectResult(res)}
-                  className="flex w-full items-start gap-3 rounded-xl p-3 text-left transition hover:bg-indigo-50/60 dark:hover:bg-slate-800/80"
+                  className="flex w-full items-start gap-3 rounded-lg border border-transparent p-3 text-left transition-colors hover:border-white/10 hover:bg-white/[0.04]"
                 >
-                  {/* Sender Avatar */}
-                  <div className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-500 text-xs font-bold text-white shadow-xs">
+                  <div className="flex size-8 shrink-0 select-none items-center justify-center rounded-md border border-white/10 bg-[#14141a] text-xs font-semibold text-white">
                     {res.sender_name.charAt(0).toUpperCase()}
                   </div>
 
-                  {/* Result Body */}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 truncate">
-                        <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                        <span className="text-xs font-semibold text-white">
                           {res.sender_name}
                         </span>
-                        <span className="flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        <span className="flex items-center gap-1 rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium text-neutral-300">
                           {res.conversation_type === 'channel' ? (
-                            <Hash className="h-2.5 w-2.5" />
+                            <Hash className="size-2.5 text-neutral-400" />
                           ) : (
-                            <MessageSquare className="h-2.5 w-2.5" />
+                            <MessageSquare className="size-2.5 text-neutral-400" />
                           )}
                           {res.conversation_name}
                         </span>
                       </div>
-                      <span className="flex items-center gap-1 text-[10px] text-slate-400 shrink-0">
-                        <Calendar className="h-2.5 w-2.5" />
+                      <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-neutral-500">
+                        <Calendar className="size-2.5" />
                         {formatResultTime(res.created_at)}
                       </span>
                     </div>
 
-                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-neutral-300">
                       {highlightMatch(res.content, query)}
                     </p>
                   </div>
@@ -241,4 +253,3 @@ export default function ChatSearchModal({
     </div>
   );
 }
-

@@ -56,7 +56,7 @@ const navGroups = [
     items: [
       { label: "Team", path: "/team", icon: Users },
       { label: "Account Settings", path: "/settings/account", icon: UserCog },
-      { label: "Workspace Settings", path: "/settings/github", icon: Settings },
+      { label: "Workspace Settings", path: "/settings/workspace", icon: Settings },
     ],
   },
 ];

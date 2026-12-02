@@ -57,84 +57,88 @@ export default function CreateChannelModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-              {isPrivate ? <Lock className="h-5 w-5" /> : <Hash className="h-5 w-5" />}
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create a channel"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-xl border border-white/12 bg-[#0b0b0e] p-6 text-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex size-8 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-neutral-300">
+              {isPrivate ? <Lock className="size-4" /> : <Hash className="size-4" />}
             </div>
-            <h2 className="text-lg font-bold text-slate-900">Create a channel</h2>
+            <h2 className="text-sm font-semibold text-white">Create a channel</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="rounded-md p-1.5 text-neutral-400 transition-colors hover:bg-white/[0.07] hover:text-white"
+            aria-label="Close modal"
           >
-            <X className="h-4 w-4" />
+            <X className="size-4" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           {error && (
-            <div className="rounded-xl bg-red-50 p-3 text-xs text-red-600">
+            <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
               {error}
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Channel Name
-            </label>
-            <div className="mt-1 flex items-center rounded-xl border border-slate-300 px-3 py-2 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-100">
-              <span className="text-sm font-semibold text-slate-400">#</span>
+            <label className="field-label">Channel Name</label>
+            <div className="flex items-center rounded-md border border-white/10 bg-[#060608] px-3 py-2 transition-colors focus-within:border-white/30 focus-within:ring-1 focus-within:ring-white/15">
+              <span className="text-sm font-semibold text-neutral-500">#</span>
               <input
                 type="text"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. sprint-retrospective"
-                className="ml-2 w-full text-sm text-slate-900 outline-none"
+                className="ml-2 w-full bg-transparent text-sm text-white placeholder-neutral-500 outline-none"
               />
             </div>
-            <p className="mt-1 text-[11px] text-slate-400">
-              Names must be lowercase, without spaces or special characters.
+            <p className="mt-1.5 text-[11px] text-neutral-500">
+              Lowercase letters, numbers, dashes, or underscores.
             </p>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Topic (Optional)
-            </label>
+            <label className="field-label">Topic (Optional)</label>
             <input
               type="text"
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder="What is this channel about?"
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              className="field"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Description (Optional)
-            </label>
+            <label className="field-label">Description (Optional)</label>
             <textarea
               rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Provide context or purpose for members"
-              className="mt-1 w-full resize-none rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              className="field resize-none"
             />
           </div>
 
           {/* Visibility toggle */}
-          <div className="flex items-start justify-between rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-white/[0.08] bg-[#08080a] p-3 transition-colors hover:border-white/15">
             <div>
-              <p className="text-xs font-bold text-slate-800">
-                {isPrivate ? 'Make Private' : 'Make Public'}
+              <p className="text-xs font-semibold text-white">
+                {isPrivate ? 'Private Channel' : 'Public Channel'}
               </p>
-              <p className="text-[11px] text-slate-500">
+              <p className="mt-0.5 text-[11px] text-neutral-400">
                 {isPrivate
                   ? 'Only invited members can view this channel and its messages.'
                   : 'Anyone in the workspace can view and join this channel.'}
@@ -144,24 +148,24 @@ export default function CreateChannelModal({
               type="checkbox"
               checked={isPrivate}
               onChange={(e) => setIsPrivate(e.target.checked)}
-              className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              className="mt-0.5 size-4 rounded border-white/20 bg-[#060608] accent-white"
             />
-          </div>
+          </label>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2 border-t border-white/[0.06] pt-3">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              className="rounded-md border border-white/15 px-4 py-2 text-xs font-medium text-neutral-300 transition-colors hover:bg-white/[0.06] hover:text-white"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={loading || !name.trim()}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-md bg-white px-4 py-2 text-xs font-semibold text-black transition-colors hover:bg-neutral-200 disabled:opacity-40"
             >
-              {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+              {loading && <Loader2 className="size-3.5 animate-spin" />}
               Create Channel
             </button>
           </div>
@@ -170,4 +174,3 @@ export default function CreateChannelModal({
     </div>
   );
 }
-

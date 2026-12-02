@@ -1,12 +1,12 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { 
-  Search, 
-  Edit3, 
-  Copy, 
-  Check, 
-  Clock, 
-  Sparkles, 
-  X, 
+import {
+  Search,
+  Edit3,
+  Copy,
+  Check,
+  Clock,
+  Sparkles,
+  X,
   CheckCircle2,
   Download,
   ChevronDown
@@ -211,11 +211,11 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full bg-[#0d0f14] text-slate-200 text-xs sm:text-[13px] select-none">
+    <div className="dashboard-surface flex flex-col h-full bg-[#0d0f14] text-slate-200 text-xs sm:text-[13px] select-none">
       {/* ========================================================= */}
       {/* Compact Toolbar (Search, Filters, Copy, Export, Edit)    */}
       {/* ========================================================= */}
-      <div className="p-3 sm:p-4 border-b border-white/10 bg-[#10131a] space-y-2.5 shrink-0">
+      <div className="dashboard-surface dashboard-line p-3 sm:p-4 border-b border-white/10 bg-[#10131a] space-y-2.5 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           {/* 1. Live Search Input */}
           <div className="relative flex-1 min-w-[200px]">
@@ -225,7 +225,7 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
               placeholder="Search dialogue, speaker, or timestamp…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-8 pr-8 py-1.5 text-xs bg-[#151922] border border-[#242b38] rounded-xl text-slate-200 placeholder:text-neutral-500 focus:outline-hidden focus:border-teal-500 transition"
+              className="dashboard-control w-full pl-8 pr-8 py-1.5 text-xs bg-[#151922] border border-[#242b38] rounded-xl text-slate-200 placeholder:text-neutral-500 focus:outline-hidden focus:border-teal-500 transition"
             />
             {searchQuery && (
               <button
@@ -244,7 +244,7 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
               aria-label="Filter by speaker"
               value={selectedSpeaker}
               onChange={(e) => setSelectedSpeaker(e.target.value)}
-              className="h-8 rounded-xl bg-[#151922] border border-[#242b38] px-2.5 text-xs text-slate-200 focus:outline-hidden focus:border-teal-500 cursor-pointer"
+              className="dashboard-control h-8 rounded-xl bg-[#151922] border border-[#242b38] px-2.5 text-xs text-slate-200 focus:outline-hidden focus:border-teal-500 cursor-pointer"
             >
               <option value="all">All Speakers ({speakers.length})</option>
               {speakers.map((spk) => (
@@ -260,7 +260,7 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
                 aria-label="Filter by chapter"
                 value={selectedChapterId}
                 onChange={(e) => setSelectedChapterId(e.target.value)}
-                className="h-8 rounded-xl bg-[#151922] border border-[#242b38] px-2.5 text-xs text-teal-300 focus:outline-hidden focus:border-teal-500 cursor-pointer max-w-[170px] truncate"
+                className="dashboard-control h-8 rounded-xl bg-[#151922] border border-[#242b38] px-2.5 text-xs text-teal-300 focus:outline-hidden focus:border-teal-500 cursor-pointer max-w-[170px] truncate"
               >
                 <option value="all">All Chapters ({chapters.length})</option>
                 {chapters.map((chap, idx) => (
@@ -276,11 +276,10 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
           {!readOnly && (
             <button
               onClick={() => setIsEditMode(!isEditMode)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition ${
-                isEditMode
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition ${isEditMode
                   ? 'bg-amber-950/80 text-amber-300 border-amber-800/60 shadow-xs'
-                  : 'bg-[#151922] hover:bg-[#1d2330] text-slate-300 border-[#242b38]'
-              }`}
+                  : 'dashboard-control dashboard-surface-hover bg-[#151922] hover:bg-[#1d2330] text-slate-300 border-[#242b38]'
+                }`}
               title="Toggle inline transcript text editing"
             >
               <Edit3 className="size-3.5 text-slate-400" />
@@ -291,7 +290,7 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
           {/* 5. Copy Transcript */}
           <button
             onClick={handleCopyFullTranscript}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#151922] hover:bg-[#1d2330] border border-[#242b38] text-slate-300 hover:text-white text-xs font-medium transition"
+            className="dashboard-control dashboard-surface-hover flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#151922] hover:bg-[#1d2330] border border-[#242b38] text-slate-300 hover:text-white text-xs font-medium transition"
             title="Copy whole transcript with timestamps"
           >
             {copied ? <Check className="size-3.5 text-teal-400" /> : <Copy className="size-3.5 text-slate-400" />}
@@ -302,7 +301,7 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
           <div className="relative">
             <button
               onClick={() => setShowExportMenu(!showExportMenu)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#151922] hover:bg-[#1d2330] border border-[#242b38] text-slate-300 hover:text-white text-xs font-medium transition"
+              className="dashboard-control dashboard-surface-hover flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#151922] hover:bg-[#1d2330] border border-[#242b38] text-slate-300 hover:text-white text-xs font-medium transition"
               title="Export transcript as .txt or .vtt"
             >
               <Download className="size-3.5 text-slate-400" />
@@ -311,7 +310,7 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
             </button>
 
             {showExportMenu && (
-              <div className="absolute right-0 top-full mt-1.5 z-30 w-44 rounded-xl bg-[#151922] border border-[#242b38] p-1.5 shadow-2xl space-y-1">
+              <div className="dashboard-surface dashboard-line absolute right-0 top-full mt-1.5 z-30 w-44 rounded-xl bg-[#151922] border border-[#242b38] p-1.5 shadow-2xl space-y-1">
                 <button
                   onClick={handleExportTxt}
                   className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/10 transition flex items-center justify-between"
@@ -339,11 +338,10 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
 
           <button
             onClick={() => setSelectedSpeaker('all')}
-            className={`px-2 py-0.5 rounded-full border transition shrink-0 font-medium ${
-              selectedSpeaker === 'all'
+            className={`px-2 py-0.5 rounded-full border transition shrink-0 font-medium ${selectedSpeaker === 'all'
                 ? 'bg-teal-500 text-slate-950 border-teal-400 font-bold'
-                : 'bg-[#151821] text-neutral-400 border-[#222734] hover:text-white'
-            }`}
+                : 'dashboard-control dashboard-surface-hover bg-[#151821] text-neutral-400 border-[#222734] hover:text-white'
+              }`}
           >
             All ({segments.length})
           </button>
@@ -357,11 +355,10 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
               <button
                 key={spk}
                 onClick={() => setSelectedSpeaker(spk)}
-                className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full border transition shrink-0 whitespace-nowrap ${
-                  isSelected
+                className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full border transition shrink-0 whitespace-nowrap ${isSelected
                     ? 'bg-teal-500 text-slate-950 border-teal-400 font-bold'
-                    : `bg-[#13161f] ${theme.text} ${theme.border} hover:bg-[#1a202c]`
-                }`}
+                    : `dashboard-surface dashboard-surface-hover bg-[#13161f] ${theme.text} ${theme.border} hover:bg-[#1a202c]`
+                  }`}
               >
                 <span>{spk}</span>
                 <span className="opacity-70 text-[10px]">({count})</span>
@@ -416,13 +413,12 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
                 ref={(el) => {
                   segmentRefs.current[seg.id] = el;
                 }}
-                className={`transition-all duration-200 rounded-xl p-3 -mx-1 space-y-2 border ${
-                  isHighlighted
-                    ? 'bg-teal-950/40 border-teal-500/60 ring-1 ring-teal-500/40 shadow-lg'
+                className={`transition-all duration-200 rounded-xl p-3 -mx-1 space-y-2 border ${isHighlighted
+                    ? 'dashboard-tinted-gradient bg-teal-950/40 border-teal-500/60 ring-1 ring-teal-500/40 shadow-lg'
                     : isCurrentlyPlaying
-                    ? 'bg-[#151a24] border-l-2 border-teal-400 border-white/5'
-                    : 'bg-[#10131a]/60 hover:bg-[#141822] border-white/5'
-                } ${isNewSpeaker ? 'mt-4 pt-3 border-t border-white/10' : ''}`}
+                      ? 'dashboard-tinted-gradient bg-[#151a24] border-l-2 border-teal-400 border-white/5'
+                      : 'dashboard-surface dashboard-surface-hover dashboard-line bg-[#10131a]/60 hover:bg-[#141822] border-white/5'
+                  } ${isNewSpeaker ? 'mt-4 pt-3 border-t border-white/10' : ''}`}
               >
                 {/* Speaker Header with Coloured Avatar & Clickable Timestamp */}
                 <div className="flex items-center justify-between gap-2">
@@ -443,11 +439,10 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSegmentClick(seg)}
-                      className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-medium transition flex items-center gap-1 cursor-pointer ${
-                        isHighlighted || isCurrentlyPlaying
+                      className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-medium transition flex items-center gap-1 cursor-pointer ${isHighlighted || isCurrentlyPlaying
                           ? 'bg-teal-500 text-slate-950 font-bold shadow-xs'
                           : 'bg-white/5 text-neutral-400 hover:text-teal-300 hover:bg-white/10'
-                      }`}
+                        }`}
                       title="Click to seek recording and highlight segment"
                     >
                       <Clock className="size-2.5" />
@@ -469,7 +464,7 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
                     value={seg.text}
                     onChange={(e) => handleTextChange(seg.id, e.target.value)}
                     rows={2}
-                    className="w-full p-2.5 bg-[#171c26] text-slate-100 border border-[#2b3342] rounded-lg text-xs leading-relaxed focus:outline-hidden focus:border-teal-500"
+                    className="dashboard-control w-full p-2.5 bg-[#171c26] text-slate-100 border border-[#2b3342] rounded-lg text-xs leading-relaxed focus:outline-hidden focus:border-teal-500"
                   />
                 ) : (
                   <p className="text-slate-200 text-xs sm:text-[13px] leading-relaxed pl-8 select-text">
@@ -483,7 +478,7 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
                     {linkedCandidates.map((cand) => (
                       <div
                         key={cand.id}
-                        className="p-2.5 rounded-lg bg-[#141b24] border border-teal-800/30 flex items-center justify-between gap-2"
+                        className="dashboard-tinted-gradient p-2.5 rounded-lg bg-[#141b24] border border-teal-800/30 flex items-center justify-between gap-2"
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <CheckCircle2 className="size-3.5 text-teal-400 shrink-0" />
@@ -516,7 +511,7 @@ export const MeetingTranscriptTab: React.FC<TranscriptTabProps> = ({
       </div>
 
       {/* Footer Info */}
-      <div className="border-t border-white/10 px-4 py-2 flex items-center justify-between text-[11px] text-neutral-400 bg-[#0e1015]">
+      <div className="dashboard-surface dashboard-line border-t border-white/10 px-4 py-2 flex items-center justify-between text-[11px] text-neutral-400 bg-[#0e1015]">
         <span>{filteredSegments.length} of {segments.length} segments displayed</span>
         <span className="font-mono text-teal-400">ActionPulse Dialogue Sync</span>
       </div>

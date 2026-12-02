@@ -25,6 +25,7 @@ import AnalyticsPage from "../pages/AnalyticsPage";
 import SprintVelocityPage from "../pages/SprintVelocityPage";
 import GitHubSettings from "./GitHubSettings";
 import AccountSettings from "./AccountSettings";
+import WorkspaceSettings from "./WorkspaceSettings";
 import MeetingsPage from "../pages/MeetingsPage";
 import MeetingDetailsPage from "./MeetingDetailsPage";
 import CalendarPage from "./CalendarPage";
@@ -85,6 +86,7 @@ export default function Dashboard() {
   const isAnalyticsPage = location.pathname === "/analytics";
   const isVelocityPage = location.pathname === "/velocity";
   const isGitHubPage = location.pathname === "/settings/github";
+  const isWorkspaceSettingsPage = location.pathname === "/settings/workspace";
   const isAccountSettingsPage = location.pathname === "/settings" || location.pathname === "/settings/account";
 
   const [showAddMember, setShowAddMember] = useState(false);
@@ -109,6 +111,7 @@ export default function Dashboard() {
       .from("meetings")
       .select("id, title")
       .eq("workspace_id", workspaceId)
+      .eq("lifecycle", "active")
       .eq("ai_processing", true)
       .order("starts_at", { ascending: false })
       .limit(1)
@@ -164,6 +167,8 @@ export default function Dashboard() {
             <ActivityPage />
           ) : isAccountSettingsPage ? (
             <AccountSettings />
+          ) : isWorkspaceSettingsPage ? (
+            <WorkspaceSettings key={currentWorkspace?.id} />
           ) : isGitHubPage ? (
             <GitHubSettings key={currentWorkspace?.id} />
           ) : isChatPage ? (

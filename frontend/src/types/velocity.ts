@@ -16,7 +16,7 @@ export interface DiffTaskItem {
   assignee_avatar?: string | null;
   execution_type?: 'human' | 'agent';
   source_excerpt?: string;
-  meeting_id: string;
+  meeting_id?: string | null;
   meeting_title?: string;
   spillover_count?: number; // How many meetings this task has rolled over
 }
@@ -72,7 +72,7 @@ export interface SprintVelocityData {
     overall_spillover_rate: number;
     total_meetings_analyzed: number;
     total_completed_tasks: number;
-    avg_turnaround_days: number;
+    avg_turnaround_days: number | null;
   };
 }
 

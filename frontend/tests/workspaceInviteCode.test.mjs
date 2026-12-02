@@ -17,7 +17,7 @@ await module.link(async (specifier) => {
 });
 await module.evaluate();
 
-const { normalizeInviteCode, validateInviteCodeInput, classifyInviteCodeError } = module.namespace;
+const { normalizeInviteCode, validateInviteCodeInput, classifyInviteCodeError, classifyInviteCodeResult } = module.namespace;
 
 test('normalizes whitespace and casing of invitation codes', () => {
   assert.equal(normalizeInviteCode('  action-7k9p2x  '), 'ACTION-7K9P2X');
@@ -41,6 +41,32 @@ test('classifies Supabase/Postgres errors into user-friendly categories', () => 
   const unauth = classifyInviteCodeError({ code: '42501', message: 'Only workspace administrators can regenerate the invitation code' });
   assert.equal(unauth.kind, 'unauthorized');
 
+  const throttled = classifyInviteCodeError({ code: '42901', message: 'Too many invalid invitation code attempts' });
+  assert.equal(throttled.kind, 'rate_limited');
+
   const net = classifyInviteCodeError(new Error('Failed to fetch'));
   assert.equal(net.kind, 'network');
+});
+
+test('classifies join_workspace_by_code RPC result payloads including rate limits', () => {
+  const rateLimited = classifyInviteCodeResult({
+    ok: false,
+    error_code: 'rate_limited',
+    retry_after_seconds: 125,
+  });
+  assert.equal(rateLimited.kind, 'rate_limited');
+  assert.match(rateLimited.message, /3 minutes/i);
+
+  const invalid = classifyInviteCodeResult({
+    ok: false,
+    error_code: 'invalid_code',
+    attempts_remaining: 2,
+  });
+  assert.equal(invalid.kind, 'invalid_code');
+
+  const already = classifyInviteCodeResult({
+    ok: false,
+    error_code: 'already_member',
+  });
+  assert.equal(already.kind, 'already_member');
 });

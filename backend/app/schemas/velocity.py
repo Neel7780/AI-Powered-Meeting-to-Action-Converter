@@ -19,7 +19,7 @@ class DiffTaskSchema(BaseModel):
     assignee_name: str | None = None
     execution_type: str | None = None
     source_excerpt: str | None = None
-    meeting_id: UUID
+    meeting_id: UUID | None = None
     meeting_title: str | None = None
     spillover_count: int = 0
 
@@ -66,7 +66,7 @@ class VelocityKpiSummary(BaseModel):
     overall_spillover_rate: float = 0.0
     total_meetings_analyzed: int = 0
     total_completed_tasks: int = 0
-    avg_turnaround_days: float = 2.8
+    avg_turnaround_days: float | None = None
 
 
 class RolloverTaskRequest(BaseModel):

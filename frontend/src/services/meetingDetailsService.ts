@@ -154,6 +154,7 @@ export const meetingDetailsService = {
             )
           `)
           .eq('id', meetingId)
+          .eq('lifecycle', 'active')
           .maybeSingle();
 
         if (mtgRow) {

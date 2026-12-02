@@ -258,6 +258,10 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
   color: var(--dashboard-ink);
 }
 
+[data-dashboard-theme="light"] :is([class~="hover:text-teal-300"]:hover, .group:hover [class~="group-hover:text-teal-300"]) {
+  color: #095c57;
+}
+
 [data-dashboard-theme="light"] :is(.field, .dashboard-control) {
   background: var(--dashboard-paper);
   color: var(--dashboard-ink);

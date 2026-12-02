@@ -35,10 +35,9 @@ interface ProfileRelation {
   avatar_url?: string | null;
 }
 
-interface WorkspaceMemberQueryRow {
+interface WorkspaceMemberRow {
   user_id: string;
   role: string;
-  profiles?: ProfileRelation | null;
 }
 
 interface DmMemberQueryRow {
@@ -129,24 +128,36 @@ const linkPreviewLoader = createLinkPreviewLoader(async (normalizedUrl, token) =
 }, LINK_PREVIEW_CACHE_MAX);
 
 export async function fetchWorkspaceMembers(workspaceId: string): Promise<UserProfile[]> {
-  const { data, error } = await supabase
+  // Query workspace_members flat first: public.workspace_members.user_id references auth.users(id),
+  // not public.profiles(id), so PostgREST embedded profile joins fail with PGRST200.
+  const { data: memberRows, error: membersError } = await supabase
     .from('workspace_members')
-    .select(`
-      user_id,
-      role,
-      profiles:user_id (
-        id,
-        display_name,
-        email,
-        avatar_url
-      )
-    `)
+    .select('user_id, role')
     .eq('workspace_id', workspaceId);
 
-  if (error) throw error;
+  if (membersError) throw membersError;
 
-  return ((data || []) as unknown as WorkspaceMemberQueryRow[]).map((row) => {
-    const p = row.profiles;
+  const members = (memberRows || []) as WorkspaceMemberRow[];
+  const userIds = Array.from(new Set(members.map((row) => row.user_id).filter(Boolean)));
+  const profileMap = new Map<string, ProfileRelation>();
+
+  if (userIds.length > 0) {
+    const { data: profileRows, error: profilesError } = await supabase
+      .from('profiles')
+      .select('id, display_name, email, avatar_url')
+      .in('id', userIds);
+
+    if (profilesError) {
+      console.warn('Failed to fetch workspace member profiles:', profilesError);
+    } else {
+      ((profileRows || []) as ProfileRelation[]).forEach((p) => {
+        if (p.id) profileMap.set(p.id, p);
+      });
+    }
+  }
+
+  return members.map((row) => {
+    const p = profileMap.get(row.user_id);
     return {
       id: row.user_id,
       display_name: p?.display_name || p?.email?.split('@')[0] || 'Unknown User',
@@ -695,38 +706,45 @@ export async function joinChannel(conversationId: string, userId: string): Promi
   if (error && error.code !== '23505') throw error;
 }
 
+async function buildAuthHeaders(
+  explicitToken?: string,
+  includeJsonContentType = true
+): Promise<Record<string, string>> {
+  const token = await resolveAuthToken(explicitToken);
+  return {
+    ...(includeJsonContentType ? { 'Content-Type': 'application/json' } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+async function parseApiError(res: Response, fallback: string): Promise<string> {
+  const data = await res.json().catch(() => null);
+  if (data && typeof data === 'object' && 'detail' in data && typeof (data as { detail?: unknown }).detail === 'string') {
+    return (data as { detail: string }).detail;
+  }
+  return `Error ${res.status}: ${fallback}`;
+}
+
 export async function joinPublicChannel(channelId: string): Promise<void> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
   const res = await fetch(getApiUrl(`/api/chat/channels/${channelId}/join`), {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    headers: await buildAuthHeaders(),
   });
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${res.status}: Failed to join channel`);
+    throw new Error(await parseApiError(res, 'Failed to join channel'));
   }
 }
 
 export async function discoverPublicChannels(workspaceId: string, query?: string): Promise<ChannelDiscoveryItem[]> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
   const url = getApiUrl(
     `/api/chat/workspaces/${workspaceId}/channels/discover${query ? `?q=${encodeURIComponent(query)}` : ''}`
   );
   const res = await fetch(url, {
     method: 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    headers: await buildAuthHeaders(),
   });
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${res.status}: Failed to discover channels`);
+    throw new Error(await parseApiError(res, 'Failed to discover channels'));
   }
   const data = await res.json();
   return Array.isArray(data) ? data : [];
@@ -736,14 +754,9 @@ export async function updateChannelDetails(
   channelId: string,
   params: { name?: string; topic?: string; description?: string; isPrivate?: boolean }
 ): Promise<Conversation> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
   const res = await fetch(getApiUrl(`/api/chat/channels/${channelId}`), {
     method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    headers: await buildAuthHeaders(),
     body: JSON.stringify({
       name: params.name,
       topic: params.topic,
@@ -751,43 +764,30 @@ export async function updateChannelDetails(
       is_private: params.isPrivate,
     }),
   });
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${res.status}: Failed to update channel`);
+    throw new Error(await parseApiError(res, 'Failed to update channel'));
   }
-  return data as Conversation;
+  return (await res.json()) as Conversation;
 }
 
 export async function addChannelMember(channelId: string, userId: string): Promise<void> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
   const res = await fetch(getApiUrl(`/api/chat/channels/${channelId}/members`), {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    headers: await buildAuthHeaders(),
     body: JSON.stringify({ user_id: userId }),
   });
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${res.status}: Failed to add member`);
+    throw new Error(await parseApiError(res, 'Failed to add member'));
   }
 }
 
 export async function removeChannelMember(channelId: string, userId: string): Promise<void> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
   const res = await fetch(getApiUrl(`/api/chat/channels/${channelId}/members/${userId}`), {
     method: 'DELETE',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    headers: await buildAuthHeaders(),
   });
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${res.status}: Failed to remove member`);
+    throw new Error(await parseApiError(res, 'Failed to remove member'));
   }
 }
 
@@ -912,20 +912,16 @@ export async function searchWorkspaceMessages(
   conversationId?: string,
   token?: string
 ): Promise<ChatMessageSearchResult[]> {
-  const authToken = token || (await supabase.auth.getSession()).data.session?.access_token;
   const params = new URLSearchParams({ q: query.trim() });
   if (conversationId) {
     params.append('conversation_id', conversationId);
   }
   const endpoint = getApiUrl(`/api/chat/workspaces/${workspaceId}/search?${params.toString()}`);
   const res = await fetch(endpoint, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-    },
+    headers: await buildAuthHeaders(token),
   });
   if (!res.ok) {
-    throw new Error(`Search failed: ${res.statusText}`);
+    throw new Error(await parseApiError(res, `Search failed: ${res.statusText}`));
   }
   return res.json();
 }
@@ -936,67 +932,50 @@ export async function createGroupConversation(params: {
   name?: string;
   token?: string;
 }): Promise<Conversation> {
-  const authToken = params.token || (await supabase.auth.getSession()).data.session?.access_token;
   const endpoint = getApiUrl(`/api/chat/workspaces/${params.workspaceId}/group-conversations`);
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-    },
+    headers: await buildAuthHeaders(params.token),
     body: JSON.stringify({
       participant_ids: params.participantIds,
       name: params.name || null,
     }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Failed to create group conversation' }));
-    throw new Error(err.detail || 'Failed to create group conversation');
+    throw new Error(await parseApiError(res, 'Failed to create group conversation'));
   }
   return res.json();
 }
 
 export async function pinMessage(messageId: string, token?: string): Promise<void> {
-  const authToken = token || (await supabase.auth.getSession()).data.session?.access_token;
   const endpoint = getApiUrl(`/api/chat/messages/${encodeURIComponent(messageId)}/pin`);
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-    },
+    headers: await buildAuthHeaders(token),
   });
   if (!res.ok) {
-    throw new Error('Failed to pin message');
+    throw new Error(await parseApiError(res, 'Failed to pin message'));
   }
 }
 
 export async function unpinMessage(messageId: string, token?: string): Promise<void> {
-  const authToken = token || (await supabase.auth.getSession()).data.session?.access_token;
   const endpoint = getApiUrl(`/api/chat/messages/${encodeURIComponent(messageId)}/pin`);
   const res = await fetch(endpoint, {
     method: 'DELETE',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-    },
+    headers: await buildAuthHeaders(token),
   });
   if (!res.ok) {
-    throw new Error('Failed to unpin message');
+    throw new Error(await parseApiError(res, 'Failed to unpin message'));
   }
 }
 
 export async function fetchPinnedMessages(conversationId: string, token?: string): Promise<PinnedMessageItem[]> {
-  const authToken = token || (await supabase.auth.getSession()).data.session?.access_token;
   const endpoint = getApiUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/pins`);
   const res = await fetch(endpoint, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-    },
+    headers: await buildAuthHeaders(token),
   });
   if (!res.ok) {
-    throw new Error('Failed to fetch pinned messages');
+    throw new Error(await parseApiError(res, 'Failed to fetch pinned messages'));
   }
   return res.json();
 }
