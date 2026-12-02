@@ -46,12 +46,20 @@ def test_migration_versions_unique_and_no_collision():
     assert "20261122000000" in seen_versions, "20261122000000_chat_advanced_features.sql must exist"
     assert seen_versions["20261122000000"] == "20261122000000_chat_advanced_features.sql"
 
+    # Check mention notifications migration specifically
+    assert "20261202000000" in seen_versions, "20261202000000_chat_mention_notifications.sql must exist"
+    assert seen_versions["20261202000000"] == "20261202000000_chat_mention_notifications.sql"
+
     # Verify 20261118000000 is uniquely assigned to meeting_speaker_mapping
     assert seen_versions["20261118000000"] == "20261118000000_meeting_speaker_mapping.sql"
 
 
 def test_chat_migration_runner_manages_transaction():
-    for mig_filename in ("20261121000000_slack_chat_system.sql", "20261122000000_chat_advanced_features.sql"):
+    for mig_filename in (
+        "20261121000000_slack_chat_system.sql",
+        "20261122000000_chat_advanced_features.sql",
+        "20261202000000_chat_mention_notifications.sql",
+    ):
         chat_mig = MIGRATIONS_DIR / mig_filename
         assert chat_mig.exists(), f"Chat migration missing at {chat_mig}"
 
@@ -131,7 +139,22 @@ def test_simulate_production_migration_runner_upgrade():
     assert "20261121000000" in schema_migrations_table
     assert "20261122000000" in schema_migrations_table
     assert "20261201000000" in schema_migrations_table
+    assert "20261202000000" in schema_migrations_table
     assert "20261202120000" in schema_migrations_table
+
+
+def test_mention_notifications_migration_idempotency_and_no_swallow():
+    """Verify trigger and API share exact idempotency_key format and trigger does not swallow DB errors."""
+    mig = MIGRATIONS_DIR / "20261202000000_chat_mention_notifications.sql"
+    assert mig.exists(), f"Missing {mig}"
+    sql_lower = mig.read_text(encoding="utf-8").lower()
+
+    assert "alter type public.notification_event add value if not exists 'chat_mention'" in sql_lower
+    assert "alter publication supabase_realtime add table public.notifications" in sql_lower
+    assert "'chat_mention:' || new.id::text || ':' || v_candidate.user_id::text" in sql_lower
+    assert "on conflict (idempotency_key) do nothing" in sql_lower
+    assert "exception when others" not in sql_lower
+    assert "exception\n  when others" not in sql_lower
 
 
 def test_workspace_management_migration_reconciles_multi_owners_before_unique_index():

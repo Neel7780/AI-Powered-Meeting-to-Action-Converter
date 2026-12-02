@@ -26,6 +26,7 @@ from app.schemas.chat import (
     ChannelMemberItem,
     ChannelMemberProfile,
     ChannelResponse,
+    ChatMentionNotificationResponse,
     ChatMessageRecord,
     ChatMessageSearchResult,
     ChatRequest,
@@ -33,9 +34,11 @@ from app.schemas.chat import (
     ChatSessionDetail,
     ChatSessionSummary,
     CreateGroupConversationRequest,
+    CreateMessageMentionsResponse,
     CreateSessionRequest,
     GitHubChatAccess,
     GroupConversationResponse,
+    MarkNotificationsReadRequest,
     PinMessageResponse,
     PinnedMessageItem,
     UpdateChannelRequest,
@@ -1860,3 +1863,558 @@ def list_conversation_pins(
     return items
 
 
+# ==============================================================================
+# Part 4: Real-Time @Mention Persistent Notifications Endpoints
+# ==============================================================================
+
+_EMAIL_ADDRESS_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+_INTERNAL_CONV_ID_RE = re.compile(r"^(?:dm:|gdm:)", re.IGNORECASE)
+_UUID_ONLY_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+
+
+def _display_name_from_profile(profile: dict | None, fallback: str = "Member") -> str:
+    if not profile:
+        return fallback
+    display = str(profile.get("display_name") or "").strip()
+    if display:
+        return display
+    email = str(profile.get("email") or "").strip()
+    if "@" in email:
+        local = email.split("@", 1)[0].strip()
+        if local:
+            return local
+    return fallback
+
+
+def extract_mentioned_user_ids(
+    content: str,
+    candidate_profiles: list[dict],
+    sender_id: str,
+) -> list[str]:
+    """Resolve @mention tokens in message content into unique permitted user IDs.
+
+    Supports `<@uuid>`, `@[Display Name]`, `@Display Name`, `@FirstName`, and `@email_local`.
+    Ignores email addresses, substring partial matches, and self-mentions (`sender_id`).
+    """
+    if not content or "@" not in content:
+        return []
+
+    sanitized_content = _EMAIL_ADDRESS_RE.sub(" ", content)
+    matched_ids: list[str] = []
+    seen_ids: set[str] = set()
+
+    for profile in candidate_profiles:
+        uid = str(profile.get("id") or "").strip()
+        if not uid or uid == str(sender_id) or uid in seen_ids:
+            continue
+
+        # 1. Explicit <@uuid> mention token
+        if re.search(rf"<@{re.escape(uid)}>", sanitized_content, re.IGNORECASE):
+            seen_ids.add(uid)
+            matched_ids.append(uid)
+            continue
+
+        # Build aliases ordered longest-first
+        aliases: list[str] = []
+        display_name = str(profile.get("display_name") or "").strip()
+        email = str(profile.get("email") or "").strip()
+
+        if len(display_name) >= 2:
+            aliases.append(display_name)
+            first_word = display_name.split()[0].strip()
+            if len(first_word) >= 2 and first_word.lower() != display_name.lower():
+                aliases.append(first_word)
+
+        if "@" in email:
+            local_part = email.split("@", 1)[0].strip()
+            if len(local_part) >= 2:
+                aliases.append(local_part)
+
+        # Deduplicate aliases case-insensitively while preserving longest first
+        unique_aliases: list[str] = []
+        seen_alias: set[str] = set()
+        for alias in sorted(aliases, key=len, reverse=True):
+            lowered = alias.lower()
+            if lowered not in seen_alias:
+                seen_alias.add(lowered)
+                unique_aliases.append(alias)
+
+        for alias in unique_aliases:
+            escaped = re.escape(alias)
+            pattern = (
+                rf"(?:^|[^a-zA-Z0-9._+-])@"
+                rf"(?:\[{escaped}\]|{escaped})"
+                rf"(?:$|[^a-zA-Z0-9_.-])"
+            )
+            if re.search(pattern, sanitized_content, re.IGNORECASE):
+                seen_ids.add(uid)
+                matched_ids.append(uid)
+                break
+
+    return matched_ids
+
+
+def _format_mention_conversation_label(
+    conv: dict,
+    participant_profiles: list[dict],
+    recipient_id: str,
+) -> tuple[str, str]:
+    conv_type = str(conv.get("type") or "channel")
+    if conv_type == "channel":
+        safe_name = str(conv.get("name") or "").strip()
+        if not safe_name or _INTERNAL_CONV_ID_RE.match(safe_name) or _UUID_ONLY_RE.match(safe_name):
+            safe_name = "channel"
+        return f"#{safe_name}", safe_name
+
+    topic = str(conv.get("topic") or "").strip()
+    if topic and not _INTERNAL_CONV_ID_RE.match(topic) and not _UUID_ONLY_RE.match(topic):
+        return topic, topic
+
+    raw_name = str(conv.get("name") or "").strip()
+    if raw_name and not _INTERNAL_CONV_ID_RE.match(raw_name) and not _UUID_ONLY_RE.match(raw_name):
+        return raw_name, raw_name
+
+    other_names = [
+        _display_name_from_profile(p, "")
+        for p in participant_profiles
+        if str(p.get("id")) != str(recipient_id)
+    ]
+    clean_names = [n for n in other_names if n]
+    label = ", ".join(clean_names) if clean_names else "group conversation"
+    return label, label
+
+
+def _notification_row_to_response(
+    row: dict,
+    conv_name: str | None = None,
+    conv_type: str | None = None,
+    sender_profile: dict | None = None,
+) -> ChatMentionNotificationResponse:
+    sender_name = _display_name_from_profile(sender_profile, "Teammate") if sender_profile else None
+    read_at = row.get("read_at")
+    return ChatMentionNotificationResponse(
+        id=UUID(str(row["id"])),
+        user_id=UUID(str(row["user_id"])),
+        workspace_id=UUID(str(row["workspace_id"])) if row.get("workspace_id") else None,
+        conversation_id=UUID(str(row["conversation_id"])) if row.get("conversation_id") else None,
+        conversation_name=conv_name,
+        conversation_type=conv_type,
+        message_id=UUID(str(row["message_id"])) if row.get("message_id") else None,
+        sender_id=UUID(str(row["sender_id"])) if row.get("sender_id") else None,
+        sender_name=sender_name,
+        sender_avatar=sender_profile.get("avatar_url") if sender_profile else None,
+        event_type=str(row.get("event_type") or "chat_mention"),
+        title=str(row.get("title") or "You were mentioned"),
+        body=row.get("body"),
+        is_read=bool(read_at),
+        read_at=str(read_at) if read_at else None,
+        created_at=str(row.get("created_at") or datetime.now(timezone.utc).isoformat()),
+    )
+
+
+@router.post(
+    "/messages/{message_id}/mentions",
+    response_model=CreateMessageMentionsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Resolve @mentions in a chat message and persist idempotent notifications",
+)
+def create_message_mention_notifications(
+    message_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> CreateMessageMentionsResponse:
+    """Create persistent, permission-checked, idempotent notifications for users @mentioned in a message."""
+    db = get_supabase_client()
+    msg_id_str = str(message_id)
+
+    m_resp = (
+        db.table("messages")
+        .select("id, workspace_id, conversation_id, sender_id, content, is_sticker, deleted_at, created_at")
+        .eq("id", msg_id_str)
+        .execute()
+    )
+    if not m_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+    msg = m_resp.data[0]
+    if msg.get("deleted_at") is not None:
+        return CreateMessageMentionsResponse(message_id=message_id)
+
+    conv, ws_id, caller_role, _ = _get_conversation_or_404(
+        db, UUID(str(msg["conversation_id"])), user.id
+    )
+    sender_id_str = str(msg["sender_id"])
+    if str(user.id) != sender_id_str and caller_role not in ("admin", "owner"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the message sender or workspace admins can trigger mention notifications",
+        )
+
+    content = str(msg.get("content") or "")
+    if msg.get("is_sticker") or not content.strip() or "@" not in content:
+        return CreateMessageMentionsResponse(message_id=message_id)
+
+    ws_id_str = str(ws_id)
+    conv_id_str = str(conv["id"])
+
+    # Determine workspace members cleanly
+    wm_resp = (
+        db.table("workspace_members")
+        .select("user_id")
+        .eq("workspace_id", ws_id_str)
+        .execute()
+    )
+    ws_member_ids = {str(r["user_id"]) for r in (wm_resp.data or []) if r.get("user_id")}
+
+    conv_type = str(conv.get("type") or "channel")
+    is_private = bool(conv.get("is_private", False))
+
+    if conv_type == "dm" or is_private:
+        cm_resp = (
+            db.table("conversation_members")
+            .select("user_id")
+            .eq("conversation_id", conv_id_str)
+            .execute()
+        )
+        conv_member_ids = [str(r["user_id"]) for r in (cm_resp.data or []) if r.get("user_id")]
+        # 1:1 DMs keep ordinary new-message DM alerts; channels and 3+ group DMs generate @mentions
+        if conv_type == "dm" and len(set(conv_member_ids)) < 3:
+            return CreateMessageMentionsResponse(message_id=message_id)
+        eligible_ids = [uid for uid in set(conv_member_ids) if uid in ws_member_ids]
+    else:
+        eligible_ids = list(ws_member_ids)
+
+    profile_ids = list(set(eligible_ids) | {sender_id_str})
+    prof_map: dict[str, dict] = {}
+    if profile_ids:
+        p_resp = (
+            db.table("profiles")
+            .select("id, display_name, email, avatar_url")
+            .in_("id", profile_ids)
+            .execute()
+        )
+        for p in (p_resp.data or []):
+            prof_map[str(p["id"])] = p
+
+    eligible_profiles = [prof_map[uid] for uid in eligible_ids if uid in prof_map]
+    mentioned_ids = extract_mentioned_user_ids(content, eligible_profiles, sender_id_str)
+    if not mentioned_ids:
+        return CreateMessageMentionsResponse(message_id=message_id)
+
+    sender_profile = prof_map.get(sender_id_str)
+    sender_name = _display_name_from_profile(sender_profile, "Teammate")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    created_responses: list[ChatMentionNotificationResponse] = []
+    persisted_recipient_ids: list[str] = []
+    failed_recipient_ids: list[str] = []
+
+    for recipient_id in mentioned_ids:
+        idemp_key = f"chat_mention:{msg_id_str}:{recipient_id}"
+        conv_label, clean_conv_name = _format_mention_conversation_label(
+            conv, eligible_profiles, recipient_id
+        )
+        title = f"{sender_name} mentioned you in {conv_label}"
+        body = content[:240]
+
+        existing_resp = (
+            db.table("notifications")
+            .select("*")
+            .eq("idempotency_key", idemp_key)
+            .execute()
+        )
+        if existing_resp.data:
+            persisted_recipient_ids.append(recipient_id)
+            created_responses.append(
+                _notification_row_to_response(
+                    existing_resp.data[0],
+                    conv_name=clean_conv_name,
+                    conv_type=conv_type,
+                    sender_profile=sender_profile,
+                )
+            )
+            continue
+
+        payload = {
+            "user_id": recipient_id,
+            "workspace_id": ws_id_str,
+            "conversation_id": conv_id_str,
+            "message_id": msg_id_str,
+            "sender_id": sender_id_str,
+            "channel": "in_app",
+            "event_type": "chat_mention",
+            "status": "sent",
+            "title": title,
+            "body": body,
+            "sent_at": now_iso,
+            "idempotency_key": idemp_key,
+        }
+        try:
+            ins_resp = db.table("notifications").insert(payload).execute()
+            if ins_resp.data:
+                persisted_recipient_ids.append(recipient_id)
+                created_responses.append(
+                    _notification_row_to_response(
+                        ins_resp.data[0],
+                        conv_name=clean_conv_name,
+                        conv_type=conv_type,
+                        sender_profile=sender_profile,
+                    )
+                )
+            else:
+                failed_recipient_ids.append(recipient_id)
+                logger.error(
+                    "Empty insert result persisting chat mention notification for message=%s recipient=%s",
+                    msg_id_str,
+                    recipient_id,
+                )
+        except Exception as exc:
+            err_str = str(exc).lower()
+            if "duplicate" in err_str or "23505" in err_str or "unique" in err_str:
+                dup_resp = (
+                    db.table("notifications")
+                    .select("*")
+                    .eq("idempotency_key", idemp_key)
+                    .execute()
+                )
+                if dup_resp.data:
+                    persisted_recipient_ids.append(recipient_id)
+                    created_responses.append(
+                        _notification_row_to_response(
+                            dup_resp.data[0],
+                            conv_name=clean_conv_name,
+                            conv_type=conv_type,
+                            sender_profile=sender_profile,
+                        )
+                    )
+                else:
+                    failed_recipient_ids.append(recipient_id)
+                    logger.error(
+                        "Duplicate conflict lookup returned no row for idempotency_key=%s",
+                        idemp_key,
+                    )
+            else:
+                failed_recipient_ids.append(recipient_id)
+                logger.error(
+                    "Failed to persist chat mention notification for message=%s recipient=%s: %s",
+                    msg_id_str,
+                    recipient_id,
+                    exc,
+                )
+
+    if failed_recipient_ids:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(
+                f"Failed to persist mention notifications for {len(failed_recipient_ids)} "
+                f"recipient(s); {len(persisted_recipient_ids)} succeeded and can be safely retried."
+            ),
+        )
+
+    return CreateMessageMentionsResponse(
+        message_id=message_id,
+        notified_user_ids=[UUID(uid) for uid in persisted_recipient_ids],
+        notifications=created_responses,
+    )
+
+
+@router.get(
+    "/notifications",
+    response_model=list[ChatMentionNotificationResponse],
+    status_code=status.HTTP_200_OK,
+    summary="List persistent workspace chat @mention notifications for the caller",
+)
+def list_chat_mention_notifications(
+    workspace_id: Optional[UUID] = Query(None, description="Optional workspace scope"),
+    unread_only: bool = Query(False, description="Only return unread notifications"),
+    limit: int = Query(30, ge=1, le=100, description="Max notifications"),
+    user: CurrentUser = Depends(get_current_user),
+) -> list[ChatMentionNotificationResponse]:
+    """Return persistent chat @mention notifications scoped strictly to accessible conversations."""
+    if workspace_id is not None:
+        require_role(workspace_id, WORKSPACE_ROLES, user)
+
+    db = get_supabase_client()
+    uid_str = str(user.id)
+
+    try:
+        query = (
+            db.table("notifications")
+            .select("*")
+            .eq("user_id", uid_str)
+            .eq("event_type", "chat_mention")
+        )
+        if workspace_id is not None:
+            query = query.eq("workspace_id", str(workspace_id))
+        if unread_only:
+            query = query.is_("read_at", "null")
+        n_resp = query.order("created_at", desc=True).limit(limit).execute()
+        rows = n_resp.data or []
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("list_chat_mention_notifications error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to fetch chat mention notifications",
+        ) from exc
+
+    if not rows:
+        return []
+
+    # Verify active workspace & conversation membership before returning any notification
+    wm_resp = (
+        db.table("workspace_members")
+        .select("workspace_id")
+        .eq("user_id", uid_str)
+        .execute()
+    )
+    allowed_ws = {str(r["workspace_id"]) for r in (wm_resp.data or []) if r.get("workspace_id")}
+
+    cm_resp = (
+        db.table("conversation_members")
+        .select("conversation_id")
+        .eq("user_id", uid_str)
+        .execute()
+    )
+    member_convs = {str(r["conversation_id"]) for r in (cm_resp.data or []) if r.get("conversation_id")}
+
+    conv_ids = list({str(r["conversation_id"]) for r in rows if r.get("conversation_id")})
+    conv_map: dict[str, dict] = {}
+    if conv_ids:
+        c_resp = (
+            db.table("conversations")
+            .select("id, workspace_id, type, name, topic, is_private")
+            .in_("id", conv_ids)
+            .execute()
+        )
+        for c in (c_resp.data or []):
+            conv_map[str(c["id"])] = c
+
+    sender_ids = list({str(r["sender_id"]) for r in rows if r.get("sender_id")})
+    sender_map: dict[str, dict] = {}
+    if sender_ids:
+        p_resp = (
+            db.table("profiles")
+            .select("id, display_name, email, avatar_url")
+            .in_("id", sender_ids)
+            .execute()
+        )
+        for p in (p_resp.data or []):
+            sender_map[str(p["id"])] = p
+
+    items: list[ChatMentionNotificationResponse] = []
+    for row in rows:
+        row_ws_id = str(row.get("workspace_id") or "")
+        row_conv_id = str(row.get("conversation_id") or "")
+        if not row_ws_id or row_ws_id not in allowed_ws:
+            continue
+        conv = conv_map.get(row_conv_id)
+        if not conv or str(conv.get("workspace_id")) != row_ws_id:
+            continue
+        if (conv.get("is_private") or conv.get("type") == "dm") and row_conv_id not in member_convs:
+            continue
+
+        conv_type = str(conv.get("type") or "channel")
+        _, clean_conv_name = _format_mention_conversation_label(conv, [], uid_str)
+        sender_profile = sender_map.get(str(row.get("sender_id") or ""))
+        items.append(
+            _notification_row_to_response(
+                row,
+                conv_name=clean_conv_name,
+                conv_type=conv_type,
+                sender_profile=sender_profile,
+            )
+        )
+    return items
+
+
+@router.patch(
+    "/notifications/read-all",
+    status_code=status.HTTP_200_OK,
+    summary="Mark all unread chat @mention notifications as read for the caller",
+)
+def mark_all_chat_notifications_read(
+    payload: Optional[MarkNotificationsReadRequest] = None,
+    user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    db = get_supabase_client()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        query = (
+            db.table("notifications")
+            .update({"read_at": now_iso})
+            .eq("user_id", str(user.id))
+            .eq("event_type", "chat_mention")
+            .is_("read_at", "null")
+        )
+        if payload and payload.workspace_id is not None:
+            require_role(payload.workspace_id, WORKSPACE_ROLES, user)
+            query = query.eq("workspace_id", str(payload.workspace_id))
+        resp = query.execute()
+        return {"updated": len(resp.data or [])}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("mark_all_chat_notifications_read error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to mark notifications as read",
+        ) from exc
+
+
+@router.patch(
+    "/notifications/{notification_id}/read",
+    status_code=status.HTTP_200_OK,
+    summary="Mark a specific chat @mention notification as read",
+)
+def mark_chat_notification_read(
+    notification_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    db = get_supabase_client()
+    notif_id_str = str(notification_id)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        existing = (
+            db.table("notifications")
+            .select("id, user_id, workspace_id, conversation_id, event_type, read_at")
+            .eq("id", notif_id_str)
+            .eq("user_id", str(user.id))
+            .eq("event_type", "chat_mention")
+            .execute()
+        )
+        if not existing.data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Notification not found",
+            )
+        row = existing.data[0]
+        if row.get("workspace_id"):
+            require_role(UUID(str(row["workspace_id"])), WORKSPACE_ROLES, user)
+        if row.get("conversation_id"):
+            _get_conversation_or_404(db, UUID(str(row["conversation_id"])), user.id)
+        if row.get("read_at"):
+            return {"id": notif_id_str, "read_at": str(row["read_at"])}
+
+        upd_resp = (
+            db.table("notifications")
+            .update({"read_at": now_iso})
+            .eq("id", notif_id_str)
+            .eq("user_id", str(user.id))
+            .execute()
+        )
+        if not upd_resp.data:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to update notification read status",
+            )
+        return {"id": notif_id_str, "read_at": now_iso}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("mark_chat_notification_read error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update notification read status",
+        ) from exc

@@ -23,17 +23,22 @@ import type {
   ChatMessageSearchResult,
   PinnedMessageItem,
   ChatNotificationItem,
+  PersistentMentionNotification,
 } from '../types/workspaceChat';
 import * as chatService from '../services/chatService';
 import { getStickerLabel } from '../components/chat/stickers';
 import {
+  buildMentionNotificationTitle,
   buildParentPreview,
   createWorkspaceLoadController,
   enrichWorkspaceConversations,
   extractErrorMessage,
   getOldestMessageCursor,
+  isUserMentionedInContent,
+  mergeUniqueMentionNotification,
   reconcileUnreadCounts,
   resolveActiveConversationId,
+  sanitizeConversationLabel,
 } from '../utils/chatHelpers';
 
 interface ChatContextType {
@@ -108,6 +113,15 @@ interface ChatContextType {
   isConversationMuted: (conversationId: string) => boolean;
   toastNotifications: ChatNotificationItem[];
   dismissToast: (id: string) => void;
+  mentionNotifications: PersistentMentionNotification[];
+  loadingMentionNotifications: boolean;
+  mentionNotificationsError: string | null;
+  unreadMentionCount: number;
+  highlightedMessageId: string | null;
+  jumpToMessage: (conversationId: string, messageId?: string | null, notificationId?: string | null) => void;
+  markMentionRead: (notificationId: string) => Promise<void>;
+  markAllMentionsRead: () => Promise<void>;
+  retryLoadMentionNotifications: () => Promise<void>;
   sendTypingIndicator: () => void;
   refreshConversations: () => Promise<void>;
 }
@@ -138,9 +152,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [loadingPins, setLoadingPins] = useState(false);
   const [mutedConversationIds, setMutedConversationIds] = useState<Set<string>>(new Set());
   const [toastNotifications, setToastNotifications] = useState<ChatNotificationItem[]>([]);
+  const [mentionNotifications, setMentionNotifications] = useState<PersistentMentionNotification[]>([]);
+  const [loadingMentionNotifications, setLoadingMentionNotifications] = useState(false);
+  const [mentionNotificationsError, setMentionNotificationsError] = useState<string | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
 
   // Refs for tracking active subscriptions and latest state without tearing down channels
   const typingTimeoutRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seenMentionMessageIdsRef = useRef<Set<string>>(new Set());
+  const clickedMentionMessageIdsRef = useRef<Set<string>>(new Set());
+  const activeWorkspaceKeyRef = useRef<string>('');
   const activeConversationChannelRef = useRef<RealtimeChannel | null>(null);
   const workspacePresenceChannelRef = useRef<RealtimeChannel | null>(null);
   const typingBroadcastChannelRef = useRef<RealtimeChannel | null>(null);
@@ -244,12 +266,124 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setToastNotifications((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const pushToastNotification = useCallback((item: ChatNotificationItem) => {
+    setToastNotifications((prev) => {
+      if (item.message_id && prev.some((t) => t.message_id === item.message_id && t.is_mention === item.is_mention)) {
+        return prev;
+      }
+      return [...prev.slice(-3), item];
+    });
+    setTimeout(() => {
+      setToastNotifications((prev) => prev.filter((t) => t.id !== item.id));
+    }, 6000);
+  }, []);
+
   const selectActiveConversation = useCallback((id: string | null) => {
     activeConversationIdRef.current = id;
     setActiveConversationId(id);
   }, []);
 
-  const activeConversation = resolvedConversations.find((c) => c.id === activeConversationId) || null;
+  const markMentionRead = useCallback(async (notificationId: string) => {
+    if (!notificationId) return;
+    if (notificationId.startsWith('rt-')) {
+      const msgId = notificationId.slice(3);
+      if (msgId) clickedMentionMessageIdsRef.current.add(msgId);
+    }
+
+    const nowIso = new Date().toISOString();
+    let previousState: PersistentMentionNotification | undefined;
+    setMentionNotifications((prev) =>
+      prev.map((n) => {
+        if (n.id === notificationId) {
+          previousState = n;
+          return { ...n, is_read: true, read_at: n.read_at || nowIso };
+        }
+        return n;
+      })
+    );
+
+    if (notificationId.startsWith('rt-')) return;
+    setMentionNotificationsError(null);
+    try {
+      await chatService.markMentionNotificationRead(notificationId);
+    } catch (err: unknown) {
+      console.error('Failed to mark mention notification as read:', err);
+      if (previousState) {
+        const revert = previousState;
+        setMentionNotifications((prev) =>
+          prev.map((n) => (n.id === notificationId ? revert : n))
+        );
+      }
+      setMentionNotificationsError(
+        extractErrorMessage(err, 'Failed to update notification read status.')
+      );
+    }
+  }, []);
+
+  const markAllMentionsRead = useCallback(async () => {
+    const nowIso = new Date().toISOString();
+    let previousUnreadIds = new Set<string>();
+    setMentionNotifications((prev) => {
+      previousUnreadIds = new Set(prev.filter((n) => !n.is_read).map((n) => n.id));
+      prev.forEach((n) => {
+        if (!n.is_read && n.message_id) clickedMentionMessageIdsRef.current.add(n.message_id);
+      });
+      return prev.map((n) => (n.is_read ? n : { ...n, is_read: true, read_at: n.read_at || nowIso }));
+    });
+    setMentionNotificationsError(null);
+    try {
+      await chatService.markAllMentionNotificationsRead(currentWorkspace?.id);
+    } catch (err: unknown) {
+      console.error('Failed to mark all mention notifications as read:', err);
+      setMentionNotifications((prev) =>
+        prev.map((n) =>
+          previousUnreadIds.has(n.id) ? { ...n, is_read: false, read_at: null } : n
+        )
+      );
+      setMentionNotificationsError(
+        extractErrorMessage(err, 'Failed to mark notifications as read.')
+      );
+    }
+  }, [currentWorkspace?.id]);
+
+  const jumpToMessage = useCallback(
+    (conversationId: string, messageId?: string | null, notificationId?: string | null) => {
+      if (messageId) {
+        clickedMentionMessageIdsRef.current.add(messageId);
+      }
+      if (notificationId) {
+        void markMentionRead(notificationId);
+      } else if (messageId) {
+        const matched = mentionNotifications.find((n) => n.message_id === messageId && !n.is_read);
+        if (matched) {
+          void markMentionRead(matched.id);
+        }
+      }
+      if (conversationId) {
+        selectActiveConversation(conversationId);
+      }
+      if (highlightTimeoutRef.current) {
+        clearTimeout(highlightTimeoutRef.current);
+      }
+      if (messageId) {
+        setHighlightedMessageId(messageId);
+        highlightTimeoutRef.current = setTimeout(() => {
+          setHighlightedMessageId(null);
+        }, 4500);
+      } else {
+        setHighlightedMessageId(null);
+      }
+    },
+    [markMentionRead, mentionNotifications, selectActiveConversation]
+  );
+
+  const unreadMentionCount = useMemo(
+    () => mentionNotifications.filter((n) => !n.is_read).length,
+    [mentionNotifications]
+  );
+
+  const activeConversation =
+    resolvedConversations.find((c) => c.id === activeConversationId) || null;
 
   const workspaceControllerRef = useRef<ReturnType<typeof createWorkspaceLoadController> | null>(
     null
@@ -277,6 +411,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setMessagesError(null);
     setSearchQuery('');
     setToastNotifications([]);
+    setMentionNotifications([]);
+    setLoadingMentionNotifications(false);
+    setMentionNotificationsError(null);
+    setHighlightedMessageId(null);
+    seenMentionMessageIdsRef.current.clear();
+    clickedMentionMessageIdsRef.current.clear();
+    if (highlightTimeoutRef.current) {
+      clearTimeout(highlightTimeoutRef.current);
+      highlightTimeoutRef.current = null;
+    }
     failedMessagesRef.current = {};
   }, [selectActiveConversation]);
 
@@ -320,19 +464,68 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return workspaceControllerRef.current;
   }, [resetWorkspaceScopedState, selectActiveConversation]);
 
-  // 1. Load workspace members, conversations, and initial unread counts when workspace changes
+  const loadMentionNotificationsForActiveWorkspace = useCallback(async () => {
+    const wsId = currentWorkspace?.id;
+    const userId = user?.id;
+    const wsKey = wsId && userId ? `${wsId}:${userId}` : '';
+    if (!wsId || !userId) return;
+
+    setLoadingMentionNotifications(true);
+    setMentionNotificationsError(null);
+    try {
+      const persistentMentions = await chatService.fetchMentionNotifications(wsId);
+      if (activeWorkspaceKeyRef.current === wsKey) {
+        setMentionNotifications((prev) => {
+          let next = prev;
+          for (const item of [...persistentMentions].reverse()) {
+            next = mergeUniqueMentionNotification(next, item);
+          }
+          return next;
+        });
+      }
+    } catch (err: unknown) {
+      if (activeWorkspaceKeyRef.current === wsKey) {
+        console.error('Error loading persistent mention notifications:', err);
+        setMentionNotificationsError(
+          extractErrorMessage(err, 'Failed to load @mention notifications.')
+        );
+      }
+    } finally {
+      if (activeWorkspaceKeyRef.current === wsKey) {
+        setLoadingMentionNotifications(false);
+      }
+    }
+  }, [currentWorkspace?.id, user?.id]);
+
+  // 1. Load workspace members, conversations, initial unread counts, and mention notifications when workspace changes
   const loadWorkspaceData = useCallback(async () => {
-    await getWorkspaceController().load(currentWorkspace?.id, user?.id);
-  }, [currentWorkspace?.id, user?.id, getWorkspaceController]);
+    const wsId = currentWorkspace?.id;
+    const userId = user?.id;
+    const wsKey = wsId && userId ? `${wsId}:${userId}` : '';
+    activeWorkspaceKeyRef.current = wsKey;
+
+    await Promise.all([
+      getWorkspaceController().load(wsId, userId),
+      loadMentionNotificationsForActiveWorkspace(),
+    ]);
+  }, [
+    currentWorkspace?.id,
+    user?.id,
+    getWorkspaceController,
+    loadMentionNotificationsForActiveWorkspace,
+  ]);
 
   useEffect(() => {
+    const wsId = currentWorkspace?.id;
+    const userId = user?.id;
+    activeWorkspaceKeyRef.current = wsId && userId ? `${wsId}:${userId}` : '';
     const controller = getWorkspaceController();
-    controller.syncWorkspace(currentWorkspace?.id, user?.id);
-    void controller.load(currentWorkspace?.id, user?.id);
+    controller.syncWorkspace(wsId, userId);
+    void loadWorkspaceData();
     return () => {
       controller.invalidatePending();
     };
-  }, [currentWorkspace?.id, user?.id, getWorkspaceController]);
+  }, [currentWorkspace?.id, user?.id, getWorkspaceController, loadWorkspaceData]);
 
   // Mark active conversation read when user returns to a hidden tab
   useEffect(() => {
@@ -359,6 +552,23 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     let isCancelled = false;
     let presenceChannel: RealtimeChannel | null = null;
     let convSubscription: RealtimeChannel | null = null;
+    let notifSubscription: RealtimeChannel | null = null;
+
+    const triggerBrowserNotification = (title: string, body: string) => {
+      if (
+        typeof document !== 'undefined' &&
+        document.hidden &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        window.Notification.permission === 'granted'
+      ) {
+        try {
+          new window.Notification(title, { body });
+        } catch {
+          // ignore Notification constructor errors in restricted browsers
+        }
+      }
+    };
 
     const setupWorkspaceRealtime = async () => {
       try {
@@ -434,56 +644,237 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           },
           (payload) => {
             const incoming = payload.new as {
+              id?: string;
               conversation_id?: string;
               sender_id?: string;
+              content?: string;
+              is_sticker?: boolean;
               deleted_at?: string | null;
+              created_at?: string;
             };
             if (!incoming?.conversation_id || incoming.deleted_at) return;
             if (incoming.sender_id === userId) return;
 
+            const cid = incoming.conversation_id;
+            const sender = workspaceMembersRef.current.find((m) => m.id === incoming.sender_id);
+            const conv = conversationsRef.current.find((c) => c.id === cid);
+            const senderName = sender?.display_name || sender?.email?.split('@')[0] || 'A member';
+            const convDisplayName = conv
+              ? sanitizeConversationLabel(
+                  conv.name,
+                  conv.type,
+                  conv.type === 'dm' ? senderName : 'channel'
+                )
+              : 'channel';
+            const isGroupDm = Boolean(
+              conv?.type === 'dm' && conv.other_users && conv.other_users.length >= 2
+            );
+            const isMentionableScope = !conv || conv.type === 'channel' || isGroupDm;
+            const isMention = Boolean(
+              isMentionableScope &&
+                !incoming.is_sticker &&
+                isUserMentionedInContent(incoming.content, user)
+            );
+
             const isCurrentlyViewing =
-              incoming.conversation_id === activeConversationIdRef.current && !document.hidden;
+              cid === activeConversationIdRef.current && !document.hidden;
             if (!isCurrentlyViewing) {
-              const cid = incoming.conversation_id!;
               setUnreadCounts((prev) => ({
                 ...prev,
                 [cid]: (prev[cid] || 0) + 1,
               }));
-
-              // In-app Toast alert for non-muted conversations
-              if (!mutedRef.current.has(cid)) {
-                const incomingWithContent = payload.new as {
-                  conversation_id?: string;
-                  sender_id?: string;
-                  content?: string;
-                  is_sticker?: boolean;
-                };
-                const sender = workspaceMembersRef.current.find((m) => m.id === incoming.sender_id);
-                const conv = conversationsRef.current.find((c) => c.id === cid);
-                const senderName = sender?.display_name || sender?.email?.split('@')[0] || 'A member';
-                const convName = conv?.type === 'dm' ? senderName : `#${conv?.name || 'channel'}`;
-                const myName = user?.user_metadata?.display_name || user?.email?.split('@')[0] || '';
-                const isMention = myName && incomingWithContent.content
-                  ? incomingWithContent.content.toLowerCase().includes(`@${myName.toLowerCase()}`)
-                  : false;
-
-                const toastId = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-                const newToast: ChatNotificationItem = {
-                  id: toastId,
-                  conversation_id: cid,
-                  conversation_name: convName,
-                  sender_name: senderName,
-                  content: incomingWithContent.content || (incomingWithContent.is_sticker ? 'Sent a sticker' : 'Sent an attachment'),
-                  is_mention: Boolean(isMention),
-                  created_at: new Date().toISOString(),
-                };
-
-                setToastNotifications((prev) => [...prev.slice(-3), newToast]);
-                setTimeout(() => {
-                  setToastNotifications((prev) => prev.filter((t) => t.id !== toastId));
-                }, 5000);
-              }
             }
+
+            if (isMention) {
+              const msgId = incoming.id || `${cid}-${Date.now()}`;
+              const mentionTitle = buildMentionNotificationTitle(
+                senderName,
+                convDisplayName,
+                conv?.type || 'channel'
+              );
+              const snippet = incoming.content || 'Mentioned you in chat';
+
+              setMentionNotifications((prev) =>
+                mergeUniqueMentionNotification(prev, {
+                  id: `rt-${msgId}`,
+                  user_id: userId,
+                  workspace_id: wsId,
+                  conversation_id: cid,
+                  conversation_name: convDisplayName,
+                  conversation_type: conv?.type || 'channel',
+                  message_id: msgId,
+                  sender_id: incoming.sender_id || null,
+                  sender_name: senderName,
+                  sender_avatar: sender?.avatar_url || null,
+                  event_type: 'chat_mention',
+                  title: mentionTitle,
+                  body: snippet,
+                  is_read: false,
+                  read_at: null,
+                  created_at: incoming.created_at || new Date().toISOString(),
+                })
+              );
+
+              if (!seenMentionMessageIdsRef.current.has(msgId)) {
+                seenMentionMessageIdsRef.current.add(msgId);
+                pushToastNotification({
+                  id: `toast-mention-${msgId}`,
+                  conversation_id: cid,
+                  conversation_name: conv?.type === 'dm' ? convDisplayName : `#${convDisplayName}`,
+                  message_id: msgId,
+                  sender_name: senderName,
+                  title: mentionTitle,
+                  content: snippet,
+                  is_mention: true,
+                  created_at: incoming.created_at || new Date().toISOString(),
+                });
+                triggerBrowserNotification(mentionTitle, snippet);
+              }
+              return;
+            }
+
+            // Ordinary new DM / channel message toast (suppressed when viewing or muted)
+            if (!isCurrentlyViewing && !mutedRef.current.has(cid)) {
+              const convName = conv?.type === 'dm' ? convDisplayName : `#${convDisplayName}`;
+              const bodyText =
+                incoming.content ||
+                (incoming.is_sticker ? 'Sent a sticker' : 'Sent an attachment');
+
+              pushToastNotification({
+                id: `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                conversation_id: cid,
+                conversation_name: convName,
+                message_id: incoming.id || null,
+                sender_name: senderName,
+                content: bodyText,
+                is_mention: false,
+                created_at: incoming.created_at || new Date().toISOString(),
+              });
+            }
+          }
+        )
+        .subscribe();
+
+      // Persistent Mention Notifications Realtime Subscription (scoped strictly to current user)
+      notifSubscription = supabase
+        .channel(`chat_notifications:${userId}:${wsId}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'notifications',
+            filter: `user_id=eq.${userId}`,
+          },
+          (payload) => {
+            if (isCancelled) return;
+            const row = payload.new as {
+              id?: string;
+              user_id?: string;
+              workspace_id?: string | null;
+              conversation_id?: string | null;
+              message_id?: string | null;
+              sender_id?: string | null;
+              event_type?: string;
+              title?: string | null;
+              body?: string | null;
+              read_at?: string | null;
+              created_at?: string;
+            };
+            if (!row?.id || row.event_type !== 'chat_mention') return;
+            if (row.workspace_id && row.workspace_id !== wsId) return;
+
+            const cid = row.conversation_id || '';
+            const conv = cid ? conversationsRef.current.find((c) => c.id === cid) : undefined;
+            const sender = row.sender_id
+              ? workspaceMembersRef.current.find((m) => m.id === row.sender_id)
+              : undefined;
+            const senderName = sender?.display_name || sender?.email?.split('@')[0] || 'Teammate';
+            const convDisplayName = conv
+              ? sanitizeConversationLabel(conv.name, conv.type, 'channel')
+              : 'channel';
+            const title =
+              row.title?.trim() ||
+              buildMentionNotificationTitle(senderName, convDisplayName, conv?.type || 'channel');
+            const snippet = row.body || 'Mentioned you';
+
+            const wasAlreadyClicked = Boolean(
+              row.message_id && clickedMentionMessageIdsRef.current.has(row.message_id)
+            );
+            const effectiveReadAt =
+              row.read_at || (wasAlreadyClicked ? new Date().toISOString() : null);
+
+            const persistentItem: PersistentMentionNotification = {
+              id: row.id,
+              user_id: userId,
+              workspace_id: row.workspace_id || wsId,
+              conversation_id: row.conversation_id || null,
+              conversation_name: convDisplayName,
+              conversation_type: conv?.type || 'channel',
+              message_id: row.message_id || null,
+              sender_id: row.sender_id || null,
+              sender_name: senderName,
+              sender_avatar: sender?.avatar_url || null,
+              event_type: 'chat_mention',
+              title,
+              body: snippet,
+              is_read: Boolean(effectiveReadAt),
+              read_at: effectiveReadAt,
+              created_at: row.created_at || new Date().toISOString(),
+            };
+
+            setMentionNotifications((prev) => mergeUniqueMentionNotification(prev, persistentItem));
+
+            if (wasAlreadyClicked && !row.read_at) {
+              void markMentionRead(row.id);
+            }
+
+            const dedupeKey = row.message_id || row.id;
+            if (
+              cid &&
+              !effectiveReadAt &&
+              !seenMentionMessageIdsRef.current.has(dedupeKey)
+            ) {
+              seenMentionMessageIdsRef.current.add(dedupeKey);
+              pushToastNotification({
+                id: `toast-mention-${dedupeKey}`,
+                notification_id: row.id,
+                conversation_id: cid,
+                conversation_name: conv?.type === 'dm' ? convDisplayName : `#${convDisplayName}`,
+                message_id: row.message_id || null,
+                sender_name: senderName,
+                title,
+                content: snippet,
+                is_mention: true,
+                created_at: persistentItem.created_at,
+              });
+              triggerBrowserNotification(title, snippet);
+            }
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'notifications',
+            filter: `user_id=eq.${userId}`,
+          },
+          (payload) => {
+            if (isCancelled) return;
+            const row = payload.new as {
+              id?: string;
+              event_type?: string;
+              read_at?: string | null;
+            };
+            if (!row?.id || row.event_type !== 'chat_mention') return;
+            setMentionNotifications((prev) =>
+              prev.map((n) =>
+                n.id === row.id
+                  ? { ...n, is_read: Boolean(row.read_at), read_at: row.read_at || null }
+                  : n
+              )
+            );
           }
         )
         .subscribe();
@@ -495,9 +886,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       isCancelled = true;
       presenceChannel?.unsubscribe();
       convSubscription?.unsubscribe();
+      notifSubscription?.unsubscribe();
       workspacePresenceChannelRef.current = null;
     };
-  }, [currentWorkspace?.id, user?.id, loadWorkspaceData]);
+  }, [currentWorkspace?.id, user, loadWorkspaceData, pushToastNotification, markMentionRead]);
 
   // Helper to load latest page of messages for a conversation
   const fetchLatestMessages = useCallback(async (convId: string) => {
@@ -881,6 +1273,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     });
   }, [user]);
 
+  const dispatchMentionsWithRetry = useCallback(
+    async (messageId: string, msgContent: string, isSticker?: boolean) => {
+      if (isSticker || !msgContent.includes('@')) return;
+      const result = await chatService.triggerMessageMentionNotifications(messageId);
+      if (!result.ok && result.error) {
+        setMentionNotificationsError(result.error);
+      }
+    },
+    []
+  );
+
   // Send message action with optimistic updates and failure recovery
   const sendMessage = async (
     content: string,
@@ -969,6 +1372,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         attachments: options?.attachments,
       });
 
+      if (sent) {
+        void dispatchMentionsWithRetry(sent.id, content, options?.isSticker);
+      }
       if (sent && activeConversationIdRef.current === targetConvId) {
         const messageWithParent: WorkspaceMessage = {
           ...sent,
@@ -1014,6 +1420,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           attachments: item.options?.attachments,
         });
 
+        if (sent) {
+          void dispatchMentionsWithRetry(sent.id, item.content, item.options?.isSticker);
+        }
         if (sent && activeConversationIdRef.current === targetConvId) {
           setMessages((prev) =>
             prev.map((m) => (m.id === tempId ? { ...sent, isOptimistic: false, hasFailed: false } : m))
@@ -1027,7 +1436,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         );
       }
     },
-    [currentWorkspace, user]
+    [currentWorkspace, user, dispatchMentionsWithRetry]
   );
 
   const editMessage = async (messageId: string, newContent: string) => {
@@ -1223,6 +1632,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         isConversationMuted,
         toastNotifications,
         dismissToast,
+        mentionNotifications,
+        loadingMentionNotifications,
+        mentionNotificationsError,
+        unreadMentionCount,
+        highlightedMessageId,
+        jumpToMessage,
+        markMentionRead,
+        markAllMentionsRead,
+        retryLoadMentionNotifications: loadMentionNotificationsForActiveWorkspace,
         sendTypingIndicator,
         refreshConversations: loadWorkspaceData,
       }}

@@ -1,6 +1,7 @@
 import type {
   Conversation,
   LinkPreviewData,
+  PersistentMentionNotification,
   UserProfile,
   WorkspaceMessage,
 } from '../types/workspaceChat';
@@ -700,3 +701,133 @@ export function enrichWorkspaceConversations(
     resolveDmConversationDisplay(conv, currentUserId, membersById)
   );
 }
+
+const EMAIL_STRIP_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export interface MentionCandidateUser {
+  id?: string | null;
+  email?: string | null;
+  display_name?: string | null;
+  user_metadata?: {
+    display_name?: string | null;
+    full_name?: string | null;
+  } | null;
+}
+
+/**
+ * Boundary-safe check determining whether `content` explicitly @mentions `targetUser`.
+ * Supports `<@uuid>`, `@[Full Name]`, `@Full Name`, `@FirstName`, and `@email_local`.
+ * Ignores email addresses (e.g. `user@manali.com`) and substring false positives.
+ */
+export function isUserMentionedInContent(
+  content?: string | null,
+  targetUser?: MentionCandidateUser | null
+): boolean {
+  if (!content || !targetUser || !content.includes('@')) return false;
+
+  const sanitized = content.replace(EMAIL_STRIP_RE, ' ');
+  const uid = targetUser.id?.trim();
+  if (uid && new RegExp(`<@${escapeRegexLiteral(uid)}>`, 'i').test(sanitized)) {
+    return true;
+  }
+
+  const rawAliases: string[] = [];
+  const candidates = [
+    targetUser.display_name,
+    targetUser.user_metadata?.display_name,
+    targetUser.user_metadata?.full_name,
+  ];
+  for (const name of candidates) {
+    const trimmed = name?.trim() || '';
+    if (trimmed.length >= 2) {
+      rawAliases.push(trimmed);
+      const firstWord = trimmed.split(/\s+/)[0]?.trim() || '';
+      if (firstWord.length >= 2 && firstWord.toLowerCase() !== trimmed.toLowerCase()) {
+        rawAliases.push(firstWord);
+      }
+    }
+  }
+  const email = targetUser.email?.trim() || '';
+  if (email.includes('@')) {
+    const local = email.split('@')[0]?.trim() || '';
+    if (local.length >= 2) rawAliases.push(local);
+  }
+
+  const uniqueAliases = Array.from(new Set(rawAliases.map((a) => a.toLowerCase()))).sort(
+    (a, b) => b.length - a.length
+  );
+
+  for (const alias of uniqueAliases) {
+    const escaped = escapeRegexLiteral(alias);
+    const pattern = new RegExp(
+      `(?:^|[^a-zA-Z0-9._+-])@(?:\\[${escaped}\\]|${escaped})(?:$|[^a-zA-Z0-9_.-])`,
+      'i'
+    );
+    if (pattern.test(sanitized)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Builds the human-readable mention notification headline (e.g. "Krishna mentioned you in #general").
+ */
+export function buildMentionNotificationTitle(
+  senderName: string,
+  conversationName?: string | null,
+  conversationType: 'channel' | 'dm' = 'channel'
+): string {
+  const safeSender = senderName.trim() || 'Teammate';
+  const cleanConv = sanitizeConversationLabel(
+    conversationName,
+    conversationType,
+    conversationType === 'channel' ? 'channel' : 'group conversation'
+  );
+  const location = conversationType === 'channel' ? `#${cleanConv}` : cleanConv;
+  return `${safeSender} mentioned you in ${location}`;
+}
+
+/**
+ * Merges a persistent/realtime mention notification while deduplicating by both `id` and `message_id`.
+ */
+export function mergeUniqueMentionNotification(
+  existing: PersistentMentionNotification[],
+  incoming: PersistentMentionNotification
+): PersistentMentionNotification[] {
+  const bySameIdentity = existing.findIndex(
+    (item) =>
+      item.id === incoming.id ||
+      (Boolean(incoming.message_id) && item.message_id === incoming.message_id)
+  );
+  if (bySameIdentity === -1) {
+    return [incoming, ...existing];
+  }
+  const current = existing[bySameIdentity];
+  // Prefer authoritative persistent UUID over synthetic realtime `rt-` ID
+  const isIncomingSynthetic = incoming.id.startsWith('rt-');
+  const isCurrentSynthetic = current.id.startsWith('rt-');
+  const merged: PersistentMentionNotification =
+    !isIncomingSynthetic && isCurrentSynthetic
+      ? {
+          ...incoming,
+          is_read: current.is_read || incoming.is_read,
+          read_at: current.read_at || incoming.read_at || null,
+        }
+      : {
+          ...current,
+          ...incoming,
+          id: isCurrentSynthetic ? incoming.id : current.id,
+          is_read: current.is_read || incoming.is_read,
+          read_at: current.read_at || incoming.read_at || null,
+        };
+  const next = [...existing];
+  next[bySameIdentity] = merged;
+  return next;
+}
+

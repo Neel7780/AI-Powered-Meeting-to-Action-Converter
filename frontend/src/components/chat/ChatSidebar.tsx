@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
   AlertCircle,
+  AtSign,
+  CheckCheck,
   Hash,
   Lock,
   Plus,
@@ -49,9 +51,16 @@ export default function ChatSidebar({
     onlineUsers,
     unreadCounts,
     isConversationMuted,
+    mentionNotifications,
+    mentionNotificationsError,
+    unreadMentionCount,
+    jumpToMessage,
+    markAllMentionsRead,
+    retryLoadMentionNotifications,
   } = useChat();
 
   const [filterText, setFilterText] = useState('');
+  const [showMentionsInbox, setShowMentionsInbox] = useState(false);
   const [showChannels, setShowChannels] = useState(true);
   const [showDms, setShowDms] = useState(true);
   const [failedDmAvatars, setFailedDmAvatars] = useState<Record<string, boolean>>({});
@@ -180,6 +189,103 @@ export default function ChatSidebar({
             className="ml-2 w-full bg-transparent text-xs text-white placeholder-neutral-500 outline-none"
           />
         </div>
+
+        {/* @Mentions Shortcut & Collapsible Drawer */}
+        <button
+          type="button"
+          onClick={() => setShowMentionsInbox((v) => !v)}
+          className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
+            showMentionsInbox || unreadMentionCount > 0
+              ? 'border-amber-500/30 bg-amber-500/[0.08] text-amber-100 hover:bg-amber-500/[0.14]'
+              : 'border-white/[0.08] bg-[#0b0b0e] text-neutral-300 hover:border-white/20 hover:bg-white/[0.04] hover:text-white'
+          }`}
+        >
+          <span className="flex items-center gap-2 font-medium">
+            <AtSign className={`size-3.5 ${unreadMentionCount > 0 ? 'text-amber-300' : 'text-neutral-400'}`} />
+            <span>Mentions</span>
+          </span>
+          {unreadMentionCount > 0 ? (
+            <span className="rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[10px] font-bold text-black">
+              {unreadMentionCount}
+            </span>
+          ) : (
+            <span className="font-mono text-[10px] text-neutral-500">
+              {mentionNotifications.length}
+            </span>
+          )}
+        </button>
+
+        {showMentionsInbox && (
+          <div className="max-h-56 overflow-y-auto rounded-lg border border-white/10 bg-[#09090c] p-1.5">
+            <div className="mb-1 flex items-center justify-between px-1.5 py-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-neutral-500">
+                Recent @mentions
+              </span>
+              {unreadMentionCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void markAllMentionsRead()}
+                  className="inline-flex items-center gap-1 text-[10px] font-medium text-neutral-400 hover:text-white"
+                >
+                  <CheckCheck className="size-3" />
+                  Mark read
+                </button>
+              )}
+            </div>
+            {mentionNotificationsError && (
+              <div className="mb-1.5 flex items-center justify-between gap-1.5 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[10px] text-red-200">
+                <span className="truncate">{mentionNotificationsError}</span>
+                <button
+                  type="button"
+                  onClick={() => void retryLoadMentionNotifications()}
+                  className="shrink-0 font-semibold text-white underline"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {mentionNotifications.length === 0 ? (
+              <p className="px-2 py-3 text-center text-[11px] text-neutral-500">
+                No mentions in this workspace yet.
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {mentionNotifications.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      if (item.conversation_id) {
+                        jumpToMessage(item.conversation_id, item.message_id || null, item.id);
+                      }
+                      setShowMentionsInbox(false);
+                      if (onSelectConversation) onSelectConversation();
+                    }}
+                    className={`w-full rounded-md border px-2 py-1.5 text-left transition-colors hover:border-white/15 hover:bg-white/[0.05] ${
+                      !item.is_read
+                        ? 'border-amber-500/25 bg-amber-500/[0.07]'
+                        : 'border-transparent'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <p className="truncate text-[11px] font-semibold text-white">
+                        {item.title}
+                      </p>
+                      {!item.is_read && (
+                        <span className="size-1.5 shrink-0 rounded-full bg-amber-400" />
+                      )}
+                    </div>
+                    {item.body && (
+                      <p className="mt-0.5 line-clamp-1 text-[10px] text-neutral-400">
+                        {item.body}
+                      </p>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Navigation List */}

@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   SIGNED_URL_TTL_SECONDS,
   buildCompositeBeforeCursorFilter,
+  buildMentionNotificationTitle,
   buildParentPreview,
   computeInitialUnreadCounts,
   createLinkPreviewLoader,
@@ -21,6 +22,8 @@ import {
   getOldestMessageCursor,
   hydrateMessageParents,
   isInternalConversationIdentifier,
+  isUserMentionedInContent,
+  mergeUniqueMentionNotification,
   normalizeDescMessagePage,
   reconcileUnreadCounts,
   resolveActiveConversationId,
@@ -1045,3 +1048,110 @@ test('DM names & avatars: resolves 1:1 DM participant name from profile/UUID and
   );
   assert.equal(searchSrc.includes('sanitizeConversationLabel'), true);
 });
+
+test('Part 4 @mention notifications: boundary detection, title formatting, dedupe, and UI jump/scroll wiring', () => {
+  const manaliUser = {
+    id: 'user-manali-1',
+    email: 'manali.malani@team.io',
+    user_metadata: { display_name: 'Manali Malani', full_name: 'Manali Malani' },
+  };
+
+  assert.equal(isUserMentionedInContent('Hey @Manali please review', manaliUser), true);
+  assert.equal(isUserMentionedInContent('cc @[Manali Malani] on this', manaliUser), true);
+  assert.equal(isUserMentionedInContent('Ping <@user-manali-1>', manaliUser), true);
+  assert.equal(isUserMentionedInContent('Ping @manali.malani', manaliUser), true);
+  // Ignores email addresses and partial prefix matches
+  assert.equal(isUserMentionedInContent('Send mail to test@manali.com', manaliUser), false);
+  assert.equal(isUserMentionedInContent('Hey @Man check later', manaliUser), false);
+
+  assert.equal(
+    buildMentionNotificationTitle('Krishna', 'general', 'channel'),
+    'Krishna mentioned you in #general'
+  );
+  assert.equal(
+    buildMentionNotificationTitle('Krishna', 'gdm:123456', 'dm'),
+    'Krishna mentioned you in group conversation'
+  );
+
+  // Synthetic realtime notification upgrades seamlessly to persistent DB notification without duplication
+  const rtItem = {
+    id: 'rt-msg-1',
+    user_id: 'user-manali-1',
+    workspace_id: 'ws-1',
+    conversation_id: 'conv-1',
+    message_id: 'msg-1',
+    event_type: 'chat_mention',
+    title: 'Krishna mentioned you in #general',
+    body: 'Hey @Manali check this',
+    is_read: false,
+    created_at: '2026-12-02T12:00:00Z',
+  };
+  const dbItem = {
+    ...rtItem,
+    id: 'db-notif-uuid-1',
+  };
+  const merged = mergeUniqueMentionNotification(mergeUniqueMentionNotification([], rtItem), dbItem);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, 'db-notif-uuid-1');
+
+  // If synthetic notification was clicked/read BEFORE persisted DB notification arrived via Realtime,
+  // upgrading to the persistent UUID must preserve read state so unread count never regresses!
+  const clickedRtItem = { ...rtItem, is_read: true, read_at: '2026-12-02T12:00:02Z' };
+  const mergedClicked = mergeUniqueMentionNotification(
+    mergeUniqueMentionNotification([], clickedRtItem),
+    dbItem
+  );
+  assert.equal(mergedClicked.length, 1);
+  assert.equal(mergedClicked[0].id, 'db-notif-uuid-1');
+  assert.equal(mergedClicked[0].is_read, true);
+  assert.equal(mergedClicked[0].read_at, '2026-12-02T12:00:02Z');
+
+  // Calling again with same DB notification or reversed order stays idempotent
+  assert.equal(mergeUniqueMentionNotification(merged, dbItem).length, 1);
+  assert.equal(mergeUniqueMentionNotification([dbItem], rtItem).length, 1);
+
+  const serviceSrc = readFileSync(resolve(FRONTEND_ROOT, 'src/services/chatService.ts'), 'utf8');
+  assert.equal(serviceSrc.includes('triggerMessageMentionNotifications('), true);
+  assert.equal(serviceSrc.includes('/api/chat/notifications'), true);
+  assert.equal(serviceSrc.includes('throw new Error('), true);
+
+  const contextSrc = readFileSync(resolve(FRONTEND_ROOT, 'src/context/ChatContext.tsx'), 'utf8');
+  assert.equal(contextSrc.includes("table: 'notifications'"), true);
+  assert.equal(contextSrc.includes('seenMentionMessageIdsRef'), true);
+  assert.equal(contextSrc.includes('clickedMentionMessageIdsRef'), true);
+  assert.equal(contextSrc.includes('dispatchMentionsWithRetry('), true);
+  assert.equal(contextSrc.includes('mentionNotificationsError'), true);
+  assert.equal(contextSrc.includes('jumpToMessage'), true);
+  assert.equal(contextSrc.includes('unreadMentionCount'), true);
+
+  const bellSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/notifications/MentionNotificationsBell.tsx'),
+    'utf8'
+  );
+  assert.equal(bellSrc.includes('Retry'), true);
+
+  const toastSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/ChatNotificationToast.tsx'),
+    'utf8'
+  );
+  assert.equal(toastSrc.includes('jumpToMessage('), true);
+
+  const msgListSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/MessageList.tsx'),
+    'utf8'
+  );
+  assert.equal(msgListSrc.includes('scrollIntoView('), true);
+
+  const msgItemSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/chat/MessageItem.tsx'),
+    'utf8'
+  );
+  assert.equal(msgItemSrc.includes('id={`msg-${message.id}`}'), true);
+
+  const navbarSrc = readFileSync(
+    resolve(FRONTEND_ROOT, 'src/components/layout/Navbar.tsx'),
+    'utf8'
+  );
+  assert.equal(navbarSrc.includes('MentionNotificationsBell'), true);
+});
+

@@ -48,10 +48,12 @@ export default function MessageList({ onReply }: MessageListProps) {
     activeConversation,
     typingUsers,
     searchQuery,
+    highlightedMessageId,
   } = useChat();
 
   const containerRef = useRef<HTMLDivElement>(null);
   const lastMessageIdRef = useRef<string | null>(null);
+  const scrollLoadAttemptsRef = useRef<Record<string, number>>({});
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const scrollToBottom = (smooth = true) => {
@@ -88,6 +90,33 @@ export default function MessageList({ onReply }: MessageListProps) {
       }
     }
   }, [latestMessageId]);
+
+  // Scroll smoothly to highlighted mention message (loading older history if needed)
+  useEffect(() => {
+    if (!highlightedMessageId || loadingMessages) return;
+
+    const targetLoaded = messages.some((m) => m.id === highlightedMessageId);
+    if (targetLoaded) {
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`msg-${highlightedMessageId}`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+      return;
+    }
+
+    const attempts = scrollLoadAttemptsRef.current[highlightedMessageId] || 0;
+    if (hasMoreMessages && !loadingOlderMessages && attempts < 3) {
+      scrollLoadAttemptsRef.current[highlightedMessageId] = attempts + 1;
+      void loadOlderMessages();
+    }
+  }, [
+    highlightedMessageId,
+    messages,
+    loadingMessages,
+    hasMoreMessages,
+    loadingOlderMessages,
+    loadOlderMessages,
+  ]);
 
   const handleLoadOlder = async () => {
     const el = containerRef.current;
@@ -282,6 +311,7 @@ export default function MessageList({ onReply }: MessageListProps) {
                 <MessageItem
                   message={msg}
                   isGrouped={isGrouped}
+                  isHighlighted={highlightedMessageId === msg.id}
                   onReply={onReply}
                 />
               </div>
