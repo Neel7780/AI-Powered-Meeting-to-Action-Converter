@@ -99,6 +99,7 @@ function TaskConversation({ workspaceId, taskId, onChange, onRemove }: {
   const [description, setDescription] = useState('');
   const [assignee, setAssignee] = useState('');
   const [members, setMembers] = useState<WorkspaceMember[]>();
+  const queued = thread?.agent_state === 'queued';
   const running = thread?.agent_state === 'running';
   const conversation = useRef<HTMLDivElement>(null);
   const messageCount = thread?.messages.length;
@@ -118,7 +119,7 @@ function TaskConversation({ workspaceId, taskId, onChange, onRemove }: {
   }, [workspaceId, taskId, revision, onChange]);
 
   useEffect(() => {
-    if (!running || pending) return;
+    if ((!running && !queued) || pending) return;
     const controller = new AbortController();
     const timer = window.setInterval(() => {
       agentTasksApi.thread(workspaceId, taskId, controller.signal).then((result) => {
@@ -126,7 +127,7 @@ function TaskConversation({ workspaceId, taskId, onChange, onRemove }: {
       }, () => {});
     }, 3000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [workspaceId, taskId, running, pending, onChange]);
+  }, [workspaceId, taskId, running, queued, pending, onChange]);
 
   useEffect(() => {
     if (editing !== 'reassign' || members) return;
@@ -248,7 +249,7 @@ function TaskConversation({ workspaceId, taskId, onChange, onRemove }: {
       </header>
 
       <div ref={conversation} className="flex-1 space-y-4 p-4 md:min-h-0 md:overflow-y-auto sm:px-6" aria-live="polite">
-        {thread.messages.length === 0 && canWork && <Button onClick={() => void respond(undefined, true)} disabled={busy}><Bot className="size-4" /> Start task</Button>}
+        {thread.messages.length === 0 && canWork && !queued && <Button onClick={() => void respond(undefined, true)} disabled={busy}><Bot className="size-4" /> Start task</Button>}
         {thread.messages.map((item, index) => (
           <div key={index} className={`max-w-3xl space-y-2 break-words rounded-xl p-3 text-sm ${item.role === 'user' ? 'ml-auto bg-indigo-500/10' : 'mr-auto bg-[#171722] text-white'}`}>
             <p className="text-xs font-semibold">{item.role === 'user' ? 'You' : 'AI Agent'}</p>
@@ -270,6 +271,7 @@ function TaskConversation({ workspaceId, taskId, onChange, onRemove }: {
           </details>)}
           <Button size="sm" disabled={busy || !canWork} onClick={() => void publishDraft(draft.id)}>Confirm and open pull request</Button>
         </section>}
+        {queued && !busy && <p role="status" className="text-sm text-slate-600 dark:text-neutral-400">The agent will start automatically as soon as the task is ready.</p>}
         {busy && <p role="status" className="flex items-center gap-2 text-sm text-slate-600 dark:text-neutral-400"><LoaderCircle className="size-4 animate-spin" /> {pending === 'manage' ? 'Saving task…' : pending === 'confirm' ? 'Opening pull request…' : 'Agent is working…'}</p>}
         {error && <p role="alert" className="text-sm text-red-600 dark:text-red-300">{error}</p>}
       </div>

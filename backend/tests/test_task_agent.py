@@ -6,10 +6,12 @@ import pytest
 from fastapi import BackgroundTasks, HTTPException
 from fastapi.testclient import TestClient
 
+from app.api import meetings
 from app.api import task_agent as api
 from app.api import tasks as task_board
 from app.core.deps import CurrentUser, get_current_user
 from app.schemas.chat import ChatResponse, GitHubChatAccess, GitHubChatRepository
+from app.schemas.meetings import ManualTaskCreateRequest
 from app.services import task_agent as service
 from main import app
 
@@ -238,3 +240,133 @@ def test_interrupted_task_confirmation_releases_task_lease_and_keeps_draft(monke
     confirm.assert_awaited_once_with(WORKSPACE, ACTOR, draft_id, task_id=task_id)
     assert finish.call_args.args[4] == "failed"
     assert finish.call_args.args[5].github_draft.id == draft_id
+
+
+@pytest.mark.parametrize(
+    ("message", "route", "repo_id"),
+    [
+        ("Start task", "needs_input", None),
+        ("The repository is team/PROJECT", "needs_input", None),
+        ("The repo is https://github.com/team/project.git", "github_change", 20),
+        ("`team/project`", "needs_input", None),
+    ],
+)
+def test_readme_task_uses_granted_repository_even_when_router_asks(monkeypatch, route_task, message, route, repo_id):
+    repo = GitHubChatRepository(
+        repository_id=10, full_name="Team/Project", level="write",
+        actions=[
+            {"id": "read_repository", "label": "Read", "mode": "read"},
+            {"id": "create_branch", "label": "Branch", "mode": "write"},
+            {"id": "open_pull_request", "label": "Open PR", "mode": "write"},
+        ],
+    )
+    repos = [repo]
+    if repo_id:
+        repos.append(repo.model_copy(update={"repository_id": 20, "full_name": "Team/Other"}))
+    monkeypatch.setattr(
+        service, "chat_access", Mock(return_value=GitHubChatAccess(configured=True, repositories=repos)),
+    )
+    route_task.invoke.return_value = service.TaskRoute(
+        route=route, repository_id=repo_id, answer="Which repository should I use?",
+    )
+    context = Mock(return_value={"full_name": repo.full_name})
+    monkeypatch.setattr(service.github, "authorize_repository", context)
+    response = ChatResponse(answer="README summary", github_draft={
+        "id": str(uuid4()), "task_id": TASK["id"], "action": "implement_issue",
+        "repository": repo.full_name, "body": "Append the requested text",
+    })
+    agent = AsyncMock(return_value=response)
+    monkeypatch.setattr(service, "run_github_agent", agent)
+
+    task = {**TASK, "title": "Summarize the README and add a line at the end"}
+    state, reply, used_repo = asyncio.run(service.work_on_task(WORKSPACE, ACTOR, task, message, {}))
+
+    assert state == "drafted"
+    assert reply.github_draft is not None
+    assert used_repo == 10
+    context.assert_called_once_with(WORKSPACE, ACTOR, 10, "read_repository")
+    assert agent.call_args.kwargs["propose_changes"] is True
+
+
+def test_ungranted_named_repo_does_not_fall_back_to_a_different_repo(monkeypatch, route_task):
+    route_task.invoke.return_value = service.TaskRoute(route="github_read", repository_id=10)
+    agent = AsyncMock()
+    monkeypatch.setattr(service, "run_github_agent", agent)
+
+    state, reply, repo = asyncio.run(service.work_on_task(
+        WORKSPACE, ACTOR, TASK, "Read the README in https://github.com/team/private-project", {},
+    ))
+
+    assert state == "needs_input"
+    assert "team/private-project" in reply.answer
+    assert "member grant" in reply.answer
+    assert repo is None
+    agent.assert_not_called()
+
+
+def test_automatic_turn_uses_the_durable_claim_and_existing_task_execution(monkeypatch):
+    task_id = uuid4()
+    task = {
+        "id": str(task_id), "meeting_id": str(uuid4()), "execution_type": "agent",
+        "title": "Update the README", "status": "todo",
+    }
+    db = Mock()
+    db.rpc.return_value.execute.return_value.data = True
+    monkeypatch.setattr(api, "get_supabase_client", Mock(return_value=db))
+    monkeypatch.setattr(api, "_get_task", Mock(return_value=(task, {"title": "Meeting"})))
+    monkeypatch.setattr(api, "_check_can_run", Mock())
+    monkeypatch.setattr(api, "_thread", Mock(return_value={
+        "messages": [{"role": "user", "content": api.START_TASK_MESSAGE}],
+    }))
+    work = AsyncMock(return_value=("ready_for_review", ChatResponse(answer="Ready"), 10))
+    finish = Mock(return_value={"state": "ready_for_review"})
+    monkeypatch.setattr(api, "work_on_task", work)
+    monkeypatch.setattr(api, "_finish", finish)
+
+    asyncio.run(api.start_automatic_agent_task(WORKSPACE, task_id, ACTOR))
+
+    name, args = db.rpc.call_args.args
+    assert name == "task_agent_claim_automatic"
+    assert args["p_task"] == str(task_id)
+    assert args["p_message"] == api.START_TASK_MESSAGE
+    assert work.call_args.args[2:4] == (task, api.START_TASK_MESSAGE)
+    assert work.call_args.args[4]["messages"] == []
+    assert finish.call_args.args[4] == "ready_for_review"
+
+    db.rpc.return_value.execute.return_value.data = False
+    asyncio.run(api.start_automatic_agent_task(WORKSPACE, task_id, ACTOR))
+    work.assert_awaited_once()
+
+
+
+def test_manual_delegation_queues_agent_and_binds_granted_repository(monkeypatch):
+    user = CurrentUser(id=ACTOR, email="author@example.test")
+    meeting_id, task_id = uuid4(), uuid4()
+    db = Mock()
+    insert = db.table.return_value.insert
+    insert.return_value.execute.return_value.data = [{
+        "id": str(task_id), "workspace_id": str(WORKSPACE), "meeting_id": str(meeting_id),
+        "created_by": str(ACTOR), "created_at": "2026-12-03T08:00:00Z",
+        "title": "Update the README", "source_excerpt": "Manual task assignment",
+    }]
+    monkeypatch.setattr(meetings, "get_supabase_client", Mock(return_value=db))
+    monkeypatch.setattr(meetings, "require_meeting_role", Mock(return_value={
+        "workspace_id": str(WORKSPACE), "visibility": "workspace", "ai_processing": True,
+    }))
+    authorize = Mock()
+    monkeypatch.setattr(meetings.github, "authorize_repository", authorize)
+
+    background = BackgroundTasks()
+    result = meetings.create_manual_task(
+        meeting_id,
+        ManualTaskCreateRequest(title="Update the README", execution_type="agent", github_repository_id=10),
+        background,
+        user,
+    )
+
+    authorize.assert_called_once_with(WORKSPACE, ACTOR, 10)
+    assert result.id == task_id
+    assert insert.call_args.args[0]["agent_run_status"] == "queued"
+    assert insert.call_args.args[0]["github_repository_id"] == 10
+    assert [job.func for job in background.tasks] == [api.start_automatic_agent_task]
+    assert background.tasks[0].args == (WORKSPACE, task_id, ACTOR)
