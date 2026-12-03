@@ -185,7 +185,7 @@ export default function ConversationDetailsDrawer({
   );
 
   return (
-    <div className="flex h-full w-72 flex-col border-l border-white/[0.07] bg-[#09090c] text-neutral-200 lg:w-80">
+    <div className="flex h-full w-full max-w-80 flex-col border-l border-white/[0.07] bg-[#09090c] text-neutral-200 lg:w-80">
       {/* Header */}
       <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.06] px-4">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">

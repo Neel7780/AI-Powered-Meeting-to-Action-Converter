@@ -49,6 +49,7 @@
 
   body {
     margin: 0;
+    overflow-x: clip;
     background-color: #000000;
     color: #ffffff;
     font-feature-settings: "rlig" 1, "calt" 1;
@@ -61,12 +62,22 @@
       Roboto,
       sans-serif;
   }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    touch-action: manipulation;
+  }
 }
 
 html {
+  overflow-x: clip;
   background-color: #000000;
   color-scheme: dark; /* native date pickers, select menus and scrollbars render dark */
   scroll-behavior: smooth;
+  -webkit-tap-highlight-color: transparent;
 }
 
 ::selection {

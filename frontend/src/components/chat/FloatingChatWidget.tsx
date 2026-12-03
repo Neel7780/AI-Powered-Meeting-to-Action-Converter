@@ -12,9 +12,9 @@ export default function FloatingChatWidget({ workspaceId }: FloatingChatWidgetPr
   if (!workspaceId) return null;
 
   return (
-    <div className="fixed bottom-6 right-6 z-50 flex flex-col items-end">
+    <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end sm:bottom-6 sm:right-6">
       <div
-        className={`mb-3 w-[92vw] sm:w-[480px] h-[580px] max-h-[calc(100vh-120px)] rounded-2xl border border-white/15 dashboard-surface bg-[#07070a]/95 backdrop-blur-2xl shadow-2xl overflow-hidden flex flex-col transition-all duration-200 ${
+        className={`mb-3 w-[calc(100vw-2rem)] sm:w-[480px] h-[min(580px,calc(100dvh-6.5rem))] rounded-2xl border border-white/15 dashboard-surface bg-[#07070a]/95 backdrop-blur-2xl shadow-2xl overflow-hidden flex flex-col transition-all duration-200 ${
           isOpen ? 'scale-100 opacity-100 pointer-events-auto' : 'hidden pointer-events-none'
         }`}
       >

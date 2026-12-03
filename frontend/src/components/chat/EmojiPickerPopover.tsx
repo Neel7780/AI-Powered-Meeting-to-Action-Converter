@@ -69,7 +69,7 @@ export default function EmojiPickerPopover({
   return (
     <div
       ref={popoverRef}
-      className="absolute bottom-14 right-4 z-50 w-80 rounded-xl border border-white/12 bg-[#0d0d11] p-3 text-white shadow-2xl sm:w-88"
+      className="absolute bottom-14 right-2 z-50 w-[min(20rem,calc(100vw-1rem))] rounded-xl border border-white/12 bg-[#0d0d11] p-3 text-white shadow-2xl sm:right-4 sm:w-88"
     >
       {/* Category Tabs */}
       <div className="flex border-b border-white/[0.08] pb-2">

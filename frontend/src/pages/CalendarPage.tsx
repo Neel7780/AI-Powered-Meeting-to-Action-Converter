@@ -690,7 +690,7 @@ export default function CalendarPage() {
   const totalItemCount = filteredMeetings.length + filteredTasks.length;
 
   return (
-    <div className="dashboard-page min-h-screen bg-neutral-950 p-4 sm:p-6 lg:p-8 text-white space-y-6">
+    <div className="dashboard-page min-h-dvh bg-neutral-950 p-4 sm:p-6 lg:p-8 text-white space-y-6">
       {/* 1. Header & Title Banner */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between border-b border-white/10 pb-6">
         <div>
@@ -973,7 +973,8 @@ export default function CalendarPage() {
 
       {/* Month View (Monday - Sunday) */}
       {viewMode === 'month' && (
-        <div className="rounded-2xl border border-white/10 bg-neutral-900/50 shadow-xl overflow-hidden backdrop-blur-md">
+        <div className="rounded-2xl border border-white/10 bg-neutral-900/50 shadow-xl overflow-x-auto backdrop-blur-md">
+          <div className="min-w-[680px]">
           {/* Day Headers (Mon - Sun) */}
           <div className="grid grid-cols-7 border-b border-white/10 bg-white/[0.03] text-center text-xs font-semibold text-neutral-400 py-3">
             <span>MON</span>
@@ -1107,13 +1108,14 @@ export default function CalendarPage() {
               );
             })}
           </div>
+          </div>
         </div>
       )}
 
       {/* Week View */}
       {viewMode === 'week' && (
-        <div className="rounded-2xl border border-white/10 bg-neutral-900/50 shadow-xl overflow-hidden backdrop-blur-md">
-          <div className="grid grid-cols-7 divide-x divide-white/[0.08]">
+        <div className="rounded-2xl border border-white/10 bg-neutral-900/50 shadow-xl overflow-x-auto backdrop-blur-md">
+          <div className="grid min-w-[760px] grid-cols-7 divide-x divide-white/[0.08]">
             {weekDays.map((col, idx) => {
               const dayMeetings = meetingsByDateKey.get(col.dateKey) || [];
               const dayTasks = tasksByDateKey.get(col.dateKey) || [];

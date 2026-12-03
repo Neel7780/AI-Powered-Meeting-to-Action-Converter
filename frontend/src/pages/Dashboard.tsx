@@ -157,7 +157,7 @@ export default function Dashboard() {
               onClick={() => setShowMobileSidebar(false)}
             />
 
-            <aside className="rise-in relative h-full w-72 border-r border-white/10 shadow-2xl">
+            <aside className="rise-in relative h-full w-[85vw] max-w-72 border-r border-white/10 shadow-2xl">
               <Sidebar onClose={() => setShowMobileSidebar(false)} />
             </aside>
           </div>

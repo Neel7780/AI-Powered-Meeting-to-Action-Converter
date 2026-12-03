@@ -577,7 +577,7 @@ export default function TeamPage() {
       {error && <Notice tone="error">{error}</Notice>}
 
       {/* Stats Badges */}
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="panel p-4 flex items-center justify-between">
           <div>
             <p className="eyebrow">Total Members</p>

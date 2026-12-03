@@ -148,7 +148,7 @@ function WorkspaceChatInner() {
             className="absolute inset-0 bg-black/75 backdrop-blur-sm"
             onClick={() => setShowMobileChannels(false)}
           />
-          <div className="relative z-10 h-full w-72 border-r border-white/10 bg-[#070709] shadow-2xl">
+          <div className="relative z-10 h-full w-[85vw] max-w-72 border-r border-white/10 bg-[#070709] shadow-2xl">
             <ChatSidebar
               onSelectConversation={() => setShowMobileChannels(false)}
               onOpenSearch={() => {
@@ -265,9 +265,9 @@ export default function WorkspaceChatPage() {
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
 
   return (
-    <div className="app-canvas flex h-screen overflow-hidden text-white">
+    <div className="app-canvas flex h-dvh overflow-hidden text-white">
       {/* Main App Desktop Sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r border-white/[0.06] lg:block">
+      <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-white/[0.06] lg:block">
         <Sidebar />
       </aside>
 
@@ -283,7 +283,7 @@ export default function WorkspaceChatPage() {
               className="absolute inset-0 bg-black/75 backdrop-blur-sm"
               onClick={() => setShowMobileSidebar(false)}
             />
-            <aside className="rise-in relative z-10 h-full w-72 border-r border-white/10 shadow-2xl">
+            <aside className="rise-in relative z-10 h-full w-[85vw] max-w-72 border-r border-white/10 shadow-2xl">
               <Sidebar onClose={() => setShowMobileSidebar(false)} />
             </aside>
           </div>
