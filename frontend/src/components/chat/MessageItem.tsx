@@ -213,9 +213,7 @@ export default function MessageItem({
           <span
             key={i}
             className={`inline-block rounded px-1.5 py-0.2 text-xs font-medium ${
-              isMe
-                ? 'border border-amber-500/35 bg-amber-500/15 text-amber-200'
-                : 'border border-indigo-400/25 bg-indigo-500/15 text-indigo-200'
+              isMe ? 'chat-mention-me' : 'chat-mention-peer'
             }`}
           >
             {part}
@@ -273,7 +271,7 @@ export default function MessageItem({
     >
       {/* Sender Avatar */}
       {!isGrouped ? (
-        <div className="flex size-9 shrink-0 select-none items-center justify-center rounded-lg border border-white/10 bg-[#121217] text-xs font-semibold text-white">
+        <div className="chat-avatar-fallback flex size-9 shrink-0 select-none items-center justify-center rounded-lg border text-xs font-semibold">
           {message.sender?.display_name?.charAt(0).toUpperCase() || 'U'}
         </div>
       ) : (
@@ -326,7 +324,7 @@ export default function MessageItem({
             <textarea
               value={editText}
               onChange={(e) => setEditText(e.target.value)}
-              className="w-full rounded-md border border-white/25 bg-[#0a0a0c] p-2.5 text-sm text-white outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20"
+              className="chat-input-shell w-full rounded-md border p-2.5 text-sm text-white outline-none"
               rows={2}
             />
             <div className="flex items-center gap-2 text-xs">
@@ -417,7 +415,7 @@ export default function MessageItem({
                     alt={att.file_name}
                     onClick={() => setPreviewAttachment(att)}
                     onError={() => void handleImageError(att)}
-                    className="max-h-60 max-w-sm cursor-pointer rounded-lg border border-white/10 bg-[#0b0b0e] object-cover transition-opacity hover:opacity-90"
+                    className="chat-card max-h-60 max-w-sm cursor-pointer rounded-lg border object-cover transition-opacity hover:opacity-90"
                   />
                   <a
                     href={safeUrl}
@@ -439,7 +437,7 @@ export default function MessageItem({
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(e) => void handleOpenAttachment(e, att)}
-                  className="flex items-center gap-3 rounded-lg border border-white/10 bg-[#0c0c10] p-2.5 text-xs transition-colors hover:border-white/25 hover:bg-[#121218]"
+                  className="chat-card chat-card-hover flex items-center gap-3 rounded-lg border p-2.5 text-xs transition-colors"
                 >
                   <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-neutral-300">
                     <FileIcon className="size-4" />
@@ -494,7 +492,7 @@ export default function MessageItem({
       {/* Hover Action Bar (Desktop hover + Mobile toggle) */}
       {!isDeleted && (
         <div
-          className={`absolute right-3 -top-3 z-20 items-center gap-0.5 rounded-lg border border-white/12 bg-[#0d0d11] p-1 shadow-2xl ${
+          className={`chat-popover absolute right-3 -top-3 z-20 items-center gap-0.5 rounded-lg border p-1 shadow-2xl ${
             showMobileActions ? 'flex' : 'hidden group-hover:flex group-focus-within:flex'
           }`}
         >
@@ -628,11 +626,11 @@ export default function MessageItem({
           role="dialog"
           aria-modal="true"
           aria-label="Delete message"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="dashboard-scrim fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
           onClick={() => setShowConfirmDelete(false)}
         >
           <div
-            className="w-full max-w-sm rounded-xl border border-white/12 bg-[#0b0b0e] p-5 text-white shadow-2xl"
+            className="chat-surface w-full max-w-sm rounded-xl border p-5 text-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-base font-semibold text-white">Delete message</h3>

@@ -1,47 +1,46 @@
 from __future__ import annotations
 
 import io
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 from app.parsers.clean import TranscriptParseError
 from app.parsers.text import Segment, parse_text
+from app.services.pdf_transcript import MAX_PDF_BYTES
+
+PARSE_TIMEOUT_SECONDS = 10
 
 
 def parse_pdf(data: bytes | io.BytesIO | str) -> list[Segment]:
-    """
-    Parses a .pdf transcript by extracting text across pages and delegating to parse_text.
-    """
-    raw_bytes: bytes
-    if isinstance(data, bytes):
-        raw_bytes = data
-    elif isinstance(data, io.BytesIO):
-        raw_bytes = data.getvalue()
-    elif isinstance(data, str):
-        raw_bytes = data.encode("utf-8")
-    else:
+    """Extract PDF text in a separate process with bounded runtime and output."""
+    if isinstance(data, io.BytesIO):
+        data = data.getvalue()
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    if not isinstance(data, bytes):
         raise TranscriptParseError("PDF data must be bytes or BytesIO stream")
+    if len(data) > MAX_PDF_BYTES:
+        raise TranscriptParseError("PDF exceeds the upload size limit")
 
+    env = {"SystemRoot": os.environ["SystemRoot"]} if "SystemRoot" in os.environ else {}
     try:
-        from pypdf import PdfReader
-    except ImportError as exc:
-        raise TranscriptParseError("PDF parser dependency (pypdf) is not installed") from exc
+        result = subprocess.run(
+            [sys.executable, "-m", "app.services.pdf_transcript"],
+            input=data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=PARSE_TIMEOUT_SECONDS,
+            check=True,
+            cwd=Path(__file__).resolve().parents[2],
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TranscriptParseError("PDF extraction exceeded the time limit") from exc
+    except (subprocess.CalledProcessError, OSError) as exc:
+        raise TranscriptParseError("Could not parse PDF file within resource limits") from exc
 
-    try:
-        reader = PdfReader(io.BytesIO(raw_bytes))
-        if reader.is_encrypted:
-            raise TranscriptParseError("PDF file is password-protected and cannot be parsed")
-
-        pages_text: list[str] = []
-        for page in reader.pages:
-            extracted = page.extract_text() or ""
-            if extracted.strip():
-                pages_text.append(extracted)
-    except TranscriptParseError:
-        raise
-    except Exception as exc:
-        raise TranscriptParseError(f"Could not parse PDF file: {exc}") from exc
-
-    if not pages_text:
+    if not result.stdout.strip():
         raise TranscriptParseError("PDF file contains no extractable text")
-
-    combined_text = "\n".join(pages_text)
-    return parse_text(combined_text)
+    return parse_text(result.stdout.decode("utf-8"))

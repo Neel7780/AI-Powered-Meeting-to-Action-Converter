@@ -14,9 +14,9 @@ export default function ChatNotificationToast() {
       {toastNotifications.map((toast) => (
         <div
           key={toast.id}
-          className="pointer-events-auto flex items-start gap-3 rounded-xl border border-white/15 bg-[#0b0b0e]/95 p-3.5 text-white shadow-2xl backdrop-blur-md transition-all duration-300"
+          className="chat-surface pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 text-white shadow-2xl backdrop-blur-md transition-all duration-300"
         >
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#15151b] text-xs font-semibold text-white">
+          <div className="chat-avatar-fallback flex size-8 shrink-0 items-center justify-center rounded-md border text-xs font-semibold">
             {toast.sender_name.charAt(0).toUpperCase()}
           </div>
 

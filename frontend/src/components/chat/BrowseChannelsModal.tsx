@@ -9,6 +9,11 @@ import {
   Compass,
   Plus,
   AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  LogOut,
+  Menu,
+  RefreshCw,
 } from 'lucide-react';
 
 import { useChat } from '../../context/ChatContext';
@@ -17,26 +22,42 @@ import { extractErrorMessage } from '../../utils/chatHelpers';
 import type { ChannelDiscoveryItem } from '../../types/chat';
 import ChatModalShell from './ChatModalShell';
 
-interface BrowseChannelsModalProps {
+interface BrowseChannelsViewProps {
   isOpen: boolean;
   onClose: () => void;
   onCreateChannel?: () => void;
+  onOpenSidebar?: () => void;
+  variant?: 'panel' | 'modal';
 }
 
-export default function BrowseChannelsModal({
+export function BrowseChannelsView({
   isOpen,
   onClose,
   onCreateChannel,
-}: BrowseChannelsModalProps) {
+  onOpenSidebar,
+  variant = 'panel',
+}: BrowseChannelsViewProps) {
   const { currentWorkspace } = useWorkspace();
-  const { discoverPublicChannels, joinPublicChannel, setActiveConversationId } = useChat();
+  const {
+    discoverPublicChannels,
+    joinPublicChannel,
+    leaveChannel,
+    setActiveConversationId,
+  } = useChat();
 
   const [query, setQuery] = useState('');
   const [channels, setChannels] = useState<ChannelDiscoveryItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [leavingId, setLeavingId] = useState<string | null>(null);
+  const [recentlyJoined, setRecentlyJoined] = useState<{ id: string; name: string } | null>(null);
   const searchReqGenRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const fetchChannels = useCallback(
     async (searchQuery: string, workspaceId?: string) => {
@@ -71,13 +92,15 @@ export default function BrowseChannelsModal({
       setError(null);
       setLoading(false);
       setJoiningId(null);
+      setLeavingId(null);
+      setRecentlyJoined(null);
       return;
     }
 
     const wsId = currentWorkspace?.id;
     const timer = setTimeout(() => {
       void fetchChannels(query, wsId);
-    }, 200);
+    }, 180);
 
     return () => {
       clearTimeout(timer);
@@ -85,10 +108,25 @@ export default function BrowseChannelsModal({
     };
   }, [isOpen, query, currentWorkspace?.id, fetchChannels]);
 
+  useEffect(() => {
+    if (!isOpen || variant !== 'panel') return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isOpen, variant]);
+
+  const handleOpenChannel = (channelId: string) => {
+    setActiveConversationId(channelId);
+    onClose();
+  };
+
   const handleJoin = async (channel: ChannelDiscoveryItem) => {
     if (channel.is_member) {
-      setActiveConversationId(channel.id);
-      onClose();
+      handleOpenChannel(channel.id);
       return;
     }
 
@@ -96,7 +134,14 @@ export default function BrowseChannelsModal({
     setError(null);
     try {
       await joinPublicChannel(channel.id);
-      onClose();
+      setChannels((prev) =>
+        prev.map((c) =>
+          c.id === channel.id
+            ? { ...c, is_member: true, member_count: c.member_count + 1 }
+            : c
+        )
+      );
+      setRecentlyJoined({ id: channel.id, name: channel.name || 'channel' });
     } catch (err: unknown) {
       setError(extractErrorMessage(err, 'Failed to join channel'));
     } finally {
@@ -104,60 +149,60 @@ export default function BrowseChannelsModal({
     }
   };
 
+  const handleLeave = async (channel: ChannelDiscoveryItem) => {
+    if (!channel.is_member || channel.name === 'general') return;
+
+    setLeavingId(channel.id);
+    setError(null);
+    try {
+      await leaveChannel(channel.id);
+      setChannels((prev) =>
+        prev.map((c) =>
+          c.id === channel.id
+            ? { ...c, is_member: false, member_count: Math.max(0, c.member_count - 1) }
+            : c
+        )
+      );
+      setRecentlyJoined((prev) => (prev?.id === channel.id ? null : prev));
+    } catch (err: unknown) {
+      setError(extractErrorMessage(err, 'Failed to leave channel'));
+    } finally {
+      setLeavingId(null);
+    }
+  };
+
+  if (!isOpen) return null;
+
   return (
-    <ChatModalShell
-      isOpen={isOpen}
-      onClose={onClose}
-      ariaLabel="Browse channels"
-      maxWidthClass="max-w-2xl"
-      containerClassName="flex h-[88vh] max-h-[640px] flex-col sm:h-[85vh]"
+    <section
+      aria-label="Browse public channels"
+      className="chat-stage flex h-full min-h-0 flex-1 flex-col overflow-hidden"
     >
-      <>
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex size-9 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-neutral-300">
-              <Compass className="size-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-white">Browse Channels</h2>
-              <p className="text-xs text-neutral-400">
-                Discover and join public channels in this workspace
-              </p>
-            </div>
+      {/* Header */}
+      <div className="chat-header flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          {variant === 'panel' && onOpenSidebar && (
+            <button
+              type="button"
+              onClick={onOpenSidebar}
+              className="chat-icon-btn rounded-md border p-1.5 lg:hidden"
+              aria-label="Open channels menu"
+            >
+              <Menu className="size-4" />
+            </button>
+          )}
+          <div className="chat-icon-box flex size-8 shrink-0 items-center justify-center rounded-lg border">
+            <Compass className="size-4" />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1.5 text-neutral-400 transition-colors hover:bg-white/[0.07] hover:text-white"
-            aria-label="Close modal"
-          >
-            <X className="size-4" />
-          </button>
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold text-white">Browse Channels</h2>
+            <p className="hidden truncate text-xs text-neutral-400 sm:block">
+              Discover, join, or leave public channels in {currentWorkspace?.name || 'this workspace'}
+            </p>
+          </div>
         </div>
 
-        {/* Search & Actions Bar */}
-        <div className="flex flex-col gap-2.5 border-b border-white/[0.06] bg-[#08080a] px-6 py-3 sm:flex-row sm:items-center">
-          <div className="flex flex-1 items-center rounded-md border border-white/10 bg-[#060608] px-3 py-2 transition-colors focus-within:border-white/30 focus-within:ring-1 focus-within:ring-white/15">
-            <Search className="size-4 shrink-0 text-neutral-500" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search by channel name or description..."
-              className="ml-2 w-full bg-transparent text-xs text-white placeholder-neutral-500 outline-none"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                className="text-xs text-neutral-400 hover:text-white"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-
+        <div className="flex shrink-0 items-center gap-2">
           {onCreateChannel && (
             <button
               type="button"
@@ -165,24 +210,94 @@ export default function BrowseChannelsModal({
                 onClose();
                 onCreateChannel();
               }}
-              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-white px-3.5 py-2 text-xs font-semibold text-black transition-colors hover:bg-neutral-200"
+              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-neutral-200"
             >
               <Plus className="size-3.5" />
-              <span>Create Channel</span>
+              <span className="hidden sm:inline">Create Channel</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="chat-secondary-btn inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium"
+            aria-label="Close channel browser"
+          >
+            {variant === 'panel' ? (
+              <>
+                <ArrowLeft className="size-3.5" />
+                <span className="hidden sm:inline">Back to chat</span>
+              </>
+            ) : (
+              <X className="size-4" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Search Bar */}
+      <div className="chat-toolbar flex flex-col gap-2.5 border-b px-4 py-3 sm:flex-row sm:items-center sm:px-6">
+        <div className="chat-input-shell flex flex-1 items-center rounded-md border px-3 py-2">
+          <Search className="size-4 shrink-0 text-neutral-500" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search by channel name or description..."
+            aria-label="Search public channels"
+            className="ml-2 w-full bg-transparent text-xs text-white placeholder-neutral-500 outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="text-xs text-neutral-400 hover:text-white"
+            >
+              Clear
             </button>
           )}
         </div>
+      </div>
 
-        {/* Error banner */}
-        {error && (
-          <div className="mx-6 mt-3 flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+      {/* Recently Joined Quick-Open Banner */}
+      {recentlyJoined && (
+        <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200 sm:mx-6">
+          <span className="flex items-center gap-2 font-medium">
+            <Check className="size-4 shrink-0 text-emerald-400" />
+            Joined #{recentlyJoined.name}
+          </span>
+          <button
+            type="button"
+            onClick={() => handleOpenChannel(recentlyJoined.id)}
+            className="inline-flex items-center gap-1 rounded-md bg-white px-3 py-1 text-[11px] font-semibold text-black transition-colors hover:bg-neutral-200"
+          >
+            <span>Open channel</span>
+            <ArrowRight className="size-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Error banner */}
+      {error && (
+        <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300 sm:mx-6">
+          <div className="flex min-w-0 items-center gap-2">
             <AlertCircle className="size-4 shrink-0 text-red-400" />
-            <span className="flex-1">{error}</span>
+            <span className="truncate">{error}</span>
           </div>
-        )}
+          <button
+            type="button"
+            onClick={() => void fetchChannels(query, currentWorkspace?.id)}
+            className="inline-flex shrink-0 items-center gap-1 font-semibold text-white underline"
+          >
+            <RefreshCw className="size-3" />
+            Retry
+          </button>
+        </div>
+      )}
 
-        {/* Channel List */}
-        <div className="flex-1 space-y-2 overflow-y-auto p-6">
+      {/* Channel List */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        <div className="mx-auto max-w-4xl space-y-2.5">
           {loading && channels.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-neutral-400">
               <Loader2 className="size-6 animate-spin text-neutral-300" />
@@ -192,7 +307,7 @@ export default function BrowseChannelsModal({
             </div>
           ) : channels.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-center">
-              <div className="mb-3 flex size-11 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-neutral-500">
+              <div className="chat-icon-box mb-3 flex size-11 items-center justify-center rounded-lg border text-neutral-500">
                 <Hash className="size-5" />
               </div>
               <p className="text-sm font-semibold text-white">No public channels found</p>
@@ -205,23 +320,31 @@ export default function BrowseChannelsModal({
           ) : (
             channels.map((chan) => {
               const isJoining = joiningId === chan.id;
+              const isLeaving = leavingId === chan.id;
+              const canLeave = chan.is_member && chan.name !== 'general';
               return (
                 <div
                   key={chan.id}
-                  className="flex items-center justify-between gap-4 rounded-lg border border-white/[0.08] bg-[#08080a] p-3.5 transition-colors hover:border-white/20 hover:bg-[#101015]"
+                  className="chat-card chat-card-hover flex flex-col justify-between gap-3 rounded-lg border p-3.5 transition-colors sm:flex-row sm:items-center sm:gap-4"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="flex size-7 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-neutral-300">
+                      <div className="chat-icon-box flex size-7 shrink-0 items-center justify-center rounded-md border text-neutral-300">
                         <Hash className="size-3.5" />
                       </div>
                       <span className="truncate text-sm font-semibold text-white">
                         {chan.name}
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-neutral-400">
+                      <span className="chat-pill inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] text-neutral-400">
                         <Users className="size-3 text-neutral-500" />
                         {chan.member_count} {chan.member_count === 1 ? 'member' : 'members'}
                       </span>
+                      {chan.is_member && (
+                        <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                          <Check className="size-2.5" />
+                          Joined
+                        </span>
+                      )}
                     </div>
 
                     {(chan.topic || chan.description) && (
@@ -231,16 +354,33 @@ export default function BrowseChannelsModal({
                     )}
                   </div>
 
-                  <div className="shrink-0">
+                  <div className="flex shrink-0 items-center gap-2">
                     {chan.is_member ? (
-                      <button
-                        type="button"
-                        onClick={() => handleJoin(chan)}
-                        className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-neutral-200 transition-colors hover:border-white/30 hover:bg-white/[0.08]"
-                      >
-                        <Check className="size-3.5 text-emerald-400" />
-                        <span>Joined</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenChannel(chan.id)}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-neutral-200"
+                        >
+                          <span>Open</span>
+                          <ArrowRight className="size-3" />
+                        </button>
+                        {canLeave && (
+                          <button
+                            type="button"
+                            disabled={isLeaving}
+                            onClick={() => void handleLeave(chan)}
+                            className="chat-secondary-btn inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                          >
+                            {isLeaving ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <LogOut className="size-3.5" />
+                            )}
+                            <span>{isLeaving ? 'Leaving...' : 'Leave'}</span>
+                          </button>
+                        )}
+                      </>
                     ) : (
                       <button
                         type="button"
@@ -264,14 +404,43 @@ export default function BrowseChannelsModal({
             })
           )}
         </div>
+      </div>
 
-        {/* Footer */}
-        <div className="border-t border-white/[0.06] bg-[#08080a] px-6 py-3 text-right">
-          <span className="font-mono text-[11px] text-neutral-500">
-            {channels.length} {channels.length === 1 ? 'channel' : 'channels'} available
-          </span>
-        </div>
-      </>
+      {/* Footer */}
+      <div className="chat-toolbar border-t px-4 py-3 text-right sm:px-6">
+        <span className="font-mono text-[11px] text-neutral-500">
+          {channels.length} {channels.length === 1 ? 'channel' : 'channels'} available
+        </span>
+      </div>
+    </section>
+  );
+}
+
+interface BrowseChannelsModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onCreateChannel?: () => void;
+}
+
+export default function BrowseChannelsModal({
+  isOpen,
+  onClose,
+  onCreateChannel,
+}: BrowseChannelsModalProps) {
+  return (
+    <ChatModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="Browse channels"
+      maxWidthClass="max-w-2xl"
+      containerClassName="flex h-[88vh] max-h-[640px] flex-col sm:h-[85vh]"
+    >
+      <BrowseChannelsView
+        isOpen={isOpen}
+        onClose={onClose}
+        onCreateChannel={onCreateChannel}
+        variant="modal"
+      />
     </ChatModalShell>
   );
 }

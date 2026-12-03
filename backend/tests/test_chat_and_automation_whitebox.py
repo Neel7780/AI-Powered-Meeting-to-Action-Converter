@@ -40,32 +40,19 @@ def _q(data=None, count=None, side_effect=None):
 
 
 class TestChatRouterWhiteBox:
-    def test_chat_helpers_ssrf_streaming_and_link_preview(self, monkeypatch):
+    def test_chat_helpers_streaming_and_plain_link_validation(self, monkeypatch):
         from app.api.chat import (
             ChatRequest,
-            _clean_meta_text,
             _persist_chat_turn,
-            _sanitize_http_url,
             _validate_chat_request,
             is_safe_url,
         )
         import asyncio
 
-        assert _clean_meta_text(None) is None
-        assert _clean_meta_text("  Hi &amp; Bye ") == "Hi & Bye"
-        assert _sanitize_http_url("   ", "https://example.com") is None
-        assert _sanitize_http_url("ftp://example.com/a", "https://example.com") is None
-        assert _sanitize_http_url("/img.png", "https://example.com/p") == "https://example.com/img.png"
-
         assert is_safe_url("https:///path") is False
-        with patch("app.api.chat.socket.getaddrinfo", return_value=[]):
-            assert is_safe_url("https://example.com") is False
-        with patch("app.api.chat.socket.getaddrinfo", side_effect=OSError("dns err")):
-            assert is_safe_url("https://example.com") is False
-        with patch("app.api.chat.urlparse", side_effect=ValueError("bad url")):
-            assert is_safe_url("https://example.com") is False
-        with patch("app.api.chat.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 0))]):
-            assert is_safe_url("https://example.com") is True
+        assert is_safe_url("ftp://example.com/a") is False
+        assert is_safe_url("http://127.0.0.1/private") is False
+        assert is_safe_url("https://example.com") is True
 
         # _persist_chat_turn: None session_id early return, custom-title else update, and DB exception swallowed
         _persist_chat_turn(None, None, "q", ChatResponse(answer="a"))
@@ -157,40 +144,11 @@ class TestChatRouterWhiteBox:
             monkeypatch.setattr(settings, "ENVIRONMENT", "production")
             app.dependency_overrides[get_current_user] = lambda: user
 
-            # link-preview rich mode disabled & enabled (redirect without location, loop exhausted, non-200, non-html, iter_bytes + OG tags)
-            with patch("app.api.chat.is_safe_url", return_value=True):
-                assert client.get("/api/chat/link-preview?url=https://example.com").json()["url"] == "https://example.com"
-
-            fake_http = MagicMock()
-            fake_http.__enter__.return_value = fake_http
-            with patch("app.api.chat.ENABLE_RICH_LINK_PREVIEWS", True), \
-                 patch("app.api.chat.is_safe_url", return_value=True), \
-                 patch("app.api.chat.httpx.Client", return_value=fake_http):
-                fake_http.get.return_value = MagicMock(status_code=302, headers={})
-                assert client.get("/api/chat/link-preview?url=https://example.com").json()["title"] is None
-
-                fake_http.get.return_value = MagicMock(status_code=302, headers={"location": "https://example.com/2"})
-                assert client.get("/api/chat/link-preview?url=https://example.com").json()["title"] is None
-
-                with patch("app.api.chat.is_safe_url", side_effect=[True, False]):
-                    assert client.get("/api/chat/link-preview?url=https://example.com").status_code == 400
-
-                fake_http.get.return_value = MagicMock(status_code=404, headers={})
-                assert client.get("/api/chat/link-preview?url=https://example.com").json()["title"] is None
-
-                fake_http.get.return_value = MagicMock(status_code=200, headers={"content-type": "application/json"})
-                assert client.get("/api/chat/link-preview?url=https://example.com").json()["title"] is None
-
-                # iter_bytes path + OG tags
-                stream_resp = MagicMock(status_code=200, headers={"content-type": "text/html"})
-                del stream_resp.text
-                stream_resp.iter_bytes.return_value = [
-                    b'<html><meta property="og:title" content="T &amp; 1"><meta property="og:description" content="D">'
-                    b'<meta property="og:image" content="/og.png"></html>',
-                ]
-                fake_http.get.return_value = stream_resp
-                r_og = client.get("/api/chat/link-preview?url=https://example.com")
-                assert r_og.status_code == 200 and r_og.json()["title"] == "T & 1"
+            assert client.get("/api/chat/link-preview?url=http://localhost").status_code == 400
+            response = client.get("/api/chat/link-preview?url=https://example.com")
+            assert response.status_code == 200
+            assert response.json()["url"] == "https://example.com"
+            assert response.json()["title"] is None
         finally:
             app.dependency_overrides.clear()
 
@@ -349,6 +307,11 @@ class TestChatRouterWhiteBox:
                 assert client.post(f"/api/chat/workspaces/{wid}/group-conversations", json={"participant_ids": [str(other_uid), str(uuid4())]}).status_code == 400
 
             u3 = uuid4()
+            db.rpc.return_value.execute.return_value.data = {
+                "id": str(cid), "workspace_id": str(wid), "type": "dm",
+                "name": "gdm:test", "created_at": "2026-12-01",
+                "participant_ids": [str(uid), str(other_uid), str(u3)],
+            }
             db.table.side_effect = lambda n: (
                 _q([{"user_id": str(uid)}, {"user_id": str(other_uid)}, {"user_id": str(u3)}]) if n == "workspace_members"
                 else _q([{"id": str(cid), "created_at": "2026-12-01"}])
@@ -866,28 +829,9 @@ class TestMeetingAutomationWhiteBox:
                 assert exc_403.value.status_code == 403
 
             # 2. link-preview non-HTML content & unexpected RuntimeError fallback
-            class _FakeResp:
-                def __init__(self, ct):
-                    self.status_code = 200
-                    self.headers = {"content-type": ct, "location": ""}
-                    self.url = "https://93.184.216.34/doc"
-                def iter_bytes(self, chunk_size=8192):
-                    return iter([b"<html><title>X</title></html>"])
-                def __enter__(self):
-                    return self
-                def __exit__(self, *a):
-                    return False
-
-            with patch("app.api.chat.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]), \
-                 patch("app.api.chat.httpx.Client") as m_hc:
-                m_hc.return_value.__enter__.return_value.stream.return_value = _FakeResp("application/pdf")
-                r_pdf = client.get("/api/chat/link-preview?url=https://93.184.216.34/doc.pdf")
-                assert r_pdf.status_code == 200 and r_pdf.json()["title"] is None
-
-            with patch("app.api.chat.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]), \
-                 patch("app.api.chat.httpx.Client", side_effect=RuntimeError("tls oops")):
-                r_err = client.get("/api/chat/link-preview?url=https://93.184.216.34/")
-                assert r_err.status_code == 200 and r_err.json()["url"].startswith("https://")
+            plain_link = client.get("/api/chat/link-preview?url=https://example.com/doc.pdf")
+            assert plain_link.status_code == 200
+            assert plain_link.json()["title"] is None
 
             # 3. list_chat_sessions happy return, discover_channels HTTPException, update_channel same name + private->public, self-leave
             db_ok = MagicMock()

@@ -282,7 +282,7 @@ class TestAudioWhiteBox:
                  patch("app.api.audio.diarization.is_configured", return_value=True):
                 assert client.post(f"/api/meetings/{mid}/audio", files={"file": ("a.mp3", b"", "audio/mpeg")}).status_code == 422
 
-                with patch("app.api.audio.MAX_AUDIO_BYTES", 4):
+                with patch("app.api.audio.AUDIO_UPLOAD_BYTES", 4):
                     assert client.post(f"/api/meetings/{mid}/audio", files={"file": ("a.mp3", b"12345", "audio/mpeg")}).status_code == 413
 
                 db.table.return_value = _q([])

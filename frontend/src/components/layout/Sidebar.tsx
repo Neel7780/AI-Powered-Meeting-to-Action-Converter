@@ -10,6 +10,8 @@ import {
   LayoutDashboard,
   LogOut,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Settings,
   Sparkles,
@@ -27,8 +29,37 @@ import JoinWorkspaceModal from "../workspace/JoinWorkspaceModal";
 import Brand from "./Brand";
 import { workspaceGradient } from "../../lib/workspaceGradient";
 
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "actionpulse:sidebar-collapsed";
+
+export function useSidebarCollapsed() {
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  return { collapsed, toggleCollapsed };
+}
+
 interface SidebarProps {
   onClose?: () => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 const navGroups = [
@@ -62,7 +93,8 @@ const navGroups = [
 ];
 
 
-export default function Sidebar({ onClose }: SidebarProps) {
+export default function Sidebar({ onClose, collapsed = false, onToggleCollapse }: SidebarProps) {
+  const isCollapsed = collapsed && !onClose;
   const { user, signOut } = useAuth();
   const { workspaces, currentWorkspace, currentRole, switchWorkspace } = useWorkspace();
   const [showCreate, setShowCreate] = useState(false);
@@ -85,30 +117,56 @@ export default function Sidebar({ onClose }: SidebarProps) {
 
   return (
     <div className="app-sidebar flex h-full flex-col">
-      <div className="flex h-[60px] shrink-0 items-center justify-between px-5">
-        <Brand to="/dashboard" />
-        {onClose && (
+      <div
+        className={`flex h-[60px] shrink-0 items-center ${
+          isCollapsed ? "justify-center px-2" : "justify-between px-4"
+        }`}
+      >
+        {!isCollapsed && <Brand to="/dashboard" />}
+        {onClose ? (
           <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close menu">
             <X />
           </Button>
+        ) : (
+          onToggleCollapse && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onToggleCollapse}
+              aria-label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              title={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className="size-8 text-neutral-400 hover:text-white"
+            >
+              {isCollapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+            </Button>
+          )
         )}
       </div>
 
       {/* Workspace switcher: the tile is the visible control, the native select does the work */}
-      <div className="px-3">
-        <div className="dashboard-workspace-picker group relative flex items-center gap-2.5 rounded-xl border p-2.5">
+      <div className={isCollapsed ? "px-2" : "px-3"}>
+        <div
+          className={`dashboard-workspace-picker group relative flex items-center rounded-xl border ${
+            isCollapsed ? "justify-center p-1.5" : "gap-2.5 p-2.5"
+          }`}
+          title={isCollapsed ? `${wsName} (${currentRole ?? "member"}) — Switch workspace` : undefined}
+        >
           <span
             className={`grid size-8 shrink-0 place-items-center rounded-lg dashboard-on-accent bg-gradient-to-br text-sm font-semibold text-white ${workspaceGradient(wsName)}`}
           >
             {wsName.charAt(0).toUpperCase()}
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-semibold text-white">{wsName}</span>
-            <span className="block text-[11px] capitalize text-neutral-500">
-              {currentWorkspace ? (currentRole ?? "member") : "Not selected"}
-            </span>
-          </span>
-          <ChevronsUpDown className="size-4 shrink-0 text-neutral-500 transition-colors group-hover:text-neutral-300" />
+          {!isCollapsed && (
+            <>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold text-white">{wsName}</span>
+                <span className="block text-[11px] capitalize text-neutral-500">
+                  {currentWorkspace ? (currentRole ?? "member") : "Not selected"}
+                </span>
+              </span>
+              <ChevronsUpDown className="size-4 shrink-0 text-neutral-500 transition-colors group-hover:text-neutral-300" />
+            </>
+          )}
           <select
             aria-label="Switch workspace"
             value={currentWorkspace?.id ?? ""}
@@ -142,43 +200,61 @@ export default function Sidebar({ onClose }: SidebarProps) {
             <option value="__create__">+ Create new workspace…</option>
           </select>
         </div>
-        <div className="mt-1.5 flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowCreate(true)}
-            className="dashboard-nav-link flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs"
-            title="Create a new workspace"
-          >
-            <Plus className="size-3.5" /> New
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowJoin(true)}
-            className="dashboard-nav-link flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs"
-            title="Join workspace with invitation code"
-          >
-            <KeyRound className="size-3.5" /> Join
-          </button>
-          <Link
-            to="/workspaces"
-            onClick={onClose}
-            className="dashboard-nav-link rounded-lg px-2.5 py-2 text-xs text-neutral-400 hover:text-white"
-            title="View all workspaces"
-          >
-            All
-          </Link>
-        </div>
+        {!isCollapsed && (
+          <div className="mt-1.5 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowCreate(true)}
+              className="dashboard-nav-link flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs"
+              title="Create a new workspace"
+            >
+              <Plus className="size-3.5" /> New
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowJoin(true)}
+              className="dashboard-nav-link flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs"
+              title="Join workspace with invitation code"
+            >
+              <KeyRound className="size-3.5" /> Join
+            </button>
+            <Link
+              to="/workspaces"
+              onClick={onClose}
+              className="dashboard-nav-link rounded-lg px-2.5 py-2 text-xs text-neutral-400 hover:text-white"
+              title="View all workspaces"
+            >
+              All
+            </Link>
+          </div>
+        )}
       </div>
 
-      <nav aria-label="App navigation" className="mt-5 flex-1 space-y-5 overflow-y-auto px-3 pb-4">
-        {navGroups.map((group) => (
+      <nav
+        aria-label="App navigation"
+        className={`mt-4 flex-1 overflow-y-auto pb-4 ${
+          isCollapsed ? "space-y-2 px-2" : "space-y-5 px-3"
+        }`}
+      >
+        {navGroups.map((group, groupIdx) => (
           <div key={group.label}>
-            <p className="dashboard-nav-group">{group.label}</p>
+            {isCollapsed ? (
+              groupIdx > 0 && <div className="mx-auto my-2 h-px w-6 bg-white/10" aria-hidden="true" />
+            ) : (
+              <p className="dashboard-nav-group">{group.label}</p>
+            )}
             <div className="space-y-0.5">
               {group.items.map(({ label, path, icon: Icon }) => (
-                <NavLink key={path} to={path} onClick={onClose} className="dashboard-nav-link">
+                <NavLink
+                  key={path}
+                  to={path}
+                  onClick={onClose}
+                  title={isCollapsed ? label : undefined}
+                  aria-label={label}
+                  className={`dashboard-nav-link ${isCollapsed ? "mx-auto size-10 justify-center !px-0" : ""}`}
+                >
                   <Icon size={17} aria-hidden="true" />
-                  <span>{label}</span>
+                  {!isCollapsed && <span>{label}</span>}
                 </NavLink>
               ))}
             </div>
@@ -187,35 +263,61 @@ export default function Sidebar({ onClose }: SidebarProps) {
       </nav>
 
       {/* User card */}
-      <div className="dashboard-sidebar-account border-t p-3">
-        <div className="flex items-center gap-3 rounded-lg px-2 py-1.5">
-          <Link
-            to="/settings/account"
-            onClick={onClose}
-            className="flex min-w-0 flex-1 items-center gap-3 rounded-lg hover:opacity-85 transition-opacity"
-            title="Account settings"
-          >
-            <span className="relative grid size-8 shrink-0 place-items-center rounded-full dashboard-on-accent bg-gradient-to-br from-neutral-600 to-neutral-800 text-xs font-semibold text-white ring-1 ring-white/10">
+      <div className={`dashboard-sidebar-account border-t ${isCollapsed ? "p-2" : "p-3"}`}>
+        {isCollapsed ? (
+          <div className="flex flex-col items-center gap-2 py-1">
+            <Link
+              to="/settings/account"
+              onClick={onClose}
+              className="relative grid size-9 place-items-center rounded-full dashboard-on-accent bg-gradient-to-br from-neutral-600 to-neutral-800 text-xs font-semibold text-white ring-1 ring-white/10 transition-opacity hover:opacity-85"
+              title={`${displayName} — Account settings`}
+              aria-label="Account settings"
+            >
               {displayName.charAt(0).toUpperCase()}
               <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full dashboard-avatar-dot border-2 border-[#0b0b0e] bg-emerald-400" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium text-white">{displayName}</span>
-              <span className="block truncate text-[11px] text-neutral-500">{user?.email}</span>
-            </span>
-          </Link>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-8"
-            onClick={handleLogout}
-            disabled={loggingOut}
-            aria-label="Log out"
-            title="Log out"
-          >
-            <LogOut />
-          </Button>
-        </div>
+            </Link>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8 text-neutral-400 hover:text-white"
+              onClick={handleLogout}
+              disabled={loggingOut}
+              aria-label="Log out"
+              title="Log out"
+            >
+              <LogOut className="size-4" />
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 rounded-lg px-2 py-1.5">
+            <Link
+              to="/settings/account"
+              onClick={onClose}
+              className="flex min-w-0 flex-1 items-center gap-3 rounded-lg hover:opacity-85 transition-opacity"
+              title="Account settings"
+            >
+              <span className="relative grid size-8 shrink-0 place-items-center rounded-full dashboard-on-accent bg-gradient-to-br from-neutral-600 to-neutral-800 text-xs font-semibold text-white ring-1 ring-white/10">
+                {displayName.charAt(0).toUpperCase()}
+                <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full dashboard-avatar-dot border-2 border-[#0b0b0e] bg-emerald-400" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium text-white">{displayName}</span>
+                <span className="block truncate text-[11px] text-neutral-500">{user?.email}</span>
+              </span>
+            </Link>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              onClick={handleLogout}
+              disabled={loggingOut}
+              aria-label="Log out"
+              title="Log out"
+            >
+              <LogOut />
+            </Button>
+          </div>
+        )}
       </div>
 
       <CreateWorkspaceModal isOpen={showCreate} onClose={() => setShowCreate(false)} />

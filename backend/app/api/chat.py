@@ -1,17 +1,14 @@
 """Meeting Chatbot & Workspace Chat API Router."""
 
 from datetime import datetime, timezone
-import html
 import ipaddress
 import json
 import logging
 import re
-import socket
 from typing import Any, Iterator, Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlsplit
 from uuid import UUID
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -53,9 +50,6 @@ router = APIRouter()
 def private_response(response: Response):
     response.headers["Cache-Control"] = "no-store"
 
-MAX_REDIRECT_HOPS = 3
-ENABLE_RICH_LINK_PREVIEWS: bool = False
-MAX_PREVIEW_BYTES: int = 65536  # Bounded response size (64 KB)
 CHAT_ATTACHMENTS_BUCKET = "chat-attachments"
 
 class MeetingSummaryItem(BaseModel):
@@ -83,69 +77,27 @@ class DeleteMessageResponse(BaseModel):
     detail: Optional[str] = None
 
 
-def _clean_meta_text(raw: Optional[str]) -> Optional[str]:
-    if raw is None:
-        return None
-    decoded = html.unescape(raw).strip()
-    return decoded or None
-
-
-def _is_public_ip(ip_str: str) -> bool:
-    ip_obj = ipaddress.ip_address(ip_str)
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        ip_obj = ip_obj.ipv4_mapped
-    return not (
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_reserved
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_unspecified
-    )
-
-
-def _sanitize_http_url(candidate: Optional[str], base_url: str) -> Optional[str]:
-    if not candidate:
-        return None
-    trimmed = candidate.strip()
-    if not trimmed:
-        return None
-    resolved = urljoin(base_url, trimmed)
-    parsed = urlparse(resolved)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return None
-    return resolved
-
-
 def is_safe_url(target_url: str) -> bool:
-    """SSRF guard: disallows loopback, private IPs (IPv4 & IPv6), link-local, multicast, and reserved networks."""
-    try:
-        parsed = urlparse(target_url)
-        if parsed.scheme not in ("http", "https"):
-            return False
-
-        hostname = parsed.hostname
-        if not hostname:
-            return False
-
-        if hostname.lower() in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
-            return False
-
-        # Resolve all IPv4 and IPv6 addresses and ensure every single one is public
-        try:
-            addr_infos = socket.getaddrinfo(hostname, None)
-            if not addr_infos:
-                return False
-            for info in addr_infos:
-                ip_str = info[4][0]
-                if not _is_public_ip(ip_str):
-                    return False
-        except Exception:
-            return False
-
-        return True
-    except Exception:
+    """Validate the plain link locally without fetching or resolving its host."""
+    if len(target_url) > 2048 or any(ch.isspace() for ch in target_url) or "\\" in target_url:
         return False
+    try:
+        parsed = urlsplit(target_url)
+        port = parsed.port
+        host = parsed.hostname
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not host or port == 0 or parsed.username is not None:
+        return False
+
+    host = host.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return "." in host
+    return address.is_global and not address.is_multicast
 
 
 _STREAM_END = object()
@@ -515,112 +467,11 @@ def get_link_preview(
     url: str = Query(..., description="Target URL for link metadata preview"),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Safely retrieves OpenGraph metadata (title, description, image) for rich link rendering in chat.
-
-    Guarded against SSRF (including redirect-based and IPv6 SSRF) and internal network probing.
-    """
+    """Return a validated plain link without contacting an external destination."""
     clean_url = url.strip()
     if not is_safe_url(clean_url):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="URL is invalid or resolves to a private/internal network",
-        )
-
-    # Security policy: Rich previews are kept disabled until connection-level
-    # destination policy and bounded streaming response enforcement are active.
-    # Plain links remain available and fully functional in chat.
-    if not ENABLE_RICH_LINK_PREVIEWS:
-        return LinkPreviewResponse(url=clean_url)
-
-    headers = {
-        "User-Agent": "ActionPulseBot/1.0 (+https://actionpulse.app)",
-        "Accept": "text/html,application/xhtml+xml",
-    }
-
-    current_url = clean_url
-    resp = None
-    try:
-        with httpx.Client(timeout=3.5, follow_redirects=False) as client:
-            for _ in range(MAX_REDIRECT_HOPS + 1):
-                resp = client.get(current_url, headers=headers)
-                if resp.status_code in (301, 302, 303, 307, 308):
-                    location = resp.headers.get("location")
-                    if not location:
-                        return LinkPreviewResponse(url=clean_url)
-                    next_url = urljoin(current_url, location.strip())
-                    if not is_safe_url(next_url):
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="Redirect URL is invalid or resolves to a private/internal network",
-                        )
-                    current_url = next_url
-                    continue
-                break
-            else:
-                return LinkPreviewResponse(url=clean_url)
-
-            if resp is None or resp.status_code != 200:
-                return LinkPreviewResponse(url=clean_url)
-
-            content_type = resp.headers.get("content-type", "").lower()
-            if "text/html" not in content_type and "xhtml" not in content_type:
-                return LinkPreviewResponse(url=clean_url)
-
-            # Bounded read: enforce MAX_PREVIEW_BYTES limit
-            if hasattr(resp, "text") and isinstance(resp.text, str):
-                page_html = resp.text[:MAX_PREVIEW_BYTES]
-            elif hasattr(resp, "iter_bytes"):
-                chunks = []
-                total_bytes = 0
-                for chunk in resp.iter_bytes(chunk_size=8192):
-                    chunks.append(chunk)
-                    total_bytes += len(chunk)
-                    if total_bytes >= MAX_PREVIEW_BYTES:
-                        break
-                page_html = b"".join(chunks)[:MAX_PREVIEW_BYTES].decode("utf-8", errors="replace")
-            else:
-                page_html = ""
-
-            # Extract OpenGraph / Meta tags with regex and safely decode HTML entities
-            title_match = (
-                re.search(r'<meta\s+property=["\']og:title["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r'<meta\s+name=["\']twitter:title["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r"<title>(.*?)</title>", page_html, re.I)
-            )
-            title = _clean_meta_text(title_match.group(1)) if title_match else None
-
-            desc_match = (
-                re.search(r'<meta\s+property=["\']og:description["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r'<meta\s+name=["\']twitter:description["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r'<meta\s+name=["\']description["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-            )
-            description = _clean_meta_text(desc_match.group(1)) if desc_match else None
-
-            img_match = (
-                re.search(r'<meta\s+property=["\']og:image["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r'<meta\s+name=["\']twitter:image["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-            )
-            raw_image = _clean_meta_text(img_match.group(1)) if img_match else None
-            image = _sanitize_http_url(raw_image, current_url)
-
-            site_match = re.search(
-                r'<meta\s+property=["\']og:site_name["\']\s+content=["\'](.*?)["\']',
-                page_html,
-                re.I,
-            )
-            site_name = _clean_meta_text(site_match.group(1)) if site_match else urlparse(current_url).hostname
-
-            return LinkPreviewResponse(
-                url=clean_url,
-                title=title,
-                description=description,
-                image=image,
-                site_name=site_name,
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        return LinkPreviewResponse(url=clean_url)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "URL is invalid or uses a private host")
+    return LinkPreviewResponse(url=clean_url)
 
 
 @router.delete(
@@ -1451,6 +1302,44 @@ def remove_or_leave_channel_member(
 # Phases 2–4: Workspace Search, Group Conversations, and Pinning Endpoints
 # ==============================================================================
 
+_RAW_CONV_ID_RE = re.compile(
+    r"^(?:dm:|gdm:)|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+
+
+def _profile_label(profile: dict | None) -> str | None:
+    if not profile:
+        return None
+    display = str(profile.get("display_name") or "").strip()
+    if display and not _RAW_CONV_ID_RE.match(display):
+        return display
+    email = str(profile.get("email") or "").strip()
+    if "@" in email:
+        local = email.split("@", 1)[0].strip()
+        if local and not _RAW_CONV_ID_RE.match(local):
+            return local
+    return None
+
+
+def _resolve_dm_label(conv: dict, participant_profiles: list[dict], caller_id: str) -> str:
+    topic = str(conv.get("topic") or "").strip()
+    if topic and not _RAW_CONV_ID_RE.match(topic):
+        return topic
+
+    others = [p for p in participant_profiles if str(p.get("id") or "") != str(caller_id)]
+    names = [name for p in others if (name := _profile_label(p))]
+    if names:
+        return ", ".join(names)
+
+    raw_name = str(conv.get("name") or "").strip()
+    if raw_name and not _RAW_CONV_ID_RE.match(raw_name):
+        return raw_name
+
+    is_group = len(others) > 1 or raw_name.lower().startswith("gdm:")
+    return "Group Conversation" if is_group else "Direct Message"
+
+
 def _get_conversation_or_404(db, conversation_id: UUID, caller_id: UUID) -> tuple[dict, UUID, str, bool]:
     """Retrieve conversation (channel or DM) and enforce workspace membership & privacy checks."""
     c_resp = db.table("conversations").select("*").eq("id", str(conversation_id)).execute()
@@ -1520,7 +1409,7 @@ def search_workspace_messages(
         # All public channels in this workspace
         pub_resp = (
             db.table("conversations")
-            .select("id, name, type, is_private")
+            .select("id, name, topic, type, is_private")
             .eq("workspace_id", ws_id_str)
             .eq("type", "channel")
             .eq("is_private", False)
@@ -1540,7 +1429,7 @@ def search_workspace_messages(
         if member_conv_ids:
             p_resp = (
                 db.table("conversations")
-                .select("id, name, type, is_private")
+                .select("id, name, topic, type, is_private")
                 .eq("workspace_id", ws_id_str)
                 .in_("id", member_conv_ids)
                 .execute()
@@ -1583,13 +1472,54 @@ def search_workspace_messages(
         for p in (prof_resp.data or []):
             prof_map[p["id"]] = p
 
+    # Resolve readable DM/group conversation names for search results
+    dm_conv_ids = [
+        cid for cid, c in conv_map.items()
+        if c.get("type") == "dm"
+        and (
+            not str(c.get("topic") or "").strip()
+            or _RAW_CONV_ID_RE.match(str(c.get("topic") or "").strip())
+        )
+    ]
+    dm_profiles_by_conv: dict[str, list[dict]] = {}
+    if dm_conv_ids:
+        dm_m_resp = (
+            db.table("conversation_members")
+            .select("conversation_id, user_id")
+            .in_("conversation_id", dm_conv_ids)
+            .execute()
+        )
+        dm_member_rows = dm_m_resp.data or []
+        dm_user_ids = list({str(r["user_id"]) for r in dm_member_rows if r.get("user_id")})
+        dm_prof_map: dict[str, dict] = {}
+        if dm_user_ids:
+            dm_p_resp = (
+                db.table("profiles")
+                .select("id, display_name, email")
+                .in_("id", dm_user_ids)
+                .execute()
+            )
+            for row in (dm_p_resp.data or []):
+                dm_prof_map[str(row["id"])] = row
+        for row in dm_member_rows:
+            cid_key = str(row["conversation_id"])
+            uid_key = str(row["user_id"])
+            if uid_key in dm_prof_map:
+                dm_profiles_by_conv.setdefault(cid_key, []).append(dm_prof_map[uid_key])
+            else:
+                dm_profiles_by_conv.setdefault(cid_key, []).append({"id": uid_key})
+
     results = []
     for m in raw_msgs:
         cid = str(m["conversation_id"])
         conv_info = conv_map.get(cid, {})
         sender_info = prof_map.get(m["sender_id"], {})
         s_name = sender_info.get("display_name") or (sender_info.get("email", "").split("@")[0] if sender_info.get("email") else "User")
-        c_name = conv_info.get("name") or ("Direct Message" if conv_info.get("type") == "dm" else "channel")
+        if conv_info.get("type") == "dm":
+            c_name = _resolve_dm_label(conv_info, dm_profiles_by_conv.get(cid, []), caller_id_str)
+        else:
+            raw_chan_name = str(conv_info.get("name") or "").strip()
+            c_name = raw_chan_name if raw_chan_name and not _RAW_CONV_ID_RE.match(raw_chan_name) else "channel"
         results.append(
             ChatMessageSearchResult(
                 id=UUID(m["id"]),
@@ -1607,6 +1537,12 @@ def search_workspace_messages(
     return results
 
 
+def _canonical_group_participant_key(participant_ids: list[str]) -> str:
+    """Build deterministic canonical key from sorted, unique lowercase participant IDs."""
+    sorted_ids = sorted({str(uid).strip().lower() for uid in participant_ids if str(uid).strip()})
+    return "gdm:" + ":".join(sorted_ids)
+
+
 @router.post(
     "/workspaces/{workspace_id}/group-conversations",
     response_model=GroupConversationResponse,
@@ -1618,14 +1554,14 @@ def create_group_conversation(
     payload: CreateGroupConversationRequest,
     user: CurrentUser = Depends(get_current_user),
 ) -> GroupConversationResponse:
-    """Create a private group direct message conversation between 3+ workspace members."""
-    from uuid import uuid4
+    """Atomically get or create a private group DM between 3+ workspace members via DB RPC."""
     require_role(workspace_id, WORKSPACE_ROLES, user)
     db = get_supabase_client()
     ws_id_str = str(workspace_id)
+    caller_id_str = str(user.id).lower()
 
-    # Clean & deduplicate participant IDs, ensuring caller is included
-    all_member_ids = list({str(user.id)} | {str(pid) for pid in payload.participant_ids})
+    # Clean, deduplicate, and sort participant IDs canonically, ensuring caller is included
+    all_member_ids = sorted({caller_id_str} | {str(pid).lower() for pid in payload.participant_ids})
     if len(all_member_ids) < 3:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1640,54 +1576,88 @@ def create_group_conversation(
         .in_("user_id", all_member_ids)
         .execute()
     )
-    valid_members = {r["user_id"] for r in (wm_resp.data or [])}
+    valid_members = {str(r["user_id"]).lower() for r in (wm_resp.data or [])}
     missing_members = set(all_member_ids) - valid_members
     if missing_members:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Some participants are not members of this workspace: {list(missing_members)}",
+            detail=f"Some participants are not members of this workspace: {sorted(missing_members)}",
         )
 
-    group_name = f"gdm:{uuid4().hex[:16]}"
+    # Custom name is stored on topic only; deduplication relies strictly on sorted participant set
     custom_topic = payload.name.strip() if payload.name and payload.name.strip() else None
 
-    # Insert conversation
-    c_resp = (
-        db.table("conversations")
-        .insert({
-            "workspace_id": ws_id_str,
-            "type": "dm",
-            "name": group_name,
-            "topic": custom_topic,
-            "is_private": True,
-            "created_by": str(user.id),
-        })
-        .execute()
-    )
-    if not c_resp.data:
+    try:
+        rpc_resp = db.rpc(
+            "service_get_or_create_group_dm_conversation",
+            {
+                "p_workspace_id": ws_id_str,
+                "p_creator_id": caller_id_str,
+                "p_participant_ids": all_member_ids,
+                "p_custom_name": custom_topic,
+            },
+        ).execute()
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "service_get_or_create_group_dm_conversation" in msg and (
+            "pgrst202" in msg or "42883" in msg or "could not find" in msg or "does not exist" in msg
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Atomic group DM creation requires the latest database migration to be applied.",
+            ) from exc
+        if "not members of this workspace" in msg or "at least 2 other workspace members" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        if "unauthorized" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Unauthorized for workspace",
+            ) from exc
+        logger.error("create_group_conversation RPC failed for workspace %s: %s", ws_id_str, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create group conversation",
+        ) from exc
+
+    rpc_payload = rpc_resp.data
+    if isinstance(rpc_payload, list):
+        rpc_payload = rpc_payload[0] if rpc_payload else None
+    if not isinstance(rpc_payload, dict) or not rpc_payload.get("id"):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create group conversation",
         )
-    new_conv = c_resp.data[0]
-    conv_id = new_conv["id"]
 
-    # Insert all conversation members
-    member_rows = [
-        {"conversation_id": conv_id, "user_id": uid}
-        for uid in all_member_ids
+    conv_id = str(rpc_payload["id"])
+    resolved_member_ids = [
+        str(uid).lower()
+        for uid in (rpc_payload.get("participant_ids") or all_member_ids)
     ]
-    db.table("conversation_members").insert(member_rows).execute()
+
+    p_resp = (
+        db.table("profiles")
+        .select("id, display_name, email")
+        .in_("id", resolved_member_ids)
+        .execute()
+    )
+    resolved_name = _resolve_dm_label(
+        {"topic": rpc_payload.get("topic"), "name": rpc_payload.get("name")},
+        p_resp.data or [],
+        caller_id_str,
+    )
 
     return GroupConversationResponse(
         id=UUID(conv_id),
         workspace_id=workspace_id,
         type="dm",
-        name=custom_topic or group_name,
+        name=resolved_name,
         is_private=True,
-        participant_ids=[UUID(uid) for uid in all_member_ids],
-        created_by=user.id,
-        created_at=new_conv["created_at"],
+        participant_ids=[UUID(uid) for uid in resolved_member_ids],
+        created_by=UUID(str(rpc_payload.get("created_by") or user.id)),
+        created_at=rpc_payload["created_at"],
     )
 
 
