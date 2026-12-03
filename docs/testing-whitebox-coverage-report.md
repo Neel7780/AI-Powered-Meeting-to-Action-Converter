@@ -1,8 +1,8 @@
 # White-Box Testing & Coverage Verification Report — ActionPulse
 
-**Project:** AI-Powered Meeting-to-Action Converter (**ActionPulse**)  
-**Course:** IT314 — Software Engineering (Agile / SCRUM)  
-**Branch:** `test/achieve-100-coverage` *(verified against the integrated chat and Calendar changes)*  
+**Project:** AI-Powered Meeting-to-Action Converter (**ActionPulse**)
+**Course:** IT314 — Software Engineering (Agile / SCRUM)
+**Branch:** `test/achieve-100-coverage` *(verified against the integrated chat and Calendar changes)*
 
 ---
 

@@ -1254,4 +1254,3 @@ class TestSlackIdentityEventsAgentInteractionsAndWorkerWhiteBox:
             assert _deliver_outbox_item(db_amc, {"id": "o10", "workspace_id": "w1", "event_type": "all_meeting_tasks_completed", "entity_id": "m1"}) == "skipped"
             db_amc.table.side_effect = lambda n: _q([{"id": "m1", "visibility": "workspace"}]) if n == "meetings" else _q([{"id": "t1", "status": "todo"}])
             assert _deliver_outbox_item(db_amc, {"id": "o11", "workspace_id": "w1", "event_type": "all_meeting_tasks_completed", "entity_id": "m1"}) == "skipped"
-

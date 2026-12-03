@@ -108,4 +108,3 @@ class TestToUtc:
     def test_to_utc_overflow_returns_none(self):
         # Year 9999-12-31 23:59:59 in America/New_York (UTC-5) overflows datetime.max on astimezone(UTC)
         assert to_utc("9999-12-31", "23:59:59", "America/New_York") is None
-

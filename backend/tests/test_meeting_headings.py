@@ -197,4 +197,3 @@ def test_title_service_whitebox_all_branches():
         llm_heading="Meeting",
         canonical_text="Alice: Coordinate database sharding rollout plan",
     ) == "Coordinate database sharding rollout plan"
-
