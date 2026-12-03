@@ -262,7 +262,11 @@ globalThis.runActionPulseMeeting = (provider) => {
   function watchCaptions() {
     if (state?.phase !== "capturing") return;
     const captions = visibleCaptions();
-    if (captions === container) return;
+    if (captions === container) {
+      // Meet can populate its participant tiles after the caption has already appeared.
+      if (provider.trackCaptionTurns) collectCaptions();
+      return;
+    }
     const firstAttachment = captionSnapshots === null;
     stopCaptions();
     if (!captions) return;
@@ -271,7 +275,7 @@ globalThis.runActionPulseMeeting = (provider) => {
     observer = new MutationObserver(() => collectCaptions());
     observer.observe(container, {
       childList: true, subtree: true, characterData: true,
-      attributes: true, attributeFilter: ["data-sender-name"],
+      attributes: true, attributeFilter: ["data-sender-name", ...(provider.captionIdentityAttributes || [])],
     });
     // Captions that are already on screen when consent is given belong to the prior conversation.
     collectCaptions(firstAttachment && !state.cueCount && captions === preCaptureContainer);
