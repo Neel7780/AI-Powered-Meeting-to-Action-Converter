@@ -704,7 +704,7 @@ def test_submit_transcript_unsupported_file_extension():
              patch("app.api.meetings.get_supabase_client", return_value=db):
             resp = client.post(
                 f"/api/meetings/{meeting_id}/transcript",
-                files={"file": ("notes.pdf", b"%PDF-1.4...", "application/pdf")}
+                files={"file": ("notes.xlsx", b"PK\x03\x04...", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
             )
             assert resp.status_code == 422
             assert "unsupported file format" in resp.json()["detail"].lower()

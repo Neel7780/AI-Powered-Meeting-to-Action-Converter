@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app.parsers.clean import TranscriptParseError, clean_text
 from app.parsers.docx import parse_docx
+from app.parsers.pdf import parse_pdf
 from app.parsers.srt import parse_srt
 from app.parsers.text import Segment, parse_text
 from app.parsers.vtt import parse_vtt
@@ -28,7 +29,7 @@ def parse_transcript(filename: str | None, data: bytes | str) -> list[Segment]:
     """
     Dispatcher that selects the appropriate parser based on file extension.
     - filename=None or empty string implies pasted text (.txt parser).
-    - Supported extensions: .txt, .vtt, .srt, .docx (case-insensitive).
+    - Supported extensions: .txt, .vtt, .srt, .docx, .pdf (case-insensitive).
     - Raises TranscriptParseError on unsupported extension or empty segments.
     """
     if not filename:
@@ -43,9 +44,11 @@ def parse_transcript(filename: str | None, data: bytes | str) -> list[Segment]:
             segments = parse_srt(data)
         elif ext == ".docx":
             segments = parse_docx(data)
+        elif ext == ".pdf":
+            segments = parse_pdf(data)
         else:
             raise TranscriptParseError(
-                f"Unsupported file format '{ext}'. Allowed extensions: .txt, .vtt, .srt, .docx"
+                f"Unsupported file format '{ext}'. Allowed extensions: .txt, .vtt, .srt, .docx, .pdf"
             )
 
     if not segments:
@@ -62,6 +65,7 @@ __all__ = [
     "parse_vtt",
     "parse_srt",
     "parse_docx",
+    "parse_pdf",
     "parse_transcript",
     "to_canonical_text",
 ]
