@@ -3,6 +3,7 @@ import { NavLink } from "react-router-dom";
 const tabs = [
   { label: "General", to: "/settings/workspace" },
   { label: "GitHub Integration", to: "/settings/github" },
+  { label: "Slack Integration", to: "/settings/slack" },
   { label: "Team & Roles", to: "/team" },
 ];
 

@@ -26,9 +26,14 @@ def mock_user_member():
     return CurrentUser(id=uuid4(), email="member@actionpulse.io")
 
 
+@pytest.mark.parametrize(("visibility", "allowed_roles"), [
+    ("admins", {"owner", "admin"}),
+    ("organisers", {"owner", "admin", "organiser"}),
+    ("members", {"owner", "admin", "organiser", "member"}),
+])
 @pytest.mark.parametrize("role", ["organiser", "admin", "owner", "member"])
-def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(role):
-    """Workspace members see blocker names, while managers also receive scorecards."""
+def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(visibility, allowed_roles, role):
+    """All workspace members see blocker names, while the setting controls access to scorecards."""
     app.dependency_overrides[get_current_user] = mock_user_admin
     ws_id = str(uuid4())
     user_id_1 = str(uuid4())
@@ -118,7 +123,10 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
 
         def mock_table(name: str):
             table_mock = table_mocks.setdefault(name, MagicMock())
-            if name == "tasks":
+            if name == "workspaces":
+                query = table_mock.select.return_value.eq.return_value
+                query.execute.return_value.data = [{"employee_performance_visibility": visibility}]
+            elif name == "tasks":
                 query = table_mock.select.return_value.eq.return_value.in_.return_value.gte.return_value
                 query.order.return_value.range.return_value.execute.return_value.data = tasks_mock_data
                 lookup = table_mock.select.return_value.eq.return_value.in_.return_value
@@ -144,6 +152,7 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
 
         resp = client.get(f"/api/workspaces/{ws_id}/analytics?timeframe=30d")
         assert resp.status_code == 200
+        assert resp.headers["Cache-Control"] == "private, no-store"
         data = resp.json()
 
         # Check KPIs
@@ -162,13 +171,12 @@ def test_get_analytics_returns_blocker_names_and_restricts_member_evaluations(ro
         assert datetime.fromisoformat(blocked_item["blocked_by_deadline_utc"]) == prerequisite_deadline
         assert blocked_item["assignee_name"] == "Bob Tester"
         table_mocks["tasks"].select.return_value.eq.return_value.in_.assert_any_call("id", ["earlier-task"])
-        if role == "member":
+        if role not in allowed_roles:
             assert data["member_evaluations"] is None
             table_mocks["profiles"].select.assert_called_once_with("id, display_name")
             table_mocks["profiles"].select.return_value.in_.assert_called_once_with("id", [user_id_2])
 
-    if role != "member":
-        # Check manager-only member evaluations
+    if role in allowed_roles:
         assert data["member_evaluations"] is not None
         assert len(data["member_evaluations"]) == 2
 
@@ -195,9 +203,9 @@ def test_get_analytics_as_member_restricts_employee_evaluations():
 
         def mock_table(name: str):
             table_mock = MagicMock()
-            if name == "tasks":
-                t_mock = table_mock.select.return_value.eq.return_value.in_.return_value.gte.return_value
-                t_mock.order.return_value.range.return_value.execute.return_value.data = []
+            if name == "workspaces":
+                query = table_mock.select.return_value.eq.return_value
+                query.execute.return_value.data = []
             elif name == "meetings":
                 m_mock = table_mock.select.return_value.eq.return_value.order.return_value.range.return_value
                 m_mock.execute.return_value = MagicMock(data=[])
@@ -267,8 +275,10 @@ def test_get_analytics_scopes_paginated_tasks_and_recent_meetings(access):
     with patch.dict(app.dependency_overrides, {get_current_user: lambda: caller}), \
          patch("app.api.analytics.require_role", return_value="member"), \
          patch("app.api.analytics.get_supabase_client") as mock_db_getter:
-        tables = {name: MagicMock() for name in ("tasks", "meetings", "meeting_participants")}
+        tables = {name: MagicMock() for name in ("tasks", "meetings", "meeting_participants", "workspaces")}
         mock_db_getter.return_value.table.side_effect = tables.__getitem__
+        visibility_query = tables["workspaces"].select.return_value.eq.return_value
+        visibility_query.execute.return_value.data = [{"employee_performance_visibility": "organisers"}]
         meeting_query = tables["meetings"].select.return_value.eq.return_value
         meeting_query.order.return_value = paged_query([public, private])
         meeting_query.eq.return_value.order.return_value = paged_query([private])

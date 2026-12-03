@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from html import unescape
 
 from app.parsers.clean import TranscriptParseError, clean_text
 from app.parsers.text import SPEAKER_PATTERN, Segment
@@ -118,11 +119,11 @@ def parse_vtt(data: bytes | str) -> list[Segment]:
         speaker: str | None = None
         v_match = VOICE_TAG_PATTERN.search(raw_cue_text)
         if v_match:
-            speaker = v_match.group(1).strip()
+            speaker = unescape(v_match.group(1)).strip()
             raw_cue_text = raw_cue_text[:v_match.start()] + v_match.group(2) + raw_cue_text[v_match.end():]
 
         # Strip remaining HTML/VTT tags
-        clean_cue_text = TAG_STRIP_PATTERN.sub("", raw_cue_text).strip()
+        clean_cue_text = unescape(TAG_STRIP_PATTERN.sub("", raw_cue_text)).strip()
 
         # Fallback to 'Speaker: Text' if no voice tag
         if not speaker:

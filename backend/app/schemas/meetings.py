@@ -1,10 +1,10 @@
 """Pydantic schemas for Meetings API (BE-4)."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class CreateMeetingRequest(BaseModel):
@@ -242,12 +242,24 @@ class ManualTaskCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=500, description="Task title (1-500 chars)")
     description: str | None = Field(None, description="Task description or meeting context")
     assignee_user_id: UUID | None = Field(None, description="UUID of primary workspace assignee")
+    execution_type: Literal["human", "agent"] = "human"
+    github_repository_id: int | None = Field(
+        default=None, gt=0, le=2**53 - 1, description="Optional connected GitHub repository ID for AI agent tasks"
+    )
     priority: str = Field(default="normal", description="Task priority: low, normal, high, urgent")
     deadline_utc: datetime | None = Field(None, description="Task deadline in UTC")
     source_excerpt: str | None = Field(
-        default="Manual task assignment (No-AI mode)", 
+        default="Manual task assignment",
         description="Source excerpt or context linking to discussion"
     )
+
+    @model_validator(mode="after")
+    def validate_agent_fields(self):
+        if self.execution_type == "agent" and self.assignee_user_id is not None:
+            raise ValueError("AI agent tasks cannot have a human assignee_user_id")
+        if self.github_repository_id is not None and self.execution_type == "human":
+            raise ValueError("Human tasks cannot set github_repository_id")
+        return self
 
 
 class ManualTaskResponse(BaseModel):
@@ -264,6 +276,8 @@ class ManualTaskResponse(BaseModel):
     assignee_user_id: UUID | None = None
     assignee_name: str | None = None
     assignee_email: str | None = None
+    execution_type: Literal["human", "agent"] = "human"
+    github_repository_id: int | None = None
     created_at: datetime
 
 

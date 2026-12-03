@@ -102,12 +102,22 @@ def is_caption_ui_noise(speaker: str, text: str) -> bool:
 def deduplicate_caption_segments(raw_segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drop UI noise and merge progressive/overlapping revisions while preserving distinct topics."""
     cleaned: list[dict[str, Any]] = []
+    names_by_turn: dict[Any, set[str]] = {}
+    for seg in raw_segments:
+        cue_id = seg.get("cue_id")
+        name = _normalize_ws(seg.get("speaker") or "")
+        if cue_id and name and name.casefold() != "speaker" and not is_caption_ui_noise(name, seg.get("text") or ""):
+            names_by_turn.setdefault(cue_id, set()).add(name)
 
     for idx, seg in enumerate(raw_segments):
         speaker = _normalize_ws(seg.get("speaker") or "Speaker") or "Speaker"
         text = _normalize_ws(seg.get("text") or "")
+        cue_id = seg.get("cue_id")
         if is_caption_ui_noise(speaker, text):
             continue
+        turn_names = names_by_turn.get(cue_id)
+        if speaker.casefold() == "speaker" and turn_names and len(turn_names) == 1:
+            speaker = next(iter(turn_names))
 
         start_ms = seg.get("start_ms")
         if start_ms is None:
@@ -120,6 +130,8 @@ def deduplicate_caption_segments(raw_segments: list[dict[str, Any]]) -> list[dic
         floor = max(0, len(cleaned) - 2)
         for j in range(len(cleaned) - 1, floor - 1, -1):
             cand = cleaned[j]
+            if cue_id is not None and cand.get("cue_id") != cue_id:
+                continue
             if cand["speaker"].lower() != speaker.lower():
                 continue
             if abs(start_ms - cand["start_ms"]) <= 30000:
@@ -189,6 +201,7 @@ def deduplicate_caption_segments(raw_segments: list[dict[str, Any]]) -> list[dic
                     "text": trimmed_text,
                     "start_ms": start_ms,
                     "end_ms": end_ms,
+                    **({"cue_id": cue_id} if cue_id is not None else {}),
                 })
                 continue
 
@@ -197,6 +210,7 @@ def deduplicate_caption_segments(raw_segments: list[dict[str, Any]]) -> list[dic
             "text": text,
             "start_ms": start_ms,
             "end_ms": end_ms,
+            **({"cue_id": cue_id} if cue_id is not None else {}),
         })
 
     return cleaned

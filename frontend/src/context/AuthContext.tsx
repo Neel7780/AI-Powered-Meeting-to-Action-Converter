@@ -6,8 +6,11 @@ import {
   type ReactNode,
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
+import { isAuthApiError } from "@supabase/supabase-js";
 import { signupConfirmationUrl } from "../lib/authRedirects";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
+
+type SignupOutcome = "signed-in" | "confirmation-required" | "already-registered";
 
 interface AuthContextType {
   user: User | null;
@@ -18,7 +21,7 @@ interface AuthContextType {
     email: string,
     password: string,
     displayName: string
-  ) => Promise<Session | null>;
+  ) => Promise<SignupOutcome>;
   signOut: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -123,7 +126,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
     email: string,
     password: string,
     displayName: string
-  ) => {
+  ): Promise<SignupOutcome> => {
+    if (user) return "signed-in";
+
+    const current = await supabase.auth.getSession();
+    if (current.error) throw current.error;
+    if (current.data.session) return "signed-in";
+
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(),
       password,
@@ -136,10 +145,22 @@ export function AuthProvider({ children }: AuthProviderProps) {
     });
 
     if (error) {
+      if (
+        isAuthApiError(error) &&
+        (error.code === "user_already_exists" ||
+          error.code === "email_exists" ||
+          error.message === "User already registered")
+      ) {
+        return "already-registered";
+      }
       throw error;
     }
 
-    return data.session;
+    if (data.session) return "signed-in";
+    // Supabase can return an obfuscated user with no identities for confirmed accounts.
+    return data.user?.identities?.length === 0
+      ? "already-registered"
+      : "confirmation-required";
   };
 
   const signOut = async () => {

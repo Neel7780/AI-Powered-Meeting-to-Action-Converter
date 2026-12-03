@@ -1,156 +1,125 @@
 # Non-Functional Testing Report — ActionPulse
 
-**Course:** IT314: Software Engineering (Autumn 2026–27)  
-**Project:** AI-Powered Meeting-to-Action Converter (ActionPulse)  
-**Team:** Group 10  
-**Reference Framework:** *Non-Functional Testing* (Prof. Saurabh Tiwari, DA-IICT) & Project SRS (`doc/refined.md`)  
-**Repository Commit Baseline:** `db12453` (`main`)
+- **Course:** IT314 Software Engineering, Autumn 2026–27
+- **Project:** AI-Powered Meeting-to-Action Converter (ActionPulse), Group 10
+- **Verification date:** 3 December 2026 (IST)
+- **Repository baseline:** `9ce7515`
+- **References:** IT314 class slides, *38. NF Testing* (`ref/38. NF Testing.pdf` in the course materials), [SRS](refined.md), and [Final Project Specification §8.2](FINAL_PROJECT_SPEC.md#82-non-functional-targets)
 
----
+## 1. Executive summary
 
-## 1. Executive Summary
+Both public deployments returned HTTP 200. The Render health endpoint reported a connected database. A deployment security finding remains open, with details shared privately with the project owner. Production authentication and authorization need to be rechecked after remediation.
 
-This document presents the **Non-Functional Testing (NFT) Report** for **ActionPulse**, an AI-powered meeting-to-action converter built on a zero-budget cloud architecture (**React + Vite** on Vercel Hobby, **FastAPI** on Render Free, and **PostgreSQL / Auth / Realtime** on Supabase Free, with **Amazon Bedrock / Google Gemini** for LLM extraction).
+The current backend suite recorded **561 passed, 5 skipped** in 7.10 s, with **92.03% coverage of parsers and utilities** against the CI gate of 80%. The five skips cover two live Bedrock checks and three live Supabase RLS checks. The frontend production build and both suites invoked by `npm test` passed under Node.js 24.
 
-While functional testing verifies *what* the system does, non-functional testing verifies *how well* the system behaves under constraints of **performance, load/stress, volume, security, reliability/availability, robustness, compatibility, configuration, and usability**.
+Apache JMeter exercised the local FastAPI workspace statistics, velocity, and analytics routes with synthetic data. Section 4 gives the measured timings and the scope of the evidence. Production capacity, real-model extraction latency and quality, and demo-week availability remain open.
 
-### Observed Automated Test Baseline (`db12453`)
-- **Backend Automated Suite (`pytest tests -q`):** **`491 passed, 4 skipped, 0 failed`** (executed in `11.91s`; the 4 skipped tests require live external credentials such as `SUPABASE_ANON_KEY` or live LLM API keys).
-- **CI Quality Gates (`.github/workflows/ci.yml`):** Automated `ruff` linting, `pytest --cov=app/parsers --cov=app/utils --cov-fail-under=80`, `verify_compliance.py` architectural compliance audit, and `gitleaks` secret scanning on every push/PR to `main`.
+## 2. NFR classification and traceability
 
----
+Slides 17–19 classify requirements as product, organizational, and external, and distinguish a general goal from a measurable criterion. The SRS supplies the thresholds below.
 
-## 2. NFR Classification & Project Traceability
+| Type | ID | Requirement and acceptance criterion | Verification status |
+| --- | --- | --- | --- |
+| Product | NFR-01 | Warm end-to-end extraction p95 ≤ 45 s for a 30-minute transcript (~4,500 words), with asynchronous processing shown in the UI. | **Partial.** The offline integration suite verifies `202` acceptance and result persistence. Measure from submission to ready/failed in a live-provider benchmark. |
+| Product | NFR-02 | English extraction precision ≥ 85% and recall ≥ 80% on 50 labelled transcripts. | **Pending.** Existing extraction fixtures cover validation and refinement. |
+| Product | NFR-03 | Assignee accuracy ≥ 80% when assignments are explicit. | **Pending.** Tests confirm unresolved owners remain unassigned and flagged. A labelled owner benchmark is outstanding. |
+| Product | NFR-04 | Hinglish precision and recall ≥ 70% on 25 labelled transcripts. | **Pending.** Record the provider and model used. The SRS names Sarvam/Gemini while the current backend offers Bedrock/Gemini. |
+| Organizational | NFR-05 | Estimated extraction cost ≤ ₹5 ($0.06) across 100 benchmark runs, with ₹0 actual project spend. | **Pending.** Token logging exists. Estimate cost from logged usage and provider pricing, then confirm billed spend separately. |
+| Organizational | NFR-06 | Stay within the specified free-tier allowances, with a DB-backed keep-alive every 10–14 min. | **Partial.** Deployment configuration and a successful live health probe were checked. Quota usage and scheduler history require dashboard evidence. |
+| Product | NFR-07 | Retry notification failures after +1, +5, and +15 min, with idempotency. | **Gap.** Duplicate prevention is covered. The assignment email failure path stores a +1 min `next_attempt_at`. Review found no matching consumer for that schedule or evidence of the +5/+15 min retry stages. |
+| External | NFR-08 | Keep privileged secrets out of client code and Git, delegate password hashing to Supabase Auth, and protect integration tokens as specified. | **Open.** CI defines a Gitleaks job. The frontend key check logs an error for a service-role JWT. Live secret scan, deployed key settings, token storage compliance, and the Render environment finding remain open. |
+| Product | NFR-09 | At least 95% of assignment notifications dispatched within 2 min of approval. | **Pending.** Compare approval and send timestamps using `notifications.sent_at` and a defined denominator for eligible assignments. |
+| Product | NFR-10 | At most three reminder/overdue nudges per user per day, with excess merged into a daily digest. | **Gap.** Individual reminder paths have tests. Review found no shared daily cap/digest in those paths. |
+| Product | NFR-11 | Primary flows usable at 375 px and above, tap targets ≥ 44 px, Lighthouse Accessibility ≥ 90, and current Chrome, Firefox, Edge, and Safari support. | **Partial.** See the browser evidence in §5. |
+| Product | NFR-12 | At least 99% of scheduled keep-alive checks succeed between 09:00 and 19:00 IST during demo weeks. | **Pending.** Calculate this from the full monitoring history. |
+| External | CR-01 | Require AI consent and human approval before AI-extracted tasks are published. | **Pass, offline.** Consent, No-AI rejection, review, and task publication are exercised in the existing integration tests. |
 
-Following the standard NFR taxonomy (Product, Organizational, and External requirements), the requirements in `doc/refined.md` map to automated checks, manual checks, and planned benchmarks. The targets below come from the SRS. Test evidence and pending measurements are recorded in Sections 4 and 6.
+The final project specification also defines review efficiency (10 items in under 2 min), board performance (100 concurrent users, p95 ≤ 800 ms, 5,000 tasks/workspace), additional security targets, and retention. Those targets lack acceptance evidence in this run.
 
-| Category | Requirement ID | Name | Target / Constraint (`doc/refined.md`) | Verification Mechanism |
-| :--- | :--- | :--- | :--- | :--- |
-| **Product** | **NFR-01** | Processing Latency | `<= 45s` (p95) for a 30-min (~4,500-word) transcript; async `202` response + processing state | Async `/extract` endpoint (`202`), timer middleware, `test_extraction.py` |
-| **Product** | **NFR-02** | Extraction Quality (EN) | `>= 85%` precision and `>= 80%` recall on labelled English transcripts | Labelled-transcript benchmark (pending). Automated tests cover validation and refinement behavior. |
-| **Product** | **NFR-03** | Assignee Accuracy | `>= 80%` owner identification accuracy when explicit assignments exist | Labelled owner-accuracy benchmark (pending). `test_unknown_ref_clears_owner_keeps_name_and_flags` covers unresolved owners. |
-| **Product** | **NFR-04** | Hinglish / Indic Accuracy | `>= 70%` precision and recall on code-mixed / Hinglish transcripts | Code-mixed transcript benchmark (pending). The implementation supplies Bedrock and Gemini adapters. |
-| **Product** | **NFR-07** | Notification Backoff | Failed notifications retry at `+1m`, `+5m`, `+15m` with idempotency key | `test_email.py`, `test_e2e_sqlite.py` (no duplicate sends) |
-| **Product** | **NFR-09** | Notification Latency | `>= 95%` of assignment notifications dispatched within 2 minutes of approval | `notification_attempts` timestamps & `notify_tasks_assigned` |
-| **Product** | **NFR-10** | Notification Fatigue | Max 3 reminder/overdue nudges per user per day; excess merged into daily digest | Reminder scheduler unit tests (`test_email.py`, `test_internal.py`) |
-| **Product** | **NFR-11** | Usability & Accessibility | Usable at `>= 375px` viewport, `>= 44px` tap targets, Lighthouse `>= 90`, Chrome/Firefox/Edge/Safari | Responsive Tailwind UI, keyboard/ARIA attributes, manual walkthrough |
-| **Product** | **NFR-12** | Availability | `>= 99%` keep-alive checks succeed 9 AM–7 PM IST during demo weeks | `GET /health` (`test_health.py`), `POST /internal/tick` (`test_internal.py`) |
-| **Organizational** | **NFR-05** | Cost Efficiency | Estimated extraction cost `<= ₹5.00 ($0.06)` per 30-min transcript; `₹0` actual spend | `llm_runs` token/cost logging (`test_e2e_sqlite.py`) |
-| **Organizational** | **NFR-06** | Zero-Budget Hosting | Operate within Supabase Free (500 MB DB, 50k MAU), Vercel Hobby, Render Free | `render.yaml`, `vercel.json`, keep-alive ping every 10–14 min |
-| **External** | **NFR-08** | Security & Secrets | Zero client-side/committed secrets; bcrypt auth (Supabase); Vault tokens | `gitleaks` in `.github/workflows/ci.yml`, `supabase.ts` service-role guard |
-| **External** | **CR-01** | Privacy & Consent | Explicit AI consent (`ai_processing`) + human review gate before task publishing | `test_no_ai_mode.py`, `test_e2e_sqlite.py` (`409` on No-AI extract) |
+## 3. Deployment smoke checks
 
----
+| Request | HTTP | Elapsed | Observed evidence |
+| --- | ---: | ---: | --- |
+| Vercel `GET /` | 200 | 543 ms | Returned the ActionPulse HTML entry point. |
+| Render `GET /health` | 200 | 335 ms | Returned `healthy`, database `connected`, and app version `0.1.0`. |
 
-## 3. Testability of Non-Functional Requirements (Goal vs. Verifiable NFR)
+Each URL received one read-only request. These timings describe those requests. The deployed Git revisions were unverified. The Render cold-start scenario and demo-window uptime are unmeasured. Render documents that Free services can spin down after 15 minutes without inbound traffic. [Render Free instance behavior](https://render.com/docs/free#spinning-down-on-idle)
 
-Vague quality goals cannot be objectively tested. Below is how ActionPulse translates qualitative goals into **verifiable non-functional requirements**:
+## 4. Performance, load, stress, and volume
 
-| Vague Goal (Untestable) | Verifiable Non-Functional Requirement (Testable) | Objective Pass Criterion |
-| :--- | :--- | :--- |
-| *"The system should be fast."* | **NFR-01:** Transcript extraction endpoint returns `202 Accepted` immediately and completes background extraction within `<= 45s` (p95) for ~4,500 words. | HTTP `202` and a non-blocking UI during processing. Measure p95 from submission to completion for warm backend runs and compare with 45 seconds. |
-| *"The system should be secure."* | **NFR-08 & FR-15:** Unauthenticated requests return `401`, cross-workspace queries return `0` rows via RLS, private meetings are hidden from non-participants, and `gitleaks` finds `0` secrets. | `test_rls.py`, `test_chat_security.py`, `test_velocity.py`, `test_cors.py`, and CI `gitleaks` pass. |
-| *"The system should be reliable."* | **NFR-07 & NFR-12:** `GET /health` reports DB status (`200`/`503`), `/internal/tick` degrades gracefully without `500`, and failed LLM calls mark `failed` and allow safe re-runs. | `test_health.py`, `test_internal.py`, and `test_failed_model_call_marks_meeting_failed_and_allows_rerun` pass. |
-| *"The system should be easy to use."* | **NFR-11:** Primary workflows work on `>= 375px` viewports, dense pages use isolated tab navigation, and errors expose actionable retry controls. | `/meetings/{id}` (`MeetingDetailsPage.tsx`) and `/velocity` (`SprintVelocityPage.tsx`) tab isolation & retry UI. |
+Slides 9–13 distinguish **performance** (response time and throughput), **load** (behavior as users or transactions increase), **stress** (behavior beyond capacity), and **volume** (behavior as stored data grows). Slide 30 names JMeter for the class load-testing demonstration. JMeter drives HTTP traffic and measures responses. Browser rendering, keyboard interaction, and visual checks use browser tooling. [Apache JMeter documentation](https://jmeter.apache.org/)
 
----
+### Setup and acceptance criteria
 
-## 4. Non-Functional Test Categories & Results
+- **Tool and environment.** Apache JMeter 5.6.3 on Java 17, CLI mode. JMeter and one Uvicorn process ran on the same host over loopback. FastAPI used an in-memory SQLite substitute for Supabase and one synthetic workspace identity for all virtual users. The load runs kept the fixture at 20 meetings and 200 tasks. The isolated volume run kept the 20 meetings and raised the task count to 5,000.
+- **Operational mix.** Each virtual user read workspace statistics, velocity, and all-time analytics in sequence with 200 ms before each request. Each route represented one third of this synthetic workload. Load, volume, and recovery stages used 20 iterations per user. The brief stress stage used five. A single iteration warmed each fixture first.
+- **Assertions.** Each response had to return HTTP 200 and the expected task count for workspace statistics and analytics, or the expected meeting count for velocity. A failed assertion counted as an error. The exploratory screening threshold was **p95 < 2,000 ms per route and < 1% failed samples per stage**. It is a local test threshold. The project separately specifies the 800 ms board target and the 45 s extraction target.
+- **Deployment scope.** Concurrent traffic stayed on localhost. Vercel permits deployment load testing only on Enterprise plans under its stated policy. [Vercel load testing policy](https://vercel.com/kb/guide/what-s-vercel-s-policy-regarding-load-testing-deployments)
 
-### 4.1 Performance Testing
-**Objective:** Verify processing speed, non-blocking asynchronous execution, and UI responsiveness.
-- **Asynchronous AI Extraction (`NFR-01`):** `POST /api/meetings/{id}/extract` immediately dispatches background processing and returns `202 Accepted` (`test_e2e_sqlite.py`), so clients can continue while extraction runs in the background.
-- **Database & API Scoping:** `GET /api/workspaces/{workspace_id}/velocity` performs targeted column projections and batch `IN` queries for private-meeting participants and task assignees (`backend/app/api/velocity.py`), avoiding N+1 query bottlenecks.
-- **Frontend Request Sequencing:** `SprintVelocityPage.tsx` uses a monotonic `requestSeqRef` guard so rapid workspace switches or meeting-pair changes discard stale responses without redundant UI thrashing.
-- **Result:** Automated tests verified asynchronous acceptance. End-to-end p95 timing remains pending.
+### JMeter results
 
-### 4.2 Load & Stress Testing
-**Objective:** Evaluate system behavior under concurrent users, increasing transaction loads, and free-tier resource limits (`NFR-06`).
-- **Keep-Alive & Spin-Down Mitigation:** The SRS calls for keep-alive checks to mitigate Render Free cold starts. `POST /internal/tick` (`backend/app/api/internal.py`) performs a lightweight `profiles` query and triggers scheduled reminders (`process_all_meeting_notifications`). Tested in `test_internal.py` to confirm `200` on healthy DB and graceful `degraded` response (not `500`) under DB timeout stress.
-- **Health Check Under Failure:** `GET /health` (`test_health.py`) returns `200 {"status": "healthy"}` when connected and `503 {"status": "unhealthy"}` on Postgres connection timeout.
-- **JMeter Load Test Plan (Pending):**
-  - **Target Host:** An isolated staging instance with seeded test data.
-  - **Thread Group:** 25–50 concurrent virtual users, 30s ramp-up, 5-minute steady state.
-  - **Samplers:** `GET /health`, `GET /api/workspaces/{id}/meetings`, `GET /api/workspaces/{id}/velocity`, `GET /api/workspaces/{id}/analytics`.
-  - **Assertions:** Response Code `200` (or `401` for unauthenticated negative test), Response Time `< 2000ms` (p95 on warm instance), Error Rate `< 1%`.
+| Stage | Users | Ramp (s) | Seeded tasks | Samples | p95 (ms), all routes | Requests/s | Errors | Local target |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Baseline | 1 | 1 | 200 | 60 | 18 | 4.7 | 0 | Pass |
+| Load | 10 | 5 | 200 | 600 | 28 | 35.0 | 0 | Pass |
+| Load | 25 | 5 | 200 | 1,500 | 162 | 76.1 | 0 | Pass |
+| High load | 50 | 2 | 200 | 3,000 | 426 | 113.4 | 0 | Pass |
+| After high load | 1 | 1 | 200 | 60 | 19 | 4.7 | 0 | Pass |
+| Volume | 1 | 1 | 5,000 | 60 | 156 | 3.3 | 0 | Pass |
+| Stress | 250 | 2 | 200 | 3,750 | 2,359 | 116.0 | 0 | Fail (p95) |
+| After stress | 1 | 1 | 200 | 60 | 20 | 4.7 | 0 | Pass |
 
-### 4.3 Volume Testing
-**Objective:** Verify system behavior with large transcripts, multi-meeting histories, and high task counts.
-- **Transcript Parser & Chunking:** `test_parsers.py` and `test_caption_cleaner.py` validate parsing of multi-segment transcripts (`.txt`, `.vtt`, `.srt`, `.docx`) and timestamp alignment.
-- **Audio Upload Constraints:** `test_audio.py` validates file type/size rejections and speaker diarization mapping (`SpeakerMapping.tsx`).
-- **Multi-Meeting Velocity & Kanban Data:** `SprintVelocityPage.tsx` and `backend/app/api/velocity.py` aggregate tasks across multiple meetings, computing trend histories and bounding chronic spillovers (`chronic_spillovers[:6]`) to bound the number of spillover rows shown.
-- **Result:** Parser, upload-validation, and multi-meeting aggregation tests passed. Maximum supported volume remains unmeasured.
+JMeter reported the total p95 across all samples and separate percentiles for each sampler. The pass criterion uses the individual route p95 values. [Sampler results (CSV)](testing/jmeter_results.csv) · [Raw JMeter and browser evidence (ZIP)](testing/actionpulse-nft-evidence.zip)
 
-### 4.4 Security Testing
-**Objective:** Protect against unauthorized access, cross-tenant data leaks, prompt injection, secret exposure, and CORS/header misconfigurations.
+At 250 users, throughput rose from 113.4 to 116.0 requests/s compared with 50 users, while aggregate p95 rose from 426 ms to 2,359 ms. All assertions still passed, but every route exceeded the 2,000 ms local p95 threshold. The following single-user run returned to 20 ms aggregate p95 with no errors. The test locates an overload condition for the combined local test environment. The exact saturation point and hosting capacity require separate measurement.
 
-| Security Control | Test File / Artifact | What Was Verified | Outcome |
-| :--- | :--- | :--- | :--- |
-| **Role-Based Access Control (RBAC)** | `test_review.py`, `test_workspaces.py`, `test_e2e_sqlite.py` | Non-organiser (`member`) attempting `POST .../approve` or workspace invite receives `403 Forbidden`. | **PASS** |
-| **Cross-Workspace RLS Isolation** | `test_rls.py` | User A querying User B's workspace via Supabase anon client receives `0` rows across `meetings` and `tasks`. | **SKIPPED** in the offline baseline. The live check requires configured Supabase test access. |
-| **Private-Meeting Visibility** | `test_velocity.py::test_get_sprint_velocity_private_meeting_visibility`, `test_meetings.py` | Workspace member without private-meeting access does not see private meetings, KPIs, trends, or `blocked_by_title` leaks; participant sees both public & private. | **PASS** |
-| **Workspace Chat Security** | `test_chat_security.py` | Enforces channel membership, DM privacy, and authorization boundaries across chat endpoints. | **PASS** |
-| **No-AI Mode Hard Blocking** | `test_no_ai_mode.py`, `test_e2e_sqlite.py` | When `ai_processing=false`, no consent row is created, `/extract` returns `409`, and the LLM is never invoked. | **PASS** |
-| **Prompt Injection Defense** | `test_e2e_sqlite.py`, `app/services/llm/prompt.py` | Automated fixtures exercise review and source-quote validation. The prompt tells the model to treat transcript text as untrusted. | **PASS** |
-| **Token Hashing & Internal Secrets** | `test_e2e_sqlite.py`, `test_internal.py` | Email invitation tokens are stored as SHA-256 hashes. `/internal/tick` rejects missing/invalid `X-Tick-Secret` with `401`. | **PASS** |
-| **CORS & Security Headers** | `test_cors.py`, `vercel.json` | The configured Vercel origin passes the automated preflight check; `https://evil.example` is rejected. `/github/callback` enforces `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. | **PASS** |
-| **Client-Side Key Guard & Secret Scan** | `frontend/src/lib/supabase.ts`, `.github/workflows/ci.yml` | Runtime guard detects accidental `service_role` JWT in `VITE_SUPABASE_ANON_KEY`. `gitleaks` scans full Git history on every CI run. | **PASS** |
+With one user and 5,000 tasks, workspace statistics and analytics returned the expected task count. Velocity returned all 20 expected meetings. Aggregate p95 rose from 18 ms to 156 ms. These results verify the named reads at this fixture size. The board workflow, Supabase pagination and RLS, and real transcript processing require separate tests.
 
-### 4.5 Stability, Reliability & Availability Testing (SRE)
-Following **John D. Musa's Software Reliability Engineering (SRE)** process:
+### Reproduce
 
-#### Operational Profile (`ActionPulse`)
-| Initiator | Primary Operations | Expected Frequency |
-| :--- | :--- | :--- |
-| **Meeting Organiser** | Create meeting, upload transcript/audio, trigger AI extract, review & approve actions | High (per meeting) |
-| **Team Member** | View Kanban board, update task status, view Sprint Velocity, use Workspace Chat | Very High (daily) |
-| **Chrome Extension** | Capture live meeting captions (Google Meet / Teams / Zoom) and sync to backend | Medium (per online call) |
-| **External Cron (`keep-alive`)** | Ping `GET /health` & `POST /internal/tick` every 10–14 minutes | Continuous (NFR-06, NFR-12) |
+Open the [JMeter test plan](testing/workspace_reads.jmx) in JMeter to inspect its three samplers and assertions. From the repository root, start the [fixture server](testing/serve_nft_fixture.py) using the backend's installed dependencies.
 
-#### Reliability & Recovery Verification
-- **Idempotent Notifications & Backoff (`NFR-07`, `NFR-10`):** `test_email.py` and `test_e2e_sqlite.py` verify that re-invoking `notify_tasks_assigned` sends **zero duplicate emails** and respects notification tracking rows.
-- **LLM Failure Recovery:** `test_failed_model_call_marks_meeting_failed_and_allows_rerun` verifies that if an LLM provider fails (e.g., rate limit/timeout), the meeting transitions cleanly to `failed`, logs failure details in `llm_runs` (`success = false`), and allows successful re-extraction afterward.
-- **Availability (`NFR-12`):** `GET /health` and `POST /internal/tick` provide health probes. The 99% demo-window target requires uptime history.
+```bash
+PYTHON_DOTENV_DISABLED=1 ENVIRONMENT=test backend/.venv/bin/python doc/testing/serve_nft_fixture.py --tasks 200
+```
 
-### 4.6 Robustness Testing (Exception Handling & Error Recovery)
-**Objective:** Verify graceful rejection of malformed inputs, database integrity enforcement, and clean UI error recovery.
-- **Input Validation (`422 Unprocessable Content`):** Verified across `test_audio.py`, `test_meetings.py`, `test_refinement.py`, `test_review.py`, `test_workspaces.py`, `test_auth.py`, `test_followup.py`, and `test_meeting_automation.py` (rejecting empty transcripts, invalid timezones, missing AI attestation, blank workspace names, unsupported file extensions).
-- **Database Constraint Integrity:** `test_e2e_sqlite.py` executes 8 intentional bad writes (unapproved item to task, mismatched `source_excerpt` trigger, duplicate task per item, invalid status/confidence) and confirms every invalid write is rejected by SQL CHECK/UNIQUE/FK/trigger constraints.
-- **Frontend Error Isolation:** `SprintVelocityPage.tsx` and `velocityApi.ts` distinguish a real request failure from an empty workspace—removing synthetic fallback data and surfacing a retryable `role="alert"` error card with a **Retry** action.
+In a second terminal, run JMeter in CLI mode. Use a fresh output directory and result file for each run.
 
-### 4.7 Compatibility & Data Conversion Testing
-**Objective:** Verify cross-platform compatibility, data format conversion, and external integrations.
-- **Transcript & Date Conversion:** `test_parsers.py` and `test_dates.py` (with `>= 80%` CI coverage gate) verify conversion of `.txt`, `.vtt`, `.srt`, and `.docx` transcripts and relative IST deadlines (e.g., `"by Wednesday"`) into UTC ISO timestamps.
-- **Export & External Sync:**
-  - `MeetingDiffSelector.tsx` exports formatted Markdown progress reports to clipboard.
-  - `test_calendar.py` verifies Google Calendar OAuth integration.
-  - `test_github.py` verifies GitHub App webhook & repository linking.
-- **Cross-Browser & Extension Compatibility:** Tailwind responsive layout (`>= 375px`), light/dark dashboard theme (`Dashboard.tsx`, `frontend/tests/meetingLightThemeAndTitles.test.ts`), and Chrome Extension adapters (`extension/content/meet.js`, `teams.js`, `zoom.js`). A manual browser and meeting-platform compatibility matrix remains pending.
+```bash
+jmeter -n -t doc/testing/workspace_reads.jmx \
+  -Jusers=25 -Jramp=5 -Jloops=20 -Jtasks=200 \
+  -l /tmp/actionpulse-25.jtl -j /tmp/actionpulse-25.log -e -o /tmp/actionpulse-25-report
+```
 
-### 4.8 Configuration & Back-to-Back Testing
-**Objective:** Verify behavior across different system configurations and environments.
-- **Dual LLM Provider Configuration (`LLM_PROVIDER_ALLOWLIST`):** `backend/app/core/config.py` and `render.yaml` support both `bedrock` (`amazon.nova-lite-v1:0`) and `gemini` (`gemini-3.1-flash-lite`) adapters (`test_bedrock.py`, `test_extraction.py`).
-- **Database Backend Parity (SQLite Twin vs. Supabase):** `tests/sqlite_supabase.py` mirrors Supabase migrations (`CHECK`, `UNIQUE`, `FOREIGN KEY`, and `validate_task_source` triggers) for deterministic offline CI testing.
-- **AI-Enabled vs. No-AI Mode:** Verified back-to-back in `test_no_ai_mode.py`.
+Use `-Jloops=1` with one user for warm-up, and the settings in the results table for measured runs. Restart the fixture with `--tasks 5000` for volume and set `-Jtasks=5000` to match. Review the CLI-generated dashboard for p95, throughput, and error rate. [JMeter CLI and dashboard documentation](https://jmeter.apache.org/usermanual/generating-dashboard.html)
 
-### 4.9 Usability & Accessibility Testing
-**Objective:** Ensure ease of learning, clarity, and low cognitive load (`NFR-11`).
-- **Tab-Wise Information Architecture:** Dense views in `MeetingDetailsPage.tsx` (`/meetings/:id`) and `SprintVelocityPage.tsx` (`/velocity`) separate features into focused tabs (`Overview`, `Progress Delta`, `Velocity Trend`, `Chronic Bottlenecks`) with `aria-current="page"` and count badges.
-- **Human-in-the-Loop Safety:** `MeetingReview.tsx` stages AI-extracted items with verbatim source quotes and confidence flags before publishing to the Kanban board.
+## 5. Other test categories and evidence
 
----
+| Class category | Evidence and outcome |
+| --- | --- |
+| Security and privacy, slide 13 | Offline tests passed for workspace/meeting access rules, task review roles, private channels and meetings, CORS preflights, and No-AI restrictions. The LLM prompt delimits untrusted transcript content and the offline extraction fixture exercises source-quote validation with a scripted provider response. Live RLS and provider behavior remain unverified. The Render environment finding remains open. |
+| Stability and availability, slides 13 and 21–29 | Tests exercised `/health` returning 503 on DB failure and `/internal/tick` returning a degraded DB status on a failed ping. For NFR-12, a monitor should count missed scheduled probes and degraded responses as failures, then report successful probes ÷ scheduled probes in the demo window. Long-running failure intensity and mean time between failures remain unmeasured. |
+| Robustness, slide 14 | Backend tests covered invalid requests, database constraints exercised through the SQLite fixture, and failed extraction transitioning to `failed` and allowing re-extraction. The LLM failure was simulated. |
+| Compatibility and data conversion, slide 14 | Parser and date tests covered TXT, VTT, SRT, DOCX, and relative deadlines. Calendar and GitHub workflows have mocked integration checks. End-to-end compatibility across meeting platforms and external integrations remains unverified. |
+| Configuration and back-to-back testing, slide 15 | Existing tests cover AI-enabled and No-AI flows, and exercise provider configuration and fallback behavior. SQLite provides repeatable offline checks for selected data constraints. Live provider comparison and production Postgres behavior require separate evidence. |
+| Usability and accessibility, slide 15 | The local sign-in and sign-up screens both rendered at 375 px with no document-level horizontal overflow and scored 100/100 in Lighthouse Accessibility. Manual criteria measured through Chrome automation failed for the controls below. Full primary workflows and the cross-browser matrix remain pending. |
 
-## 5. Design Trade-Offs (Architecture & NFR Balancing)
+### Browser checks at 375 px
 
-In line with Software Engineering design trade-offs:
-1. **Functionality vs. Usability:** Instead of auto-publishing every AI-extracted item directly to the Kanban board, ActionPulse introduces a **Review Gate** (`MeetingReview.tsx`) to prevent hallucinated tasks from cluttering team boards (`CR-01`).
-2. **Cost vs. Robustness:** Operating on a **₹0 budget** (`NFR-05`, `NFR-06`) introduces Render Free cold-start spin-downs; the project mitigates this with `POST /internal/tick` keep-alive pings and asynchronous `202` extraction jobs.
-3. **Privacy vs. Automation:** `No-AI Mode` (`ai_processing=false`) disables automated extraction completely when privacy is prioritized over convenience (`test_no_ai_mode.py`).
+Ran Lighthouse 13.7.0 and Chrome 158 against the local Vite production build at 375 × 812 CSS px. Keyboard checks tabbed through each screen without submitting the forms.
 
----
+| Check | Sign in | Sign up |
+| --- | --- | --- |
+| Lighthouse Accessibility (target ≥ 90) | 100 | 100 |
+| Page width (target 375 px without horizontal overflow) | 375 px | 375 px |
+| Password visibility button (target ≥ 44 × 44 px and keyboard access) | 16 × 16 px, skipped by Tab | 16 × 16 px, skipped by Tab |
+| Primary submit button (target height ≥ 44 px) | 42 px | 42 px |
+| Password reset button (target height ≥ 44 px) | 18 px | — |
 
-## 6. Known Limitations & Remaining Verification Scope
+The build succeeded and warned about the size of the main JavaScript chunk (4.53 MB minified, 1.26 MB gzip). This is a build-size observation. Browser load time remains unmeasured.
 
-1. **Live RLS and LLM tests:** Run the skipped checks against the configured staging environment.
-2. **Benchmarks:** Record extraction p95, English and Hinglish precision and recall, owner accuracy, estimated token cost, and notification latency. Measure volume and load limits in staging, and use the demo-window monitoring logs to evaluate availability.
-3. **Accessibility and compatibility:** Run Lighthouse, check keyboard-only flows and tap targets, and record results for the browsers and meeting platforms covered by the SRS and extension.
+## 6. Reliability operational profile and design trade-offs
+
+Musa's operational profile on slide 27 identifies initiators and operations, measures their occurrence rates, and divides each rate by the combined rate. The team identified organisers (upload, extract, review and approve), team members (board, chat and workspace reads), the extension (capture and sync), and the scheduler (keep-alive and reminders). Production occurrence rates are unknown. The three equal-weight read operations in §4 cover a single synthetic profile. Use health-monitor and application usage history to derive a representative mix before a longer reliability run. Report failure intensity as failed operations per 1,000 requests or per hour and record the measurement window.
+
+Slide 8 describes design trade-offs. Human review adds a step and gives organisers control over what is published. The free hosting tier limits cost and introduces cold-start risk. Asynchronous extraction lets the client show progress while the backend completes the work. No-AI mode protects private meeting content by disabling AI processing for the meeting.

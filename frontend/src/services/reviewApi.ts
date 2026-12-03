@@ -48,7 +48,7 @@ export async function postApi(path: string, body: unknown): Promise<any> {
   } else if (typeof data.message === 'string') {
     detailMsg = data.message;
   }
-  if (!res.ok) throw new Error(detailMsg);
+  if (!res.ok) throw Object.assign(new Error(detailMsg), { status: res.status });
   return data;
 }
 
@@ -537,7 +537,8 @@ export const reviewApi = {
                 transcript_id: seg.transcript_id,
                 meeting_id: meetingId,
                 segment_index: seg.segment_index,
-                speaker_name: seg.speaker_name || 'Speaker',
+                speaker_name: !seg.speaker_name?.trim() || /^speaker$/i.test(seg.speaker_name.trim())
+                  ? 'Unknown speaker' : seg.speaker_name.trim(),
                 speaker_color: 'indigo',
                 start_ms: seg.start_ms,
                 end_ms: seg.end_ms,
@@ -612,9 +613,16 @@ export const reviewApi = {
             else if (item.review_status === 'rejected') status = 'rejected';
 
             const assignee = members.find(m => m.user_id === item.owner_user_id || m.id === item.owner_user_id) || null;
+            const executionType: 'human' | 'agent' = item.owner_name === 'AI Agent' ? 'agent' : 'human';
             const dueDate = item.deadline_utc
               ? new Intl.DateTimeFormat('sv-SE', { timeZone: item.deadline_timezone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(item.deadline_utc))
               : null;
+            const dueClock = item.deadline_utc
+              ? new Intl.DateTimeFormat('sv-SE', {
+                timeZone: item.deadline_timezone || 'UTC', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+              }).format(new Date(item.deadline_utc))
+              : null;
+            const dueTime = dueClock === '23:59:59' ? null : dueClock?.slice(0, 5) ?? null;
 
             let blockedById: string | null = null;
             if (typeof item.rejection_reason === 'string' && item.rejection_reason.startsWith('depends_on:')) {
@@ -629,9 +637,13 @@ export const reviewApi = {
               source_excerpt: item.source_excerpt || undefined,
               due_date: dueDate,
               extracted_due_date: dueDate,
+              due_time: dueTime,
+              extracted_due_time: dueTime,
               assignee_id: item.owner_user_id || assignee?.user_id || null,
               assignee,
               blocked_by_id: blockedById,
+              execution_type: executionType,
+              github_repository_id: item.github_repository_id ?? null,
               status,
               confidence_score: item.confidence !== null && item.confidence !== undefined ? Number(item.confidence) : 0.9,
               transcript_timestamp: timestamp,
@@ -707,28 +719,19 @@ export const reviewApi = {
         payloadItem.description = i.description;
       }
 
-      if (isValidUuid(i.blocked_by_id)) {
+      if (i.blocked_by_id === null || isValidUuid(i.blocked_by_id)) {
         payloadItem.blocked_by_id = i.blocked_by_id;
       }
       if (i.execution_type) {
         payloadItem.execution_type = i.execution_type;
       }
+      if (i.execution_type === 'agent' && i.github_repository_id) {
+        payloadItem.github_repository_id = i.github_repository_id;
+      }
 
-      if (i.due_date !== i.extracted_due_date) {
-        if (i.due_date) {
-          payloadItem.deadline_date = i.due_date;
-          try {
-            const d = new Date(i.due_date.includes('T') ? i.due_date : `${i.due_date}T23:59:59Z`);
-            if (!isNaN(d.getTime())) {
-              payloadItem.deadline_utc = d.toISOString();
-            }
-          } catch {
-            // ignore unparseable date
-          }
-        } else {
-          payloadItem.deadline_date = null;
-          payloadItem.deadline_utc = null;
-        }
+      if (i.due_date !== i.extracted_due_date || i.due_time !== i.extracted_due_time) {
+        payloadItem.deadline_date = i.due_date;
+        payloadItem.deadline_time = i.due_date ? i.due_time || null : null;
       }
 
       return payloadItem;
@@ -757,14 +760,22 @@ export const reviewApi = {
     workspaceId: string,
     taskId: string,
     blockedById: string | null,
-    executionType?: 'human' | 'agent'
+    executionType?: 'human' | 'agent',
+    githubRepositoryId?: number | null
   ): Promise<any> {
     if (!isSupabaseConfigured || !isValidUuid(workspaceId) || !isValidUuid(taskId)) {
-      return { id: taskId, blocked_by: blockedById, status: blockedById ? 'blocked' : 'todo' };
+      return {
+        id: taskId,
+        blocked_by: blockedById,
+        status: blockedById ? 'blocked' : 'todo',
+        execution_type: executionType || 'human',
+        github_repository_id: githubRepositoryId ?? null,
+      };
     }
     return patchApi(`/api/workspaces/${workspaceId}/tasks/${taskId}/dependency`, {
       blocked_by: isValidUuid(blockedById) ? blockedById : null,
       execution_type: executionType || null,
+      github_repository_id: githubRepositoryId ?? null,
     });
   },
 
@@ -996,6 +1007,8 @@ async draftFollowUp(
       deadline_utc: t.deadline_utc,
       source_excerpt: t.source_excerpt,
       assignee_user_id: t.assignee_user_id,
+      execution_type: t.execution_type,
+      github_repository_id: t.github_repository_id ?? null,
       assignee: t.assignee_user_id ? members.find(m => m.user_id === t.assignee_user_id || m.id === t.assignee_user_id) || {
         id: t.assignee_user_id,
         user_id: t.assignee_user_id,
@@ -1017,6 +1030,8 @@ async draftFollowUp(
       title: string;
       description?: string;
       assignee_user_id?: string | null;
+      execution_type?: 'human' | 'agent';
+      github_repository_id?: number | null;
       priority: 'low' | 'normal' | 'high' | 'urgent';
       deadline_utc?: string | null;
       source_excerpt?: string;
@@ -1038,7 +1053,7 @@ async draftFollowUp(
         priority: params.priority,
         status: 'todo',
         deadline_utc: params.deadline_utc || null,
-        source_excerpt: params.source_excerpt || 'Manual task assignment (No-AI mode)',
+        source_excerpt: params.source_excerpt || 'Manual task assignment',
         assignee_user_id: params.assignee_user_id,
         assignee: assigneeObj,
         created_at: new Date().toISOString()
@@ -1048,16 +1063,21 @@ async draftFollowUp(
     }
 
     // Real meeting: call backend API with full path /api/meetings/{id}/tasks
+    const payload: Record<string, any> = {
+      title: params.title,
+      description: params.description,
+      assignee_user_id: params.assignee_user_id || null,
+      execution_type: params.execution_type || 'human',
+      priority: params.priority,
+      deadline_utc: params.deadline_utc || null,
+      source_excerpt: params.source_excerpt || 'Manual task assignment',
+    };
+    if (params.execution_type === 'agent' && params.github_repository_id) {
+      payload.github_repository_id = params.github_repository_id;
+    }
     const data = await requestApi<any>(`/api/meetings/${meetingId}/tasks`, {
       method: 'POST',
-      body: JSON.stringify({
-        title: params.title,
-        description: params.description,
-        assignee_user_id: params.assignee_user_id || null,
-        priority: params.priority,
-        deadline_utc: params.deadline_utc || null,
-        source_excerpt: params.source_excerpt || 'Manual task assignment (No-AI mode)'
-      })
+      body: JSON.stringify(payload),
     });
 
     const created: ManualTask = {
@@ -1071,6 +1091,8 @@ async draftFollowUp(
       deadline_utc: data.deadline_utc,
       source_excerpt: data.source_excerpt,
       assignee_user_id: data.assignee_user_id,
+      execution_type: data.execution_type,
+      github_repository_id: data.github_repository_id ?? null,
       assignee: data.assignee_user_id ? (assigneeObj || {
         id: data.assignee_user_id,
         user_id: data.assignee_user_id,

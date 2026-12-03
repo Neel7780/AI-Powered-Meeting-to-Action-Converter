@@ -15,6 +15,9 @@ from app.api import (
     meeting_automation,
     meetings,
     review,
+    slack,
+    task_agent,
+    task_submissions,
     tasks,
     velocity,
     workspaces,
@@ -35,6 +38,8 @@ api_router.include_router(followup.router, prefix="/meetings", tags=["Follow-Up"
 
 # Sprint 2 Tasks & Dependencies (Task 6)
 api_router.include_router(tasks.router, prefix="/workspaces", tags=["Tasks"])
+api_router.include_router(task_agent.router, prefix="/workspaces", tags=["Agent Tasks"])
+api_router.include_router(task_submissions.router, prefix="/workspaces", tags=["Task submissions"])
 
 # Sprint 2 Analytics (Task 7)
 api_router.include_router(analytics.router, prefix="/workspaces", tags=["Workspace Analytics"])
@@ -45,6 +50,7 @@ api_router.include_router(velocity.router, prefix="/workspaces", tags=["Sprint V
 # Calendar integration endpoints
 api_router.include_router(calendar.router, prefix="/calendar", tags=["Calendar"])
 api_router.include_router(github.router, tags=["GitHub Integration"])
+api_router.include_router(slack.router, tags=["Slack Integration"])
 
 # AI extraction (BE-3)
 api_router.include_router(extraction.router, tags=["Extraction"])

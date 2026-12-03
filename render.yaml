@@ -8,11 +8,13 @@ services:
     branch: main
     autoDeployTrigger: checksPass
     rootDir: backend
-    buildCommand: pip install -r requirements.txt
+    buildCommand: pip install -r requirements.txt -c requirements-linux-py311.lock
     # FastAPI is ASGI: Render's default `gunicorn your_application.wsgi` is a placeholder
     # and gunicorn isn't installed, so the service exits with status 127.
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
+      - key: ENVIRONMENT
+        value: production
       # New Render services default to Python 3.14; CI tests on 3.11.
       - key: PYTHON_VERSION
         value: 3.11.16
@@ -66,3 +68,18 @@ services:
         sync: false
       - key: DIARIZATION_WORKER_SECRET
         sync: false
+      # Multi-tenant Slack App integration (optional)
+      - key: SLACK_CLIENT_ID
+        sync: false
+      - key: SLACK_CLIENT_SECRET
+        sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
+      - key: SLACK_REDIRECT_URI
+        value: https://ai-powered-meeting-to-action-converter-9k2z.onrender.com/api/slack/oauth/callback
+      - key: SLACK_BOT_SCOPES
+        value: chat:write,channels:read,groups:read,users:read,users:read.email,im:write,commands,app_mentions:read
+      - key: SLACK_TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: SLACK_INTEGRATION_ENABLED
+        value: "false"

@@ -9,12 +9,16 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.api.meetings import _check_private_meeting_access
 from app.core.deps import ORGANISER_ROLES, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
 from app.core.supabase import get_supabase_client
+from app.services import github
+from app.services.github_chat import ensure_task_meeting_visible
+from app.services.slack.events import enqueue_outbox_event, transition_task_status, workspace_has_active_slack
+from app.services.slack.outbox_worker import process_slack_outbox, send_kanban_task_slack_dm
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +30,9 @@ class TaskDependencyUpdateRequest(BaseModel):
     execution_type: Literal["human", "agent"] | None = Field(
         default=None, description="Execution routing: human team member or automated AI agent"
     )
+    github_repository_id: int | None = Field(
+        default=None, gt=0, le=2**53 - 1, description="Optional connected GitHub repository ID for AI agent tasks"
+    )
 
 
 class TaskDependencyUpdateResponse(BaseModel):
@@ -34,7 +41,41 @@ class TaskDependencyUpdateResponse(BaseModel):
     blocked_by: UUID | None
     status: str
     execution_type: str | None = None
+    github_repository_id: int | None = None
     updated_at: str
+
+
+def _load_accessible_task(
+    client,
+    workspace_id: UUID,
+    task_id: UUID,
+    user: CurrentUser,
+    *,
+    select_fields: str,
+) -> tuple[dict, dict]:
+    """Fetch a workspace task, verify its active meeting exists, and check private access."""
+    target_resp = (
+        client.table("tasks")
+        .select(select_fields)
+        .eq("id", str(task_id))
+        .eq("workspace_id", str(workspace_id))
+        .execute()
+    )
+    if not target_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found in this workspace")
+    target_task = target_resp.data[0]
+    meeting_resp = (
+        client.table("meetings")
+        .select("id, visibility, organiser_id")
+        .eq("id", target_task["meeting_id"])
+        .eq("workspace_id", str(workspace_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not meeting_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    _check_private_meeting_access(client, meeting_resp.data[0], user)
+    return target_task, meeting_resp.data[0]
 
 
 @router.patch(
@@ -47,6 +88,7 @@ def update_task_dependency(
     workspace_id: UUID,
     task_id: UUID,
     payload: TaskDependencyUpdateRequest,
+    background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user),
 ) -> TaskDependencyUpdateResponse:
     """Update task dependency in the workspace.
@@ -62,7 +104,7 @@ def update_task_dependency(
     # 1. Fetch target task
     target_resp = (
         client.table("tasks")
-        .select("id, workspace_id, status, blocked_by, external_owner_label")
+        .select("id, workspace_id, meeting_id, created_by, status, blocked_by, execution_type, github_repository_id")
         .eq("id", str(task_id))
         .eq("workspace_id", str(workspace_id))
         .execute()
@@ -139,10 +181,22 @@ def update_task_dependency(
         "updated_at": now_iso,
     }
 
-    if payload.execution_type == "agent":
-        update_payload["external_owner_label"] = "AI Agent"
-    elif payload.execution_type == "human" and target_task.get("external_owner_label") == "AI Agent":
-        update_payload["external_owner_label"] = None
+    effective_execution_type = target_task.get("execution_type") or payload.execution_type
+    effective_repo_id = target_task.get("github_repository_id")
+    if target_task.get("execution_type") == "agent" and payload.execution_type == "human":
+        raise HTTPException(409, "Reassign this task in AI Assistant.")
+    if payload.execution_type == "agent" or payload.github_repository_id is not None:
+        if effective_execution_type != "agent":
+            raise HTTPException(422, "Assign the AI Agent from the meeting assignment form or action item review.")
+        if target_task.get("created_by") != str(user.id):
+            raise HTTPException(403, "Only the person who assigned the AI Agent can select its repository.")
+        meeting = ensure_task_meeting_visible(client, workspace_id, user.id, target_task)
+        if not meeting or not meeting.get("ai_processing"):
+            raise HTTPException(409, "AI processing is disabled for this task's meeting.")
+        if payload.github_repository_id is not None:
+            github.repository_context(workspace_id, user.id, payload.github_repository_id)
+            update_payload["github_repository_id"] = payload.github_repository_id
+            effective_repo_id = payload.github_repository_id
 
     try:
         updated_resp = client.table("tasks").update(update_payload).eq("id", str(task_id)).execute()
@@ -155,20 +209,82 @@ def update_task_dependency(
             detail=f"Failed to update task dependency: {exc}"
         ) from exc
 
+    previous_status = target_task.get("status", "todo")
+    if previous_status != new_status and workspace_has_active_slack(workspace_id, db=client):
+        ts_sec = now_iso[:19] + "Z"
+        if new_status == "blocked":
+            enqueue_outbox_event(
+                workspace_id,
+                "task_blocked",
+                entity_type="task",
+                entity_id=task_id,
+                actor_user_id=user.id,
+                payload={"task_id": str(task_id), "blocked_by": str(blocked_by_id) if blocked_by_id else None},
+                idempotency_key=f"task_blocked:{task_id}:{ts_sec}",
+                db=client,
+            )
+        elif previous_status == "blocked" and new_status == "todo":
+            enqueue_outbox_event(
+                workspace_id,
+                "dependency_resolved",
+                entity_type="task",
+                entity_id=task_id,
+                actor_user_id=user.id,
+                payload={"task_id": str(task_id)},
+                idempotency_key=f"dependency_resolved:{task_id}:{ts_sec}",
+                db=client,
+            )
+        background_tasks.add_task(process_slack_outbox, workspace_id)
+
     return TaskDependencyUpdateResponse(
         id=task_id,
         workspace_id=workspace_id,
         blocked_by=blocked_by_id,
         status=new_status,
-        execution_type=payload.execution_type,
+        execution_type=effective_execution_type,
+        github_repository_id=effective_repo_id,
         updated_at=now_iso,
     )
+
+
+@router.post(
+    "/{workspace_id}/tasks/{task_id}/run-github-agent",
+    status_code=status.HTTP_410_GONE,
+    deprecated=True,
+    summary="Retired task GitHub execution endpoint",
+)
+def run_task_github_agent(
+    workspace_id: UUID,
+    task_id: UUID,
+    user: CurrentUser = Depends(get_current_user),
+) -> None:
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    raise HTTPException(410, "Start GitHub work from the task conversation in AI Assistant.")
 
 
 class TaskStatusUpdateRequest(BaseModel):
     status: Literal["todo", "in_progress", "blocked", "done"] = Field(
         ..., description="New task status"
     )
+    blocker_reason: str | None = Field(
+        default=None, max_length=500, description="Optional blocker reason when marking task blocked"
+    )
+
+
+class TaskSlackNotifyRequest(BaseModel):
+    target: Literal["auto", "assignee", "owner"] = Field(
+        default="auto", description="Recipient role to DM on Slack"
+    )
+    message: str | None = Field(
+        default=None, max_length=500, description="Optional custom note included in the Slack DM"
+    )
+
+
+class TaskSlackNotifyResponse(BaseModel):
+    sent: bool
+    recipients_notified: int
+    recipient_names: list[str] = Field(default_factory=list)
+    detail: str
 
 
 class TaskStatusUpdateResponse(BaseModel):
@@ -191,6 +307,7 @@ def update_task_status(
     workspace_id: UUID,
     task_id: UUID,
     payload: TaskStatusUpdateRequest,
+    background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user),
 ) -> TaskStatusUpdateResponse:
     """Update task status in workspace.
@@ -202,31 +319,16 @@ def update_task_status(
     """
     role = require_role(workspace_id, WORKSPACE_ROLES, user)
     client = get_supabase_client()
+    target_task, _ = _load_accessible_task(
+        client,
+        workspace_id,
+        task_id,
+        user,
+        select_fields="id, meeting_id, status, blocked_by, execution_type",
+    )
 
-    target_resp = (
-        client.table("tasks")
-        .select("id, meeting_id, status, blocked_by")
-        .eq("id", str(task_id))
-        .eq("workspace_id", str(workspace_id))
-        .execute()
-    )
-    if not target_resp.data:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Task not found in this workspace",
-        )
-    target_task = target_resp.data[0]
-    meeting_resp = (
-        client.table("meetings")
-        .select("id, visibility, organiser_id")
-        .eq("id", target_task["meeting_id"])
-        .eq("workspace_id", str(workspace_id))
-        .eq("lifecycle", "active")
-        .execute()
-    )
-    if not meeting_resp.data:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
-    _check_private_meeting_access(client, meeting_resp.data[0], user)
+    if target_task.get("execution_type") == "agent":
+        raise HTTPException(409, "Manage AI-assigned tasks in AI Assistant.")
 
     if role not in ORGANISER_ROLES:
         assignment = (
@@ -242,81 +344,76 @@ def update_task_status(
                 detail="Only workspace owners, admins, organisers or task assignees can move this task",
             )
 
-    previous_status = target_task.get("status", "todo")
-    new_status = payload.status
-
-    # Prerequisite verification: If new status is not 'blocked', prerequisite must be done
-    if new_status in ("todo", "in_progress", "done") and target_task.get("blocked_by"):
-        prereq_id = target_task.get("blocked_by")
-        prereq_resp = client.table("tasks").select("status").eq("id", str(prereq_id)).execute()
-        if prereq_resp.data and prereq_resp.data[0].get("status") != "done":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot advance task: prerequisite is not completed yet",
-            )
-
-    now_iso = datetime.now(UTC).isoformat()
-    completed_at = now_iso if new_status == "done" else None
-
-    update_payload = {
-        "status": new_status,
-        "completed_at": completed_at,
-        "updated_at": now_iso,
-    }
-
-    try:
-        updated_resp = client.table("tasks").update(update_payload).eq("id", str(task_id)).execute()
-        if not updated_resp.data:
-            raise RuntimeError("Database returned empty record on task update")
-    except Exception as exc:
-        logger.error("Failed to update task status: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update task status: {exc}",
-        ) from exc
-
-    unblocked_count = 0
-    reblocked_count = 0
-
-    # Auto-unblock downstream tasks if completed
-    if new_status == "done":
-        try:
-            unblock_resp = (
-                client.table("tasks")
-                .update({"status": "todo", "updated_at": now_iso})
-                .eq("workspace_id", str(workspace_id))
-                .eq("blocked_by", str(task_id))
-                .eq("status", "blocked")
-                .execute()
-            )
-            unblocked_count = len(unblock_resp.data) if unblock_resp.data else 0
-        except Exception as exc:
-            logger.warning("Downstream unblock warning: %s", exc)
-
-    # Re-block downstream tasks if previously done task was moved back
-    elif previous_status == "done" and new_status != "done":
-        try:
-            reblock_resp = (
-                client.table("tasks")
-                .update({"status": "blocked", "updated_at": now_iso})
-                .eq("workspace_id", str(workspace_id))
-                .eq("blocked_by", str(task_id))
-                .neq("status", "blocked")
-                .execute()
-            )
-            reblocked_count = len(reblock_resp.data) if reblock_resp.data else 0
-        except Exception as exc:
-            logger.warning("Downstream reblock warning: %s", exc)
+    result = transition_task_status(
+        workspace_id,
+        task_id,
+        payload.status,
+        actor_user_id=user.id,
+        actor_role=role,
+        require_assignee_or_organiser=False,
+        blocker_reason=(payload.blocker_reason or "").strip() or None,
+        db=client,
+    )
+    if workspace_has_active_slack(workspace_id, db=client):
+        background_tasks.add_task(process_slack_outbox, workspace_id)
 
     return TaskStatusUpdateResponse(
-        id=task_id,
-        workspace_id=workspace_id,
-        status=new_status,
-        completed_at=completed_at,
-        updated_at=now_iso,
-        unblocked_tasks_count=unblocked_count,
-        reblocked_tasks_count=reblocked_count,
+        id=result["id"],
+        workspace_id=result["workspace_id"],
+        status=result["status"],
+        completed_at=result["completed_at"],
+        updated_at=result["updated_at"],
+        unblocked_tasks_count=result["unblocked_tasks_count"],
+        reblocked_tasks_count=result["reblocked_tasks_count"],
     )
+
+
+@router.post(
+    "/{workspace_id}/tasks/{task_id}/slack-notify",
+    response_model=TaskSlackNotifyResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Send a personal Slack DM about a Kanban task",
+)
+def notify_task_on_slack(
+    workspace_id: UUID,
+    task_id: UUID,
+    payload: TaskSlackNotifyRequest,
+    user: CurrentUser = Depends(get_current_user),
+) -> TaskSlackNotifyResponse:
+    """Allow task assignees, creators, or workspace organisers/admins to send a task Slack DM."""
+    role = require_role(workspace_id, WORKSPACE_ROLES, user)
+    client = get_supabase_client()
+    target_task, _ = _load_accessible_task(
+        client,
+        workspace_id,
+        task_id,
+        user,
+        select_fields="id, meeting_id, created_by",
+    )
+
+    if role not in ORGANISER_ROLES and str(target_task.get("created_by") or "") != str(user.id):
+        assignment = (
+            client.table("task_assignees")
+            .select("task_id")
+            .eq("task_id", str(task_id))
+            .eq("user_id", str(user.id))
+            .execute()
+        )
+        if not assignment.data:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only workspace owners, admins, organisers, creators, or task assignees can notify on Slack",
+            )
+
+    res = send_kanban_task_slack_dm(
+        workspace_id,
+        task_id,
+        user.id,
+        target=payload.target,
+        message=payload.message,
+        db=client,
+    )
+    return TaskSlackNotifyResponse(**res)
 
 
 # ------------------------------------------------------------------------------

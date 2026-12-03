@@ -19,6 +19,7 @@ from app.core.deps import (
     ORGANISER_ROLES,
     WORKSPACE_ROLES,
     CurrentUser,
+    check_private_meeting_access as _check_private_meeting_access,
     get_current_user,
     require_meeting_role,
     require_role,
@@ -48,6 +49,7 @@ from app.schemas.meetings import (
     TranscriptUploadResponse,
     WorkspaceStatsResponse,
 )
+from app.services import github
 from app.services.email import (
     generate_google_calendar_url,
     notify_tasks_assigned,
@@ -59,13 +61,15 @@ from app.services.llm.title_service import (
     is_generic_meeting_title,
     resolve_meeting_heading,
 )
+from app.services.slack.events import emit_tasks_assigned, workspace_has_active_slack
+from app.services.slack.outbox_worker import process_slack_outbox
 from app.utils.dates import is_valid_timezone
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx"}
+ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx", ".pdf"}
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB per spec
 MAX_WORD_COUNT = 15000
 
@@ -210,24 +214,6 @@ def _create_meeting(
         ) from exc
 
     return MeetingResponse(**created_meeting)
-
-
-def _check_private_meeting_access(db, meeting: dict, user: CurrentUser) -> None:
-    """Match the meeting SELECT policy for service-role reads."""
-    uid = str(user.id)
-    if meeting.get("visibility") != "private" or meeting.get("organiser_id") == uid:
-        return
-    if db is None:
-        db = get_supabase_client()
-    mid = str(meeting["id"])
-    participants = db.table("meeting_participants").select("id").eq("meeting_id", mid) \
-        .eq("user_id", uid).limit(1).execute()
-    if participants.data:
-        return
-    assignments = db.table("task_assignees").select("task_id, tasks!inner(meeting_id)") \
-        .eq("user_id", uid).eq("tasks.meeting_id", mid).limit(1).execute()
-    if not assignments.data:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found")
 
 
 @router.post(
@@ -484,7 +470,7 @@ def submit_transcript(
     file: UploadFile | None = File(None),
     user: CurrentUser = Depends(get_current_user)
 ) -> TranscriptUploadResponse:
-    """Submit meeting transcript via pasted text or file upload (.txt, .vtt, .srt, .docx).
+    """Submit meeting transcript via pasted text or file upload (.txt, .vtt, .srt, .docx, .pdf).
     
     Allowed roles: admin, organiser.
     Allowed meeting status: draft or failed only.
@@ -558,6 +544,8 @@ def submit_transcript(
             mime_type = "application/x-subrip"
         elif ext == ".docx":
             mime_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif ext == ".pdf":
+            mime_type = "application/pdf"
     else:
         source_type = "paste"
         raw_bytes = text.strip() if text else ""
@@ -764,7 +752,6 @@ def get_meeting_summary(
     meeting = require_meeting_role(meeting_id, WORKSPACE_ROLES, user)
     mid = str(meeting_id)
     client = get_supabase_client()
-    _check_private_meeting_access(client, meeting, user)
 
     if not meeting.get("ai_processing", True):
         raise HTTPException(
@@ -809,7 +796,6 @@ def get_meeting_chapters(
     meeting = require_meeting_role(meeting_id, WORKSPACE_ROLES, user)
     mid = str(meeting_id)
     client = get_supabase_client()
-    _check_private_meeting_access(client, meeting, user)
 
     if not meeting.get("ai_processing", True):
         raise HTTPException(
@@ -1166,7 +1152,7 @@ def get_meeting_details(
     "/meetings/{meeting_id}/tasks",
     response_model=ManualTaskResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Manually create and assign a task to a workspace participant (No-AI Mode)"
+    summary="Manually create and assign a meeting task"
 )
 def create_manual_task(
     meeting_id: UUID,
@@ -1174,16 +1160,20 @@ def create_manual_task(
     background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user)
 ) -> ManualTaskResponse:
-    """Manually assign a task to a workspace participant.
-    
-    Required role: organiser or admin (manager).
-    Designed for No-AI mode where meetings remain private and managers manually assign tasks.
-    Validates assignee workspace membership and inserts directly into tasks and task_assignees.
-    """
+    """Create a meeting task and queue work when an organiser delegates it to the AI Agent."""
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
     workspace_id = meeting["workspace_id"]
     client = get_supabase_client()
-    _check_private_meeting_access(client, meeting, user)
+
+    is_agent = payload.execution_type == "agent"
+    if is_agent and not meeting.get("ai_processing"):
+        raise HTTPException(409, "AI processing is disabled for this meeting.")
+    if is_agent and payload.assignee_user_id:
+        raise HTTPException(422, "Choose either the AI Agent or a workspace member.")
+    if payload.github_repository_id is not None:
+        if not is_agent:
+            raise HTTPException(422, "Only AI Agent tasks can select a repository.")
+        github.authorize_repository(UUID(str(workspace_id)), user.id, payload.github_repository_id)
 
     clean_title = payload.title.strip()
     if not (1 <= len(clean_title) <= 500):
@@ -1227,9 +1217,7 @@ def create_manual_task(
             pass
 
     # Source excerpt: database requires non-empty string per tasks_source_excerpt_chk
-    source_excerpt = (payload.source_excerpt or "Manual task assignment (No-AI mode)").strip()
-    if not source_excerpt:
-        source_excerpt = "Manual task assignment (No-AI mode)"
+    source_excerpt = (payload.source_excerpt or "").strip() or "Manual task assignment"
 
     task_insert = {
         "workspace_id": str(workspace_id),
@@ -1242,8 +1230,13 @@ def create_manual_task(
         "status": "todo",
         "source_excerpt": source_excerpt,
         "created_by": str(user.id),
-        "external_owner_label": None,
+        "external_owner_label": "AI Agent" if is_agent else None,
     }
+
+    if is_agent:
+        task_insert.update(execution_type="agent", agent_run_status="queued")
+        if payload.github_repository_id is not None:
+            task_insert["github_repository_id"] = payload.github_repository_id
 
     try:
         t_resp = client.table("tasks").insert(task_insert).execute()
@@ -1257,6 +1250,11 @@ def create_manual_task(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create task: {exc}"
         ) from exc
+
+    if is_agent:
+        from app.api.task_agent import start_automatic_agent_task
+
+        background_tasks.add_task(start_automatic_agent_task, UUID(str(workspace_id)), task_id, user.id)
 
     # Insert primary assignee if specified
     if payload.assignee_user_id:
@@ -1279,8 +1277,11 @@ def create_manual_task(
                 detail=f"Failed to assign task: {exc}"
             ) from exc
 
-        # Dispatch email notification in background
+        # Dispatch email and Slack notifications in background
         background_tasks.add_task(notify_tasks_assigned, meeting_id, [task_id])
+        if workspace_has_active_slack(workspace_id, db=client):
+            emit_tasks_assigned(meeting_id, workspace_id, [task_id], actor_user_id=user.id, db=client)
+            background_tasks.add_task(process_slack_outbox, workspace_id)
 
     return ManualTaskResponse(
         id=task_id,
@@ -1296,6 +1297,8 @@ def create_manual_task(
         assignee_user_id=payload.assignee_user_id,
         assignee_name=assignee_name,
         assignee_email=assignee_email,
+        execution_type=payload.execution_type,
+        github_repository_id=created_task.get("github_repository_id"),
         created_at=created_task["created_at"],
 
     )
@@ -1427,6 +1430,8 @@ def get_meeting_tasks(
             assignee_user_id=UUID(str(assignee_uid)) if assignee_uid else None,
             assignee_name=prof.get("display_name"),
             assignee_email=prof.get("email"),
+            execution_type=t.get("execution_type", "human"),
+            github_repository_id=t.get("github_repository_id"),
             created_at=t["created_at"],
         ))
 
@@ -1446,12 +1451,11 @@ def delete_meeting_task(
     """Delete a manual task associated with this meeting. Organiser or admin only."""
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
     client = get_supabase_client()
-    _check_private_meeting_access(client, meeting, user)
 
     # 1. Fetch task to verify existence, meeting scoping, and manual origin
     t_resp = (
         client.table("tasks")
-        .select("id, meeting_id, extracted_item_id")
+        .select("id, meeting_id, extracted_item_id, execution_type")
         .eq("id", str(task_id))
         .eq("meeting_id", str(meeting_id))
         .execute()
@@ -1463,6 +1467,8 @@ def delete_meeting_task(
             detail="Task not found or does not belong to this meeting",
         )
     task_row = task_rows[0]
+    if task_row.get("execution_type") == "agent":
+        raise HTTPException(409, "Manage AI-assigned tasks in AI Assistant.")
     if task_row.get("extracted_item_id") is not None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

@@ -8,7 +8,32 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from app.schemas.github import GitHubAction
 
 GitHubID = Annotated[int, Field(gt=0, le=2**53 - 1)]
-GitHubWrite = Literal["create_issues", "comment"]
+GitHubWrite = Literal["create_issues", "comment", "implement_issue"]
+
+
+def _clean_repo_path(path: str) -> str:
+    raw = (path or "").strip().strip("/")
+    if not raw or any(ch in raw for ch in ("\\", "?", "#", "%", "\x00", "\n", "\r")):
+        raise ValueError("Invalid repository path")
+    segments = [seg for seg in raw.split("/") if seg]
+    if not segments or any(seg in {".", ".."} for seg in segments):
+        raise ValueError("Invalid repository path")
+    return "/".join(segments)
+
+
+class GitHubFileChange(BaseModel):
+    path: str = Field(min_length=1, max_length=300)
+    operation: Literal["upsert", "delete"] = "upsert"
+    content: str | None = Field(default=None, max_length=100_000)
+
+    @model_validator(mode="after")
+    def validate_change(self):
+        self.path = _clean_repo_path(self.path)
+        if self.operation == "upsert" and self.content is None:
+            raise ValueError("Upsert file changes require content.")
+        if self.operation == "delete":
+            self.content = None
+        return self
 
 
 class ChatMessage(BaseModel):
@@ -25,6 +50,8 @@ class ChatRequest(BaseModel):
     repository_id: GitHubID | None = None
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
     history: list[ChatMessage] = Field(default_factory=list, max_length=6)
+    summary: str | None = Field(default=None, max_length=2000)
+    overflow_history: list[ChatMessage] = Field(default_factory=list, max_length=20)
     session_id: UUID | None = Field(default=None, description="Optional chat session ID for persistent history")
 
     @model_validator(mode="after")
@@ -61,11 +88,29 @@ class GitHubDraft(BaseModel):
     title: str | None = None
     issue_number: int | None = None
     body: str
+    branch_name: str | None = None
+    base_branch: str | None = None
+    pr_title: str | None = None
+    changes: list[GitHubFileChange] | None = None
+    task_id: UUID | None = None
 
 
 class GitHubChatLink(BaseModel):
     label: str
     url: str
+
+
+class SlackDraft(BaseModel):
+    id: UUID
+    action: Literal["send_message", "notify_member", "publish_report"]
+    channel_id: str | None = None
+    channel_name: str | None = None
+    target_user_id: UUID | None = None
+    target_label: str | None = None
+    title: str | None = None
+    body: str
+    repository_id: GitHubID | None = None
+    task_id: UUID | None = None
 
 
 class ChatCitation(BaseModel):
@@ -86,7 +131,9 @@ class ChatResponse(BaseModel):
     meeting_context_count: int = Field(default=0, description="Number of meetings included in context")
     session_id: UUID | None = Field(default=None, description="Active session ID if persisted")
     github_draft: GitHubDraft | None = None
+    slack_draft: SlackDraft | None = None
     github_links: list[GitHubChatLink] = Field(default_factory=list)
+    conversation_summary: str | None = None
 
 
 class ChatSessionSummary(BaseModel):

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ActionPulse",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "description": "Turn live captions from Google Meet, Zoom Web and Microsoft Teams Web into tasks for review.",
   "permissions": [
     "storage",

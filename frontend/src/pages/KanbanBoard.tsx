@@ -1,12 +1,14 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
+import { getTaskBoardStatus, isTaskAwaitingReview, taskBoardStatuses, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
 import { canMoveTask } from '@/lib/workspaceRoles';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { useAuth } from '@/context/AuthContext';
 import { KanbanColumn } from '@/components/kanban/KanbanColumn';
-import { TaskDependencyModal } from '@/components/kanban/TaskDependencyModal';
-import { TaskPrerequisiteDialog } from '@/components/kanban/TaskPrerequisiteDialog';
+import { TaskReviewQueue } from '@/components/kanban/TaskReviewQueue';
+import { useTaskWorkSummary } from '@/hooks/useTaskWorkSummary';
+import { TaskDetailsDialog, type TaskDetailsSection } from '@/components/kanban/TaskDetailsDialog';
 import { WorkflowChainsView } from '@/components/kanban/WorkflowChainsView';
 import { reviewApi } from '@/services/reviewApi';
 import type { KanbanTaskItem, TaskStatus } from '@/components/kanban/KanbanCard';
@@ -41,11 +43,12 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
   const { currentWorkspace, currentRole, workspaces, loading: workspaceLoading } = useWorkspace();
   const { user: authUser } = useAuth();
   const activeWorkspaceId = propWorkspaceId || currentWorkspace?.id;
+  const { work, refresh: refreshWork } = useTaskWorkSummary(activeWorkspaceId);
   const currentUserId = authUser?.id || null;
   const role = activeWorkspaceId === currentWorkspace?.id
     ? currentRole
     : workspaces.find((workspace) => workspace.id === activeWorkspaceId)?.role;
-  const canMove = (task: KanbanTaskItem) => canMoveTask(role, currentUserId, task.task_assignees);
+  const canMove = (task: KanbanTaskItem) => task.execution_type !== 'agent' && canMoveTask(role, currentUserId, task.task_assignees);
 
   const [tasks, setTasks] = useState<KanbanTaskItem[]>([]);
   const [meetings, setMeetings] = useState<MeetingOption[]>([]);
@@ -54,26 +57,9 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [updatingTaskIds, setUpdatingTaskIds] = useState<Set<string>>(new Set());
 
-  // Sprint 2 Feature State: Active View & Dependency Modal
   const [activeView, setActiveView] = useState<'kanban' | 'chains'>('kanban');
-  const [selectedTaskForDependency, setSelectedTaskForDependency] = useState<KanbanTaskItem | null>(null);
-  const [prereqModalTask, setPrereqModalTask] = useState<KanbanTaskItem | null>(null);
-  const [isPrereqModalOpen, setIsPrereqModalOpen] = useState(false);
-
-  const handleOpenPrereqDialog = (task: KanbanTaskItem) => {
-    setPrereqModalTask(task);
-    setIsPrereqModalOpen(true);
-  };
-
-  const handlePrerequisiteLinked = (taskId: string, blockedById: string) => {
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === taskId
-          ? { ...t, blocked_by: blockedById, status: t.status === 'done' ? 'done' : 'blocked' }
-          : t
-      )
-    );
-  };
+  const [details, setDetails] = useState<{ taskId: string; section: TaskDetailsSection }>();
+  const selectedTask = tasks.find((task) => task.id === details?.taskId && task.workspace_id === activeWorkspaceId);
 
   // Filter states
   const [filterType, setFilterType] = useState<'all' | 'assigned'>('all');
@@ -84,6 +70,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
   // Reset workspace-specific states whenever activeWorkspaceId changes
   useEffect(() => {
     setSelectedMeetingId('all');
+    setDetails(undefined);
     setTasks([]);
     setMeetings([]);
     setErrorMsg(null);
@@ -120,6 +107,10 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
             priority,
             status,
             blocked_by,
+            execution_type,
+            github_repository_id,
+            github_pr_url,
+            agent_run_status,
             created_by,
             source_excerpt,
             external_owner_label,
@@ -129,7 +120,8 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
             meetings (
               id,
               title,
-              starts_at
+              starts_at,
+              ai_processing
             ),
             task_assignees (
               user_id,
@@ -259,7 +251,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
     };
   }, [fetchData, activeWorkspaceId]);
 
-  const handleStatusChange = async (taskId: string, newStatus: TaskStatus) => {
+  const saveTaskStatus = async (taskId: string, newStatus: TaskStatus) => {
     const targetTask = tasks.find((t) => t.id === taskId);
     if (!targetTask || !canMove(targetTask) || targetTask.status === newStatus || updatingTaskIds.has(taskId)) return;
     setErrorMsg(null);
@@ -268,8 +260,6 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
     try {
       await reviewApi.updateTaskStatus(targetTask.workspace_id, taskId, newStatus);
       await fetchData(true);
-    } catch (err: unknown) {
-      setErrorMsg(`Failed to move task: ${err instanceof Error ? err.message : 'Update error'}`);
     } finally {
       setUpdatingTaskIds((prev) => {
         const next = new Set(prev);
@@ -279,48 +269,11 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
     }
   };
 
-  // 5. Sprint 2: Handle Task Dependency & Execution Routing Update
-  const handleUpdateDependency = async (
-    taskId: string,
-    blockedById: string | null,
-    executionType?: 'human' | 'agent'
-  ) => {
-    setTasks((prev) => {
-      const prerequisite = blockedById ? prev.find((t) => t.id === blockedById) : null;
-      return prev.map((t) => {
-        if (t.id === taskId) {
-          // If a prerequisite is set that is not 'done', auto-mark this task as 'blocked'
-          let newStatus = t.status;
-          if (blockedById && prerequisite && prerequisite.status !== 'done') {
-            newStatus = 'blocked';
-          } else if (!blockedById && t.status === 'blocked') {
-            newStatus = 'todo';
-          }
-          return {
-            ...t,
-            blocked_by: blockedById,
-            status: newStatus,
-            execution_type: executionType || t.execution_type,
-          };
-        }
-        return t;
-      });
-    });
-
+  const handleStatusChange = async (taskId: string, status: TaskStatus) => {
     try {
-      if (activeWorkspaceId) {
-        await reviewApi.updateTaskDependency(
-          activeWorkspaceId,
-          taskId,
-          blockedById,
-          executionType
-        );
-      }
-    } catch (err: any) {
-      console.warn('Backend dependency update warning, falling back to local state:', err);
-      if (err?.message) {
-        setErrorMsg(`Failed to update dependency: ${err.message}`);
-      }
+      await saveTaskStatus(taskId, status);
+    } catch (err: unknown) {
+      setErrorMsg(`Failed to move task: ${err instanceof Error ? err.message : 'Update error'}`);
     }
   };
 
@@ -358,15 +311,9 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
     });
   }, [tasks, filterType, executionFilter, currentUserId, selectedMeetingId, searchQuery]);
 
-  // 7. Group into Kanban columns
-  const todoTasks = useMemo(() => filteredTasks.filter((t) => t.status === 'todo'), [filteredTasks]);
-  const inProgressTasks = useMemo(() => filteredTasks.filter((t) => t.status === 'in_progress'), [filteredTasks]);
-  const blockedTasks = useMemo(() => filteredTasks.filter((t) => t.status === 'blocked'), [filteredTasks]);
-  const doneTasks = useMemo(() => filteredTasks.filter((t) => t.status === 'done'), [filteredTasks]);
-
   const totalCount = filteredTasks.length;
-  const doneCount = doneTasks.length;
-  const blockedCount = blockedTasks.length;
+  const doneCount = filteredTasks.filter((task) => task.status === 'done').length;
+  const blockedCount = filteredTasks.filter((task) => task.status === 'blocked').length;
 
   const segmentClass = (on: boolean) =>
     `inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors ${
@@ -434,7 +381,7 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => fetchData(true)}
+            onClick={() => { void fetchData(true); void refreshWork(); }}
             disabled={isRefreshing}
             title="Refresh tasks"
           >
@@ -575,10 +522,10 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
 
       {/* Main Content Area */}
       {workspaceLoading || isLoading ? (
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-4">
-          {[1, 2, 3, 4].map((i) => (
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+          {taskBoardStatuses.map((status) => (
             <div
-              key={i}
+              key={status}
               className="flex h-[520px] animate-pulse flex-col gap-3 rounded-xl border border-white/10 dashboard-surface bg-[#040404] p-4"
             >
               <div className="h-6 w-24 rounded bg-white/5" />
@@ -601,89 +548,50 @@ export function KanbanBoard({ workspaceId: propWorkspaceId }: KanbanBoardProps =
           canMoveTask={canMove}
           tasks={filteredTasks}
           allTasks={tasks}
-          onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
+          onOpenDependencyModal={(task) => setDetails({ taskId: task.id, section: 'chains' })}
           onStatusChange={handleStatusChange}
         />
       ) : (
-        /* Sprint 1 View: 4-Column Kanban Board */
-        <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:grid-cols-4">
-          <KanbanColumn
-            canMoveTask={canMove}
-            status="todo"
-            title="To Do"
-            tasks={todoTasks}
-            allTasks={tasks}
-            onStatusChange={handleStatusChange}
-            onDropTask={handleStatusChange}
-            onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
-            onOpenPrereqDialog={handleOpenPrereqDialog}
-            updatingTaskIds={updatingTaskIds}
-          />
-
-          <KanbanColumn
-            canMoveTask={canMove}
-            status="in_progress"
-            title="In Progress"
-            tasks={inProgressTasks}
-            allTasks={tasks}
-            onStatusChange={handleStatusChange}
-            onDropTask={handleStatusChange}
-            onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
-            onOpenPrereqDialog={handleOpenPrereqDialog}
-            updatingTaskIds={updatingTaskIds}
-          />
-
-          <KanbanColumn
-            canMoveTask={canMove}
-            status="blocked"
-            title="Blocked"
-            tasks={blockedTasks}
-            allTasks={tasks}
-            onStatusChange={handleStatusChange}
-            onDropTask={handleStatusChange}
-            onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
-            onOpenPrereqDialog={handleOpenPrereqDialog}
-            updatingTaskIds={updatingTaskIds}
-          />
-
-          <KanbanColumn
-            canMoveTask={canMove}
-            status="done"
-            title="Done"
-            tasks={doneTasks}
-            allTasks={tasks}
-            onStatusChange={handleStatusChange}
-            onDropTask={handleStatusChange}
-            onOpenDependencyModal={(task) => setSelectedTaskForDependency(task)}
-            onOpenPrereqDialog={handleOpenPrereqDialog}
-            updatingTaskIds={updatingTaskIds}
-          />
-        </div>
+        <>
+          <TaskReviewQueue tasks={filteredTasks} work={work}
+            onOpen={(task) => setDetails({ taskId: task.id, section: 'submissions' })} />
+          <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:grid-cols-3">
+            {taskBoardStatuses.map((status) => (
+              <KanbanColumn
+                key={status}
+                canMoveTask={canMove}
+                status={status}
+                title={taskBoardStatusLabels[status]}
+                tasks={filteredTasks.filter((task) => (
+                  getTaskBoardStatus(task.status) === status && !isTaskAwaitingReview(task.status, work[task.id]?.review_count)
+                ))}
+                isSubmitted={(task) => Boolean(work[task.id]?.submitted_by_me)}
+                onDropTask={handleStatusChange}
+                onOpenDetails={(task) => setDetails({ taskId: task.id, section: 'overview' })}
+                updatingTaskIds={updatingTaskIds}
+              />
+            ))}
+          </div>
+        </>
       )}
 
-      {/* Task Dependency & Workflow Chain Modal */}
-      <TaskDependencyModal
-        isOpen={Boolean(selectedTaskForDependency)}
-        onClose={() => setSelectedTaskForDependency(null)}
-        task={selectedTaskForDependency}
-        allTasks={tasks}
-        onUpdateDependency={handleUpdateDependency}
-        onStatusChange={selectedTaskForDependency && canMove(selectedTaskForDependency) ? handleStatusChange : undefined}
-        onOpenPrereqDialog={handleOpenPrereqDialog}
-      />
-
-      {/* 2-Way Task Prerequisite Communication Dialog */}
-      <TaskPrerequisiteDialog
-        isOpen={isPrereqModalOpen}
-        onClose={() => {
-          setIsPrereqModalOpen(false);
-          setPrereqModalTask(null);
-        }}
-        task={prereqModalTask}
-        allTasks={tasks}
-        workspaceId={activeWorkspaceId}
-        onPrerequisiteLinked={handlePrerequisiteLinked}
-      />
+      {details && selectedTask && (
+        <TaskDetailsDialog
+          key={selectedTask.id}
+          task={selectedTask}
+          allTasks={tasks}
+          initialSection={details.section}
+          onClose={() => setDetails(undefined)}
+          isUpdating={updatingTaskIds.has(selectedTask.id)}
+          onStatusChange={canMove(selectedTask) ? saveTaskStatus : undefined}
+          onUpdateDependency={async (id, prerequisite) => {
+            await reviewApi.updateTaskDependency(selectedTask.workspace_id, id, prerequisite);
+            await fetchData(true);
+          }}
+          onPrerequisiteLinked={() => { void fetchData(true); }}
+          onSubmissionsChanged={refreshWork}
+        />
+      )}
     </div>
   );
 }

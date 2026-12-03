@@ -30,6 +30,7 @@ import {
   shouldNegativelyCacheLinkPreviewStatus,
 } from '../src/utils/chatHelpers.ts';
 import { STICKER_LIST, getStickerLabel } from '../src/components/chat/stickers.ts';
+import type { Conversation, UserProfile } from '../src/types/workspaceChat.ts';
 
 const FRONTEND_ROOT = resolve(import.meta.dirname, '..');
 
@@ -56,6 +57,14 @@ test('Priority 1: normalizeDescMessagePage returns latest messages chronological
     finalPage.items.map((m) => m.id),
     ['m97', 'm98']
   );
+
+  const exactPage = normalizeDescMessagePage(descRows.slice(0, 3), 3);
+  assert.equal(exactPage.hasMore, false);
+  assert.deepEqual(exactPage.items.map((m) => m.id), ['m98', 'm99', 'm100']);
+
+  const minimumPage = normalizeDescMessagePage(descRows, 0);
+  assert.equal(minimumPage.hasMore, true);
+  assert.deepEqual(minimumPage.items.map((m) => m.id), ['m100']);
 });
 
 test('Priority 2: hydrateMessageParents resolves local, cross-page, deleted, and sticker parents', () => {
@@ -130,6 +139,14 @@ test('Priority 2: hydrateMessageParents resolves local, cross-page, deleted, and
     buildParentPreview({ id: 'x', content: 'Hello', sender_name: '' }).sender_name,
     'Member'
   );
+  assert.equal(buildParentPreview({
+    id: 'plain', content: 'Original text', sender_name: 'Alice', is_sticker: false,
+  }, () => 'Sticker label').content, 'Original text');
+  assert.equal(buildParentPreview({
+    id: 'sticker', content: 'sticker:lgtm', sender_name: 'Alice', is_sticker: true,
+  }).content, 'sticker:lgtm');
+  const parentless = { ...messages[1], id: 'orphan', parent_id: 'missing-parent' };
+  assert.deepEqual(hydrateMessageParents([parentless]), [parentless]);
 });
 
 test('Priority 3: extractFirstUrl, sanitizeAttachmentUrl, and end-to-end link preview wiring', () => {
@@ -143,6 +160,7 @@ test('Priority 3: extractFirstUrl, sanitizeAttachmentUrl, and end-to-end link pr
   assert.equal(sanitizeAttachmentUrl('https://cdn.example.com/img.png'), 'https://cdn.example.com/img.png');
   assert.equal(sanitizeAttachmentUrl('javascript:alert(1)'), '');
   assert.equal(sanitizeAttachmentUrl('http://insecure.example.com/a.png'), '');
+  assert.equal(sanitizeAttachmentUrl(null), '');
 
   const chatServiceSrc = readFileSync(resolve(FRONTEND_ROOT, 'src/services/chatService.ts'), 'utf8');
   assert.ok(
@@ -203,6 +221,7 @@ test('Priority 9: computeInitialUnreadCounts counts unread messages accurately p
     recentMessages: [
       // Read already
       { conversation_id: 'c_general', sender_id: 'alice', created_at: '2026-11-18T09:59:00Z', deleted_at: null },
+      { conversation_id: 'c_general', sender_id: 'alice', created_at: '2026-11-18T10:00:00Z', deleted_at: null },
       // Own message (ignored)
       { conversation_id: 'c_general', sender_id: 'me', created_at: '2026-11-18T10:02:00Z', deleted_at: null },
       // Deleted message (ignored)
@@ -212,8 +231,9 @@ test('Priority 9: computeInitialUnreadCounts counts unread messages accurately p
       { conversation_id: 'c_general', sender_id: 'bob', created_at: '2026-11-18T10:06:00Z', deleted_at: null },
       // All read in c_dm
       { conversation_id: 'c_dm', sender_id: 'bob', created_at: '2026-11-18T10:04:00Z', deleted_at: null },
-      // Unopened public channel has 1 unread
+      // Unopened public channel has two unread messages
       { conversation_id: 'c_never_opened', sender_id: 'alice', created_at: '2026-11-18T08:00:00Z', deleted_at: null },
+      { conversation_id: 'c_never_opened', sender_id: 'alice', created_at: '2026-11-18T08:01:00Z', deleted_at: null },
       // Conversation not in accessible list (ignored)
       { conversation_id: 'c_inaccessible', sender_id: 'alice', created_at: '2026-11-18T10:10:00Z', deleted_at: null },
     ],
@@ -222,7 +242,7 @@ test('Priority 9: computeInitialUnreadCounts counts unread messages accurately p
   assert.deepEqual(counts, {
     c_general: 2,
     c_dm: 0,
-    c_never_opened: 1,
+    c_never_opened: 2,
   });
 });
 
@@ -341,6 +361,15 @@ test('Hardening 2: composite (created_at, id) cursor paginates identical timesta
       id: 'not-a-uuid',
     })
   );
+  assert.throws(() =>
+    buildCompositeBeforeCursorFilter({
+      createdAt: '2026-13-18T10:00:00Z',
+      id: '00000000-0000-0000-0000-000000000001',
+    }), /timestamp/
+  );
+  assert.equal(getOldestMessageCursor([]), null);
+  assert.equal(getOldestMessageCursor([{ id: 'm1', created_at: '' }]), null);
+  assert.equal(getOldestMessageCursor([{ id: '', created_at: '2026-11-18T10:00:00Z' }]), null);
 });
 
 test('Hardening 3: unread reconciliation avoids React 19 updater race and preserves hidden-tab unread counts', () => {
@@ -353,6 +382,18 @@ test('Hardening 3: unread reconciliation avoids React 19 updater race and preser
   // Resolves deterministically to #general when nothing is active, or preserves valid active id
   assert.equal(resolveActiveConversationId(null, convs), 'c_general');
   assert.equal(resolveActiveConversationId('c_dm', convs), 'c_dm');
+  assert.equal(resolveActiveConversationId('missing', [convs[0], convs[2]]), 'c_random');
+  assert.equal(resolveActiveConversationId(null, []), null);
+  assert.deepEqual(reconcileUnreadCounts({
+    initialUnreads: { c_dm: 5 },
+    activeConversationId: null,
+    isDocumentHidden: false,
+  }), { c_dm: 5 });
+  assert.deepEqual(reconcileUnreadCounts({
+    initialUnreads: {},
+    activeConversationId: 'c_new',
+    isDocumentHidden: true,
+  }), { c_new: 0 });
   assert.equal(resolveActiveConversationId('c_deleted', convs), 'c_general');
 
   // Visible tab zeroes the active conversation deterministically without mutating inside setState updater
@@ -469,6 +510,64 @@ test('Hardening 4: malformed URLs never crash LinkPreviewCard and 400/404 are ca
   assert.equal(callsByUrl['https://example.com/network-err'], 2);
 });
 
+test('link previews handle HTTP success boundaries and cache only displayable results', async () => {
+  const loader = createLinkPreviewLoader(async (url) => {
+    const status = Number(new URL(url).pathname.slice(1));
+    return { status, data: status === 204 ? { url } : { url, title: 'Preview' } };
+  });
+  for (const [status, title, cached] of [
+    [199, undefined, false],
+    [200, 'Preview', true],
+    [204, undefined, true],
+    [299, 'Preview', true],
+    [300, undefined, false],
+  ] as const) {
+    const url = `https://example.com/${status}`;
+    const preview = await loader.load(url);
+    if (title === undefined) {
+      assert.equal(preview, null, `HTTP ${status} has no preview`);
+    } else {
+      assert.equal(preview?.title, title, `HTTP ${status} preview`);
+    }
+    assert.equal(loader.hasCached(url), cached, `HTTP ${status} cache`);
+  }
+  const empty = createLinkPreviewLoader(async () => ({ status: 200, data: null }));
+  const emptyUrl = 'https://example.com/no-metadata';
+  assert.equal(await empty.load(emptyUrl), null);
+  assert.equal(empty.hasCached(emptyUrl), true);
+  for (const data of [
+    { url: 'https://example.com/summary', description: 'Description only' },
+    { url: 'https://example.com/image', image: 'https://example.com/preview.png' },
+  ]) {
+    const previews = createLinkPreviewLoader(async () => ({ status: 200, data }));
+    assert.deepEqual(await previews.load(data.url), data);
+  }
+});
+
+test('link previews share in-flight requests and evict the oldest entry when full', async () => {
+  let calls = 0;
+  const loader = createLinkPreviewLoader(async (url) => {
+    calls += 1;
+    return { status: 200, data: { url, title: 'Preview' } };
+  });
+  const firstUrl = 'https://example.com/0';
+  const [first, duplicate] = await Promise.all([loader.load(firstUrl), loader.load(` ${firstUrl} `)]);
+  assert.equal(first?.title, 'Preview');
+  assert.deepEqual(first, duplicate);
+  assert.equal(calls, 1);
+  assert.deepEqual(await loader.load(firstUrl), first);
+  assert.equal(calls, 1);
+  for (let index = 1; index < 200; index += 1) {
+    await loader.load(`https://example.com/${index}`);
+  }
+  assert.equal(loader.hasCached(firstUrl), true);
+  await loader.load('https://example.com/200');
+  assert.equal(loader.hasCached(firstUrl), false);
+  assert.equal(loader.hasCached('https://example.com/1'), true);
+  loader.clear();
+  assert.equal(loader.hasCached('https://example.com/200'), false);
+});
+
 test('Production fix regression: extractErrorMessage handles Error, PostgrestError objects, strings, and fallback', () => {
   assert.equal(
     extractErrorMessage(new Error('Network timeout'), 'Fallback message'),
@@ -542,6 +641,8 @@ function createMockWorkspaceHarness(adapters: {
     activeConversationId: null as string | null,
     unreadCounts: {} as Record<string, number>,
     loadingConversations: false,
+    loadingMembers: false,
+    membersError: null as string | null,
     conversationsError: null as string | null,
     resetCount: 0,
     memberErrors: [] as unknown[],
@@ -560,10 +661,17 @@ function createMockWorkspaceHarness(adapters: {
         state.conversations = [];
         state.activeConversationId = null;
         state.unreadCounts = {};
+        state.membersError = null;
         state.conversationsError = null;
       },
       setWorkspaceMembers: (members) => {
         state.workspaceMembers = members;
+      },
+      setLoadingMembers: (loading) => {
+        state.loadingMembers = loading;
+      },
+      setMembersError: (error) => {
+        state.membersError = error;
       },
       setConversations: (convs) => {
         state.conversations = convs;
@@ -588,6 +696,94 @@ function createMockWorkspaceHarness(adapters: {
 
   return { state, controller };
 }
+
+test('refresh after invalidation keeps older same-workspace responses from replacing current data', async () => {
+  const oldMembers = createDeferred<UserProfile[]>();
+  const oldConversations = createDeferred<Conversation[]>();
+  const currentMembers = [{ id: 'u-new', display_name: 'Current Member', email: 'current@example.com', avatar_url: null }];
+  const currentConversation = {
+    id: 'c-new', workspace_id: 'ws', type: 'channel' as const, name: 'announcements',
+    is_private: false, created_by: 'u-me', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+  };
+  let memberLoads = 0;
+  let conversationLoads = 0;
+  const { controller, state } = createMockWorkspaceHarness({
+    fetchWorkspaceMembers: async () => memberLoads++ === 0 ? oldMembers.promise : currentMembers,
+    fetchWorkspaceConversations: async () => conversationLoads++ === 0 ? oldConversations.promise : [currentConversation],
+    fetchInitialUnreadCounts: async () => ({}),
+  });
+
+  assert.equal(controller.syncWorkspace('ws', 'u-me'), true);
+  assert.equal(controller.syncWorkspace('ws', 'u-me'), false);
+  assert.equal(state.resetCount, 1);
+  const older = controller.load('ws', 'u-me');
+  assert.equal(state.loadingMembers, true);
+  controller.invalidatePending();
+  await controller.load('ws', 'u-me');
+
+  oldMembers.reject(new Error('Stale member failure'));
+  oldConversations.resolve([{ ...currentConversation, id: 'c-old' }]);
+  await older;
+  assert.deepEqual(state.workspaceMembers, currentMembers);
+  assert.deepEqual(state.conversations, [currentConversation]);
+  assert.equal(state.loadingMembers, false);
+  assert.equal(state.membersError, null);
+  assert.equal(state.activeConversationId, 'c-new');
+
+  await controller.load('ws', null);
+  assert.equal(memberLoads, 2);
+  assert.equal(conversationLoads, 2);
+  assert.equal(state.loadingMembers, false);
+  assert.equal(state.loadingConversations, false);
+  assert.deepEqual(state.conversations, []);
+});
+
+test('rapid workspace round trip never applies the first visit’s results', async () => {
+  const firstVisit = createDeferred<Conversation[]>();
+  let visits = 0;
+  const { controller, state } = createMockWorkspaceHarness({
+    fetchWorkspaceMembers: async () => [],
+    fetchWorkspaceConversations: async () => visits++ === 0 ? firstVisit.promise : [],
+    fetchInitialUnreadCounts: async () => ({}),
+  });
+  assert.equal(controller.syncWorkspace(null, null), true);
+  assert.equal(controller.syncWorkspace('ws-a', null), false);
+  assert.equal(controller.syncWorkspace(null, 'u-me'), false);
+  const oldLoad = controller.load('ws-a', 'u-me');
+  await controller.load('ws-b', 'u-me');
+  controller.syncWorkspace('ws-a', 'u-me');
+  await controller.load('ws-a', 'u-me');
+  firstVisit.resolve([{
+    id: 'old', name: 'old', workspace_id: 'ws-a', type: 'channel', is_private: false,
+    created_by: 'u-me', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+  }]);
+  await oldLoad;
+  assert.deepEqual(state.conversations, []);
+  assert.equal(state.activeConversationId, null);
+  assert.equal(state.resetCount, 4);
+});
+
+test('signing out while members are loading resets loading flags without starting a new fetch', async () => {
+  const members = createDeferred<UserProfile[]>();
+  let requests = 0;
+  const { controller, state } = createMockWorkspaceHarness({
+    fetchWorkspaceMembers: async () => {
+      requests++;
+      return members.promise;
+    },
+    fetchWorkspaceConversations: async () => [],
+    fetchInitialUnreadCounts: async () => ({}),
+  });
+  await controller.load('ws', 'u-me');
+  assert.equal(state.loadingMembers, true);
+  await controller.load(null, 'u-me');
+  assert.equal(requests, 1);
+  assert.equal(state.loadingMembers, false);
+  assert.equal(state.loadingConversations, false);
+  members.resolve([{ id: 'old', display_name: 'Old Member', email: 'old@example.com', avatar_url: null }]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(state.workspaceMembers, []);
+});
 
 test('Workspace switch clears A members immediately and keeps B conversations usable if B member lookup fails', async () => {
   const membersA = [
@@ -669,7 +865,9 @@ test('Workspace switch clears A members immediately and keeps B conversations us
   // B must NOT retain A's members and conversations must remain usable with zero conversation error
   assert.deepEqual(state.workspaceMembers, []);
   assert.equal(state.conversationsError, null);
+  assert.equal(state.membersError, 'Workspace B members failed');
   assert.equal(state.loadingConversations, false);
+  assert.equal(state.loadingMembers, false);
   assert.deepEqual(state.conversations.map((c) => c.id), ['conv-b-gen', 'conv-b-eng']);
   assert.equal(state.activeConversationId, 'conv-b-gen');
   assert.deepEqual(state.unreadCounts, { 'conv-b-gen': 0, 'conv-b-eng': 4 });
@@ -830,6 +1028,11 @@ test('DM discovery: filterWorkspaceMembersForDm searches name and email, exclude
   // Matches email case-insensitively
   const byEmail = filterWorkspaceMembersForDm(wsAMembers, 'u-me', 'PRODUCT@GMAIL');
   assert.deepEqual(byEmail.map((m) => m.id), ['u-2']);
+  assert.deepEqual(
+    filterWorkspaceMembersForDm([{ ...wsAMembers[2], display_name: null }], 'u-me', 'PRODUCT@GMAIL')
+      .map((m) => m.id),
+    ['u-2']
+  );
 
   // Empty search result handling
   assert.deepEqual(filterWorkspaceMembersForDm(wsAMembers, 'u-me', 'nonexistent-person'), []);
@@ -879,11 +1082,15 @@ test('DM discovery: findExistingDmForUser and findExistingGroupDm locate 1:1 DMs
   // Single 1:1 DM lookup finds u-1 only (not u-2 via group DM)
   assert.equal(findExistingDmForUser(conversations, 'u-1')?.id, 'dm-1on1-u1');
   assert.equal(findExistingDmForUser(conversations, 'u-2'), null);
+  assert.equal(findExistingDmForUser([conversations[2]], 'u-1'), null);
+  assert.equal(findExistingDmForUser([{ ...conversations[1], other_user: undefined }], 'u-1')?.id, 'dm-1on1-u1');
+  assert.equal(findExistingDmForUser([{ ...conversations[1], other_users: undefined }], 'u-1')?.id, 'dm-1on1-u1');
 
   // Exact participant set matches group DM regardless of selection order
   assert.equal(findExistingGroupDm(conversations, ['u-2', 'u-1'])?.id, 'dm-group-u1-u2');
   assert.equal(findExistingGroupDm(conversations, ['u-1', 'u-2', 'u-3']), null);
   assert.equal(findExistingGroupDm(conversations, ['u-1']), null);
+  assert.equal(findExistingGroupDm([{ ...conversations[2], other_users: undefined }], ['u-1', 'u-2']), null);
 });
 
 test('DM UI & Modal wiring: NewDmModal uses ChatModalShell and WorkspaceChatPage hoists modal across layouts', () => {
@@ -923,8 +1130,13 @@ test('DM names & avatars: resolves 1:1 DM participant name from profile/UUID and
   assert.equal(isInternalConversationIdentifier('gdm:1234567890abcdef'), true);
   assert.equal(isInternalConversationIdentifier(manaliId), true);
   assert.equal(isInternalConversationIdentifier('Manali'), false);
+  assert.equal(isInternalConversationIdentifier('   '), false);
+  assert.equal(isInternalConversationIdentifier(null), false);
   assert.equal(sanitizeConversationLabel(rawDmKey, 'dm'), 'Direct Message');
+  assert.equal(sanitizeConversationLabel('  Engineering  ', 'channel'), 'Engineering');
+  assert.equal(sanitizeConversationLabel('', 'dm', 'Fallback label'), 'Fallback label');
   assert.equal(extractDmOtherUserIdFromName(rawDmKey, meId), manaliId);
+  assert.equal(extractDmOtherUserIdFromName(`dm:${meId}`, meId), meId);
 
   const members = [
     { id: meId, display_name: 'Neel', email: 'neel@team.io', avatar_url: null },
@@ -961,6 +1173,54 @@ test('DM names & avatars: resolves 1:1 DM participant name from profile/UUID and
   assert.equal(missingProfileConv.name, 'Direct Message');
   assert.equal(missingProfileConv.name.includes('dm:'), false);
   assert.equal(missingProfileConv.name.includes(manaliId), false);
+
+  const [resolvedChannel] = enrichWorkspaceConversations([{
+    ...raw1on1Conv, type: 'channel', name: '  Engineering  ',
+  }], meId);
+  assert.equal(resolvedChannel.name, 'Engineering');
+
+  const emailProfile = {
+    id: manaliId, display_name: 'Unknown User', email: 'teammate@example.com', avatar_url: null,
+  };
+  const profileViaEmail = resolveDmConversationDisplay({
+    ...raw1on1Conv, name: 'Direct Message', other_users: [], other_user: emailProfile,
+  }, meId);
+  assert.equal(profileViaEmail.name, 'teammate');
+  assert.equal(profileViaEmail.other_user?.email, 'teammate@example.com');
+
+  const savedProfile = members[1];
+  const partialProfile = { ...savedProfile, email: '', avatar_url: null };
+  const enrichedProfile = resolveDmConversationDisplay({
+    ...raw1on1Conv, name: 'Personal chat', other_users: [partialProfile],
+  }, meId, new Map([[savedProfile.id, savedProfile]]));
+  assert.equal(enrichedProfile.name, 'Manali');
+  assert.equal(enrichedProfile.other_user?.email, savedProfile.email);
+  assert.equal(enrichedProfile.other_user?.avatar_url, savedProfile.avatar_url);
+
+  const fallbackTopic = resolveDmConversationDisplay({
+    ...raw1on1Conv,
+    name: 'Direct Message',
+    topic: '  Release updates  ',
+    other_users: [],
+    other_user: { ...emailProfile, display_name: rawDmKey, email: `${manaliId}@example.com` },
+  }, meId);
+  assert.equal(fallbackTopic.name, 'Release updates');
+
+  const namedGroup = resolveDmConversationDisplay({
+    ...raw1on1Conv, name: '  Release Team  ', topic: meId, other_users: [members[1], members[2]],
+  }, meId);
+  assert.equal(namedGroup.name, 'Release Team');
+  const emptyGroup = resolveDmConversationDisplay({
+    ...raw1on1Conv, name: 'gdm:empty', other_users: [],
+  }, meId);
+  assert.equal(emptyGroup.name, 'Group Conversation');
+  const partiallyNamedGroup = resolveDmConversationDisplay({
+    ...raw1on1Conv, name: 'gdm:partial', other_users: [
+      savedProfile,
+      { id: ananyaId, display_name: 'Unknown User', email: '', avatar_url: null },
+    ],
+  }, meId);
+  assert.equal(partiallyNamedGroup.name, 'Manali');
 
   // 3. Group DM with topic uses custom topic; without topic uses participant display names
   const groupWithTopic = resolveDmConversationDisplay(

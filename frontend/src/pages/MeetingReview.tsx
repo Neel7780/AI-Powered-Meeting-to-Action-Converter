@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
+import { agentTaskHref } from '../services/agentTasksApi';
 import { 
   CheckCheck, 
   LoaderCircle, 
@@ -19,6 +20,8 @@ import type {
   MeetingDetails, 
   WorkspaceMember 
 } from '../types/review';
+import type { GitHubChatRepository } from '../types/chat';
+import { getGitHubChatAccess } from '../services/chatApi';
 import { reviewApi } from '../services/reviewApi';
 import { ActionItemReviewCard } from '../components/review/ActionItemReviewCard';
 import { Button } from '../components/ui/button';
@@ -26,6 +29,7 @@ import { Button } from '../components/ui/button';
 export interface MeetingReviewProps {
   meetingId?: string;
   workspaceId?: string;
+  aiProcessing?: boolean;
   onChanged?: () => Promise<void>;
   onOpenSource?: (itemId: string) => void;
   onNavigateBack?: () => void;
@@ -35,6 +39,7 @@ export interface MeetingReviewProps {
 export function MeetingReview({
   meetingId: propMeetingId,
   workspaceId: propWorkspaceId,
+  aiProcessing,
   onChanged,
   onOpenSource,
 }: MeetingReviewProps) {
@@ -45,6 +50,7 @@ export function MeetingReview({
   const [meeting, setMeeting] = useState<MeetingDetails | null>(null);
   const [candidates, setCandidates] = useState<ActionItemCandidate[]>([]);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [githubRepositories, setGitHubRepositories] = useState<GitHubChatRepository[]>([]);
   const [manualTasks, setManualTasks] = useState<ManualTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -61,35 +67,38 @@ export function MeetingReview({
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDescription, setTaskDescription] = useState('');
   const [taskAssigneeId, setTaskAssigneeId] = useState('');
+  const [taskRepository, setTaskRepository] = useState('');
   const [taskPriority, setTaskPriority] = useState<'low' | 'normal' | 'high' | 'urgent'>('normal');
   const [taskDueDate, setTaskDueDate] = useState('');
   const [isAssigning, setIsAssigning] = useState(false);
 
-  const isNoAiMode = meeting?.ai_processing === false;
+  const allowsAgent = (aiProcessing ?? meeting?.ai_processing) === true;
+  const isNoAiMode = (aiProcessing ?? meeting?.ai_processing) === false;
+  const assigningAgent = allowsAgent && taskAssigneeId === 'ai_agent';
+  const readableRepositories = githubRepositories.filter((repo) => repo.actions.some(({ id }) => id === 'read_repository'));
 
   const loadReview = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
       const people = await reviewApi.fetchWorkspaceMembers(workspaceId).catch(() => []);
-      const [items, details, tasks] = await Promise.all([
-        reviewApi.fetchActionItemCandidates(meetingId, people).catch(() => []),
+      const [items, details, tasks, ghAccess] = await Promise.all([
+        reviewApi.fetchActionItemCandidates(meetingId, people),
         reviewApi.fetchMeetingDetails(meetingId).catch(() => null),
         reviewApi.fetchMeetingTasks(meetingId).catch(() => []),
+        getGitHubChatAccess(workspaceId).catch(() => null),
       ]);
       setMembers(people);
       setCandidates(items);
       setMeeting(details);
       setManualTasks(tasks);
-      if (people.length > 0 && !taskAssigneeId) {
-        setTaskAssigneeId(people[0].user_id || people[0].id);
-      }
+      setGitHubRepositories(ghAccess?.repositories || []);
     } catch {
       setLoadError('Could not load suggested actions.');
     } finally {
       setLoading(false);
     }
-  }, [meetingId, workspaceId, taskAssigneeId]);
+  }, [meetingId, workspaceId]);
 
   useEffect(() => {
     void loadReview();
@@ -104,6 +113,19 @@ export function MeetingReview({
       if (onChanged) void onChanged();
     } catch (error) {
       setMessage({ text: (error as Error).message || 'Could not finish that action.', error: true });
+      if (error instanceof Error && 'status' in error && error.status === 409) {
+        const latest = await reviewApi.fetchActionItemCandidates(meetingId, members).catch(() => null);
+        if (latest) {
+          setCandidates((current) => {
+            const byId = new Map(current.map((item) => [item.id, item]));
+            return latest.map((item) => {
+              const local = byId.get(item.id);
+              return item.status === 'pending' && local?.status === 'pending' ? local : item;
+            });
+          });
+          if (onChanged) void onChanged();
+        }
+      }
     } finally {
       setOperation(null);
     }
@@ -126,7 +148,7 @@ export function MeetingReview({
 
   const update = async (item: ActionItemCandidate, changes: Partial<ActionItemCandidate>) => {
     try {
-      const updated = await reviewApi.updateActionItem(item.id, changes);
+      const updated = await reviewApi.editActionItem(item, changes, members);
       setCandidates((current) => current.map((candidate) => (candidate.id === item.id ? updated : candidate)));
     } catch {
       setMessage({ text: 'Could not update this action.', error: true });
@@ -153,17 +175,20 @@ export function MeetingReview({
       const created = await reviewApi.createManualTask(meetingId, workspaceId, {
         title: taskTitle.trim(),
         description: taskDescription.trim() || undefined,
-        assignee_user_id: taskAssigneeId || undefined,
+        assignee_user_id: taskAssigneeId && taskAssigneeId !== 'ai_agent' ? taskAssigneeId : undefined,
+        execution_type: assigningAgent ? 'agent' : 'human',
+        github_repository_id: assigningAgent && taskRepository ? Number(taskRepository) : undefined,
         priority: taskPriority,
         deadline_utc: taskDueDate ? new Date(taskDueDate).toISOString() : undefined,
-        source_excerpt: 'Manual task assignment (No-AI mode)',
       });
       setManualTasks((prev) => [created, ...prev]);
       setTaskTitle('');
       setTaskDescription('');
       setTaskDueDate('');
       setShowAssignModal(false);
-      setMessage({ text: 'Task successfully assigned to participant.' });
+      setTaskAssigneeId('');
+      setTaskRepository('');
+      setMessage({ text: assigningAgent ? 'Task assigned to the AI Agent.' : 'Task created.' });
       if (onChanged) void onChanged();
     } catch (err) {
       setMessage({ text: (err as Error).message || 'Failed to assign task.', error: true });
@@ -184,10 +209,24 @@ export function MeetingReview({
   };
 
   const pending = candidates.filter((item) => item.status === 'pending');
-  const approvable = pending.filter((item) => item.assignee_id && !item.blocked_by_id);
+  const candidateById = new Map(candidates.map((item) => [item.id, item]));
+  const assigned = new Set(pending.filter((item) => item.assignee_id || item.execution_type === 'agent').map((item) => item.id));
+  const canApproveInBatch = (item: ActionItemCandidate) => {
+    const seen = new Set<string>();
+    let current: ActionItemCandidate | undefined = item;
+    while (current?.status === 'pending' && assigned.has(current.id) && !seen.has(current.id)) {
+      seen.add(current.id);
+      if (!current.blocked_by_id) return true;
+      current = candidateById.get(current.blocked_by_id);
+    }
+    return current?.status === 'approved';
+  };
+  const approvable = pending.filter(canApproveInBatch);
   const visible = candidates.filter((item) => {
     if (status !== item.status) return false;
-    if (assignee && (assignee === 'unassigned' ? item.assignee_id : item.assignee_id !== assignee)) return false;
+    if (assignee === 'ai_agent' && item.execution_type !== 'agent') return false;
+    if (assignee === 'unassigned' && (item.assignee_id || item.execution_type === 'agent')) return false;
+    if (assignee && assignee !== 'ai_agent' && assignee !== 'unassigned' && item.assignee_id !== assignee) return false;
     if (!search.trim()) return true;
     const term = search.trim().toLowerCase();
     return item.title.toLowerCase().includes(term) || item.description.toLowerCase().includes(term);
@@ -259,7 +298,7 @@ export function MeetingReview({
           </Button>
           {!isNoAiMode && approvable.length > 1 && (
             <Button size="sm" variant="outline" disabled={Boolean(operation)} onClick={() => approve(approvable)}>
-              <CheckCheck /> Approve {approvable.length} {hasFilters ? 'shown' : approvable.length < visible.length ? 'assigned' : 'actions'}
+              <CheckCheck /> Approve {approvable.length} actions
             </Button>
           )}
         </div>
@@ -301,11 +340,15 @@ export function MeetingReview({
                   </div>
                   {task.description && <p className="text-xs text-neutral-400">{task.description}</p>}
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-400">
-                    <span>Assignee: <strong className="text-neutral-200">{task.assignee?.full_name || 'Assigned member'}</strong></span>
-                    {task.deadline_utc && <span>Due: {new Date(task.deadline_utc).toLocaleDateString()}</span>}
+                    <span>Assignee: <strong className="text-neutral-200">{task.execution_type === 'agent' ? 'AI Agent' : task.assignee?.full_name || 'Unassigned'}</strong></span>
+                    {task.deadline_utc && <span>Due: {new Date(task.deadline_utc).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>}
                   </div>
                 </div>
-                <Button
+                {task.execution_type === 'agent' ? (
+                  <Link className="text-xs font-medium text-indigo-300 hover:underline" to={agentTaskHref(workspaceId, task.id)}>
+                    Open agent task
+                  </Link>
+                ) : <Button
                   size="sm"
                   variant="ghost"
                   onClick={() => handleDeleteManualTask(task.id)}
@@ -313,7 +356,7 @@ export function MeetingReview({
                   aria-label={`Delete task ${task.title}`}
                 >
                   <Trash2 className="size-4" />
-                </Button>
+                </Button>}
               </li>
             ))}
           </ul>
@@ -381,6 +424,7 @@ export function MeetingReview({
               >
                 <option value="">All owners</option>
                 <option value="unassigned">Unassigned</option>
+                <option value="ai_agent">AI Agent</option>
                 {members.map((member) => (
                   <option key={member.user_id} value={member.user_id}>
                     {member.full_name}
@@ -414,6 +458,9 @@ export function MeetingReview({
                   <ActionItemReviewCard
                     item={item}
                     members={members}
+                    githubRepositories={githubRepositories}
+                    prerequisite={item.blocked_by_id ? candidateById.get(item.blocked_by_id) : undefined}
+                    deadlineTimezone={meeting?.timezone}
                     disabled={Boolean(operation)}
                     busy={operation === item.id || (operation === 'batch' && approvable.includes(item))}
                     onApprove={() => approve([item])}
@@ -430,7 +477,7 @@ export function MeetingReview({
                 {hasFilters
                   ? 'No actions match these filters.'
                   : status === 'pending'
-                  ? 'All suggestions have been reviewed.'
+                  ? candidates.length ? 'All suggestions have been reviewed.' : 'No action suggestions are available. You can run extraction from the transcript.'
                   : `No ${status} actions.`}
               </p>
               {hasFilters && (
@@ -508,9 +555,14 @@ export function MeetingReview({
                     id="manual-task-assignee"
                     className="field w-full text-sm"
                     value={taskAssigneeId}
-                    onChange={(e) => setTaskAssigneeId(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTaskAssigneeId(val);
+                      if (val !== 'ai_agent') setTaskRepository('');
+                    }}
                   >
                     <option value="">Unassigned</option>
+                    {allowsAgent && <option value="ai_agent">AI Agent</option>}
                     {members.map((m) => (
                       <option key={m.user_id || m.id} value={m.user_id || m.id}>
                         {m.full_name} ({m.email})
@@ -537,13 +589,26 @@ export function MeetingReview({
                 </div>
               </div>
 
+              {assigningAgent && readableRepositories.length > 0 && (
+                <div>
+                  <label className="field-label" htmlFor="manual-task-repo">GitHub repository (optional)</label>
+                  <select id="manual-task-repo" className="field w-full text-sm" value={taskRepository}
+                    onChange={(event) => setTaskRepository(event.target.value)}>
+                    <option value="">Let agent decide</option>
+                    {readableRepositories.map((repo) => (
+                      <option key={repo.repository_id} value={repo.repository_id}>{repo.full_name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="field-label" htmlFor="manual-task-due">
-                  Deadline (Optional)
+                  Deadline (optional, your local time)
                 </label>
                 <input
                   id="manual-task-due"
-                  type="date"
+                  type="datetime-local"
                   className="field w-full text-sm"
                   value={taskDueDate}
                   onChange={(e) => setTaskDueDate(e.target.value)}

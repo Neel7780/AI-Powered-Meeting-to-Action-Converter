@@ -77,8 +77,8 @@ export function MeetingCreationForm({ workspaceId, initialDate, onComplete, onBu
 
   const selectFile = (next?: File) => {
     if (!next) return;
-    if (!/\.(txt|vtt|srt|docx)$/i.test(next.name)) {
-      setError('Choose a .txt, .vtt, .srt or .docx transcript.');
+    if (!/\.(txt|vtt|srt|docx|pdf)$/i.test(next.name)) {
+      setError('Choose a .txt, .vtt, .srt, .docx or .pdf transcript.');
     } else if (next.size === 0 || next.size > 10 * 1024 * 1024) {
       setError('Choose a non-empty transcript up to 10 MB.');
     } else {
@@ -309,9 +309,9 @@ export function MeetingCreationForm({ workspaceId, initialDate, onComplete, onBu
             ) : transcriptTab === 'paste' ? <textarea className="field min-h-36 text-sm" aria-label="Meeting transcript" placeholder="Paste your transcript or meeting notes…" value={text} disabled={uploaded} onChange={(e) => setText(e.target.value)} /> : (
               <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (!uploaded) selectFile(e.dataTransfer.files[0]); }}>
                 <button type="button" disabled={uploaded} onClick={() => fileInput.current?.click()} className="w-full rounded-lg border border-dashed border-white/20 px-4 py-7 text-center hover:bg-white/5">
-                  <Upload className="mx-auto mb-2 size-5 text-indigo-300" /><span className="block text-sm text-white">{file ? file.name : 'Choose a transcript or drop it here'}</span><span className="mt-1 block text-xs text-neutral-500">TXT, VTT, SRT or DOCX · Up to 10 MB</span>
+                  <Upload className="mx-auto mb-2 size-5 text-indigo-300" /><span className="block text-sm text-white">{file ? file.name : 'Choose a transcript or drop it here'}</span><span className="mt-1 block text-xs text-neutral-500">TXT, VTT, SRT, DOCX or PDF · Up to 10 MB</span>
                 </button>
-                <input ref={fileInput} type="file" aria-label="Upload transcript file" className="sr-only" accept=".txt,.vtt,.srt,.docx" onChange={(e) => selectFile(e.target.files?.[0])} />
+                <input ref={fileInput} type="file" aria-label="Upload transcript file" className="sr-only" accept=".txt,.vtt,.srt,.docx,.pdf" onChange={(e) => selectFile(e.target.files?.[0])} />
               </div>
             )}
           </div>

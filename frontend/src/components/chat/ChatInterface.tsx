@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   confirmGitHubDraft,
+  confirmSlackDraft,
   createChatSession,
   deleteChatSession,
   getChatSession,
@@ -83,10 +84,23 @@ const WORK_PROMPTS = [
   },
 ];
 
-const GITHUB_PROMPTS = [
+const GITHUB_PROMPTS: Array<{
+  action: string;
+  requiredActions?: string[];
+  icon: string;
+  title: string;
+  query: string;
+}> = [
   { action: 'read_repository', icon: '📁', title: 'Repository details', query: 'Show repository details' },
   { action: 'read_issues', icon: '📋', title: 'Open issues', query: 'Show recent open issues' },
   { action: 'read_pull_requests', icon: '🔀', title: 'Open pull requests', query: 'Show recent open pull requests' },
+  {
+    action: 'open_pull_request',
+    requiredActions: ['create_branch', 'open_pull_request'],
+    icon: '📝',
+    title: 'Update README',
+    query: 'Read README.md and suggest an update in a pull request',
+  },
 ];
 
 /** Local storage helpers scoped by authenticated user and workspace */
@@ -158,6 +172,9 @@ function ScopedChatInterface({
   const [accessRefresh, setAccessRefresh] = useState(0);
   const [selectedRepositoryId, setSelectedRepositoryId] = useState<number>();
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
+  const [conversationSummary, setConversationSummary] = useState<string | null>(null);
+  const [summarizedCount, setSummarizedCount] = useState(0);
+  const [expandedDraftChanges, setExpandedDraftChanges] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -199,6 +216,8 @@ function ScopedChatInterface({
     setGitHubError('');
     setSelectedRepositoryId(undefined);
     setMessages([]);
+    setConversationSummary(null);
+    setSummarizedCount(0);
     setExpandedCitations({});
 
     // Fetch backend sessions and merge
@@ -260,6 +279,8 @@ function ScopedChatInterface({
   const handleNewChat = () => {
     setActiveSessionId(null);
     setMessages([]);
+    setConversationSummary(null);
+    setSummarizedCount(0);
     setExpandedCitations({});
     setInput('');
     setTimeout(() => inputRef.current?.focus(), 100);
@@ -270,6 +291,8 @@ function ScopedChatInterface({
     setMode(nextMode);
     setActiveSessionId(null);
     setMessages([]);
+    setConversationSummary(null);
+    setSummarizedCount(0);
     setExpandedCitations({});
     setInput('');
     if (nextMode === 'github') {
@@ -291,6 +314,8 @@ function ScopedChatInterface({
     setMode('meetings');
     setActiveSessionId(targetSessionId);
     setSelectedMeetingId(session.selected_meeting_id || '');
+    setConversationSummary(null);
+    setSummarizedCount(0);
     setExpandedCitations({});
 
     if (session.messages && session.messages.length > 0) {
@@ -414,14 +439,18 @@ function ScopedChatInterface({
     let streamedText = '';
 
     try {
-      // Build history of previous turns
-      const historyTurns = messages
+      // Build recent 6-turn window and any newly overflowed turns since last summary
+      const validHistory = messages
         .filter((m) => !m.id.startsWith('err-') && !m.content.startsWith('⚠️'))
-        .slice(-6)
         .map((m) => ({
           role: m.role,
           content: m.content.slice(0, 2000),
         }));
+      const windowStart = Math.max(0, validHistory.length - 6);
+      const historyTurns = validHistory.slice(windowStart);
+      const overflowTurns = windowStart > summarizedCount
+        ? validHistory.slice(summarizedCount, windowStart)
+        : [];
 
       const res = targetMode === 'meetings'
         ? await sendChatMessageStream(
@@ -431,6 +460,8 @@ function ScopedChatInterface({
               meeting_id: selectedMeetingId ? selectedMeetingId : null,
               query: text,
               history: historyTurns,
+              summary: conversationSummary,
+              overflow_history: overflowTurns,
               session_id: targetSessionId,
             },
             {
@@ -470,7 +501,9 @@ function ScopedChatInterface({
             meeting_id: null,
             repository_id: targetMode === 'github' ? repository?.repository_id : undefined,
             query: text,
-            history: targetMode === 'github' ? [] : historyTurns,
+            history: historyTurns,
+            summary: conversationSummary,
+            overflow_history: overflowTurns,
             session_id: null,
           });
 
@@ -483,6 +516,7 @@ function ScopedChatInterface({
         suggestedFollowups: res.suggested_followups || [],
         contextCount: res.meeting_context_count,
         githubDraft: res.github_draft ?? undefined,
+        slackDraft: res.slack_draft ?? undefined,
         githubLinks: res.github_links || [],
       };
 
@@ -519,6 +553,12 @@ function ScopedChatInterface({
         });
         if (res.citations && res.citations.length > 0) {
           setExpandedCitations((prev) => ({ ...prev, [assistantMessage.id]: true }));
+        }
+        if (typeof res.conversation_summary === 'string') {
+          setConversationSummary(res.conversation_summary || null);
+          setSummarizedCount(windowStart);
+        } else if (overflowTurns.length > 0) {
+          setSummarizedCount(windowStart);
         }
       }
     } catch (err: any) {
@@ -585,6 +625,44 @@ function ScopedChatInterface({
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
       if (modeRef.current === 'github' && workspaceIdRef.current === workspaceId) {
+        setMessages((prev) => [
+          ...prev.map((item) =>
+            item.id === message.id && message.githubDraft?.action === 'implement_issue'
+              ? { ...item, githubDraft: message.githubDraft }
+              : item
+          ),
+          errorMessage,
+        ]);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConfirmSlack = async (message: ChatMessage) => {
+    if (!message.slackDraft || !workspaceId || loading) return;
+    setLoading(true);
+    const savedDraft = message.slackDraft;
+    setMessages((prev) => prev.map((item) => item.id === message.id ? { ...item, slackDraft: undefined } : item));
+    try {
+      const res = await confirmSlackDraft(workspaceId, savedDraft.id);
+      const confirmedMessage: ChatMessage = {
+        id: `asst-${Date.now()}`,
+        role: 'assistant',
+        content: res.answer,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      if (workspaceIdRef.current === workspaceId) {
+        setMessages((prev) => [...prev, confirmedMessage]);
+      }
+    } catch (err: any) {
+      const errorMessage: ChatMessage = {
+        id: `err-${Date.now()}`,
+        role: 'assistant',
+        content: `⚠️ **Unable to send Slack message:** ${err?.message || 'Server error. Please try again.'}`,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      if (workspaceIdRef.current === workspaceId) {
         setMessages((prev) => [...prev, errorMessage]);
       }
     } finally {
@@ -613,7 +691,10 @@ function ScopedChatInterface({
     ? STARTER_PROMPTS
     : mode === 'workspace'
       ? WORK_PROMPTS
-      : GITHUB_PROMPTS.filter((prompt) => repository?.actions.some((action) => action.id === prompt.action));
+      : GITHUB_PROMPTS.filter((prompt) => {
+          const required = prompt.requiredActions ?? [prompt.action];
+          return required.every((req) => repository?.actions.some((action) => action.id === req));
+        });
   const placeholder = mode === 'github'
     ? (repository ? `Ask about ${repository.full_name}…` : 'Choose a repository to continue…')
     : mode === 'meetings'
@@ -903,6 +984,8 @@ function ScopedChatInterface({
                   disabled={loading}
                   onChange={(event) => {
                     setMessages([]);
+                    setConversationSummary(null);
+                    setSummarizedCount(0);
                     setInput('');
                     setSelectedRepositoryId(Number(event.target.value));
                   }}
@@ -942,6 +1025,15 @@ function ScopedChatInterface({
                     <li key={action.id}>{action.label}{action.mode === 'write' && ' (confirm first)'}</li>
                   ))}
                 </ul>
+                {repository.level === 'write'
+                  && (!repository.actions.some((a) => a.id === 'create_branch')
+                    || !repository.actions.some((a) => a.id === 'open_pull_request')) && (
+                  <p className="mt-1.5 text-amber-300">
+                    File writes and PR drafts need <strong>Contents: Read and write</strong> and{' '}
+                    <strong>Pull requests: Read and write</strong> accepted on GitHub, then <strong>Sync access</strong> in{' '}
+                    <Link className="underline" to="/settings/github">GitHub settings</Link>.
+                  </p>
+                )}
               </details>
             )}
           </div>
@@ -1077,19 +1169,89 @@ function ScopedChatInterface({
 
                       {msg.githubDraft && (
                         <div className="rounded-xl border border-indigo-500/30 dashboard-surface bg-[#0e0e14] p-3 text-xs space-y-2">
-                          <p className="font-medium text-white">
-                            {msg.githubDraft.repository} · {msg.githubDraft.action === 'comment'
-                              ? `Comment on #${msg.githubDraft.issue_number}` : 'New issue'}
-                          </p>
-                          {msg.githubDraft.title && <p className="text-neutral-200">{msg.githubDraft.title}</p>}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-medium text-white">
+                              {msg.githubDraft.repository} ·{' '}
+                              {msg.githubDraft.action === 'implement_issue'
+                                ? (msg.githubDraft.issue_number ? `Implement #${msg.githubDraft.issue_number}` : 'Implement via PR')
+                                : msg.githubDraft.action === 'comment'
+                                  ? `Comment on #${msg.githubDraft.issue_number}`
+                                  : 'New issue'}
+                            </p>
+                            {msg.githubDraft.action === 'implement_issue' && msg.githubDraft.branch_name && (
+                              <span className="rounded bg-white/5 px-2 py-0.5 font-mono text-[11px] text-indigo-300">
+                                {msg.githubDraft.base_branch || 'main'} → {msg.githubDraft.branch_name}
+                              </span>
+                            )}
+                          </div>
+                          {(msg.githubDraft.pr_title || msg.githubDraft.title) && (
+                            <p className="font-medium text-neutral-200">{msg.githubDraft.pr_title || msg.githubDraft.title}</p>
+                          )}
                           {msg.githubDraft.body && <p className="whitespace-pre-wrap text-neutral-300">{msg.githubDraft.body}</p>}
+                          {msg.githubDraft.changes && msg.githubDraft.changes.length > 0 && (
+                            <div className="space-y-1.5 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedDraftChanges((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-300 hover:text-indigo-200"
+                              >
+                                {expandedDraftChanges[msg.id] ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                                {expandedDraftChanges[msg.id] ? 'Hide' : 'Preview'} {msg.githubDraft.changes.length} file change{msg.githubDraft.changes.length === 1 ? '' : 's'}
+                              </button>
+                              {expandedDraftChanges[msg.id] && (
+                                <div className="space-y-2 rounded-lg border border-white/10 bg-[#09090d] p-2">
+                                  {msg.githubDraft.changes.map((change, idx) => (
+                                    <div key={`${change.path}-${idx}`} className="space-y-1">
+                                      <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                                        <span className="truncate text-neutral-200">{change.path}</span>
+                                        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] uppercase ${change.operation === 'delete' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
+                                          {change.operation}
+                                        </span>
+                                      </div>
+                                      {change.operation !== 'delete' && change.content && (
+                                        <pre className="max-h-36 overflow-auto rounded bg-black/40 p-2 font-mono text-[11px] text-neutral-300">{change.content}</pre>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
                           <button
                             type="button"
                             disabled={loading}
                             onClick={() => void handleConfirm(msg)}
                             className="rounded-md bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
                           >
-                            Confirm
+                            {msg.githubDraft.action === 'implement_issue' ? 'Confirm & Open PR' : 'Confirm'}
+                          </button>
+                        </div>
+                      )}
+
+                      {msg.slackDraft && (
+                        <div className="rounded-xl border border-emerald-500/30 dashboard-surface bg-[#0e0e14] p-3 text-xs space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-medium text-white">
+                              Slack ·{' '}
+                              {msg.slackDraft.action === 'notify_member'
+                                ? `DM to ${msg.slackDraft.target_label || 'member'}`
+                                : `#${msg.slackDraft.channel_name || msg.slackDraft.channel_id || 'channel'}`}
+                            </p>
+                            <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] uppercase text-emerald-300">
+                              Confirm Slack Send
+                            </span>
+                          </div>
+                          {msg.slackDraft.title && (
+                            <p className="font-medium text-neutral-200">{msg.slackDraft.title}</p>
+                          )}
+                          <p className="whitespace-pre-wrap text-neutral-300">{msg.slackDraft.body}</p>
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => void handleConfirmSlack(msg)}
+                            className="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            Confirm &amp; Send to Slack
                           </button>
                         </div>
                       )}

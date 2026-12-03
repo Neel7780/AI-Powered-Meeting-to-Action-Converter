@@ -24,6 +24,7 @@ import TeamPage from "../pages/TeamPage";
 import AnalyticsPage from "../pages/AnalyticsPage";
 import SprintVelocityPage from "../pages/SprintVelocityPage";
 import GitHubSettings from "./GitHubSettings";
+import SlackSettings from "./SlackSettings";
 import AccountSettings from "./AccountSettings";
 import WorkspaceSettings from "./WorkspaceSettings";
 import MeetingsPage from "../pages/MeetingsPage";
@@ -56,6 +57,7 @@ export default function Dashboard() {
   const isAnalyticsPage = location.pathname === "/analytics";
   const isVelocityPage = location.pathname === "/velocity";
   const isGitHubPage = location.pathname === "/settings/github";
+  const isSlackPage = location.pathname === "/settings/slack";
   const isWorkspaceSettingsPage = location.pathname === "/settings/workspace";
   const isAccountSettingsPage = location.pathname === "/settings" || location.pathname === "/settings/account";
 
@@ -141,6 +143,8 @@ export default function Dashboard() {
             <WorkspaceSettings key={currentWorkspace?.id} />
           ) : isGitHubPage ? (
             <GitHubSettings key={currentWorkspace?.id} />
+          ) : isSlackPage ? (
+            <SlackSettings key={currentWorkspace?.id} />
           ) : isChatPage ? (
             <ChatPage />
           ) : isTasksPage ? (

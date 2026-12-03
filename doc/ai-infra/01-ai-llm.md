@@ -1,5 +1,6 @@
 # G-10 IT314 — Deep Research: LLM / AI Extraction
-**Verified:** 22 September 2026  
+**Initial research verified:** 22 September 2026  
+**Updated for active stack:** 3 December 2026  
 **Project:** AI-Powered Meeting-to-Action Converter for Teams
 
 ## 1. Project requirements
@@ -22,12 +23,42 @@ Current measurable targets:
 - Average LLM cost: <=₹5 per 30-minute transcript, *estimated* from logged tokens × list price over 100 benchmark runs. Actual spend during the course project is ₹0 (free tiers and free credits only).
 - Provider portability: provider-specific code behind an adapter.
 
-> Prices, limits, and model versions below were checked on 22 September 2026. Re-verify every link before final submission.
+> **Active Production Provider (December 2026):** The backend uses **Amazon Bedrock** (`ChatBedrockConverse` via `langchain-aws`, defaulting to `amazon.nova-lite-v1:0` in `us-east-1`, funded via approved AWS credits) as the primary LLM provider across all AI features, with **Google Gemini (`gemini-3.1-flash-lite`)** retained as a configured fallback on chat and structured-output pipelines (`LLM_PROVIDER_ALLOWLIST=bedrock,gemini`). See Section 2 and [`backend/README.md`](../../backend/README.md).
+>
+> Prices, limits, and candidate model versions below from the initial research were checked on 22 September 2026. Re-verify third-party links before final submission.
 
 Source of truth:
 https://www.notion.so/G-10-IT314-Team-Hub-1666e879513483b0be7881b1b3ccff07
 
-## 2. Current model candidates
+## 2. Active provider and evaluated candidates
+
+### Active Primary Provider — Amazon Bedrock (`amazon.nova-lite-v1:0`)
+
+Current default model ID:
+`amazon.nova-lite-v1:0` (or account-enabled regional inference profile IDs such as `us.amazon.nova-lite-v1:0`)
+
+Implementation & backend configuration:
+- Client & library: `ChatBedrockConverse` (`langchain-aws`) centralized in [`backend/app/services/llm/bedrock.py`](../../backend/app/services/llm/bedrock.py).
+- Environment variables (server-side only, never exposed to the frontend):
+  - `AWS_BEARER_TOKEN_BEDROCK` (Bedrock API key generated under **API keys** in the Amazon Bedrock console)
+  - `AWS_REGION` (default: `us-east-1`)
+  - `BEDROCK_MODEL_ID` (default: `amazon.nova-lite-v1:0`)
+  - `LLM_PROVIDER_ALLOWLIST` (default: `bedrock,gemini`)
+- Supported capabilities used: Bedrock Converse API structured output (`.with_structured_output`) and tool calling (`.bind_tools`) for transcript extraction, meeting summaries, meeting Q&A chat, workspace/GitHub copilot, follow-up drafts, refinement, and task-agent routing.
+- Client timeout & token bounds: `connect_timeout=10s`, `read_timeout=60s`, default `max_tokens=4096` with `standard` SDK retries (`total_max_attempts=3`), tightened to `max_tokens=900` (structured/streaming) or `1800` (tool calling) with `total_max_attempts=1` for copilot calls.
+
+AWS credits, billing & telemetry:
+- Operated under approved **AWS credits** rather than zero-cost API tiers; credit eligibility and expiry are account-specific, so check AWS Billing before high-volume runs.
+- `llm_runs` logs `provider="bedrock"`, `model_version=settings.BEDROCK_MODEL_ID`, `input_tokens`, `output_tokens`, and `latency_ms`; `est_cost_inr` is recorded as `null` rather than applying stale Gemini list-rate conversions.
+
+Sources:
+https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html
+https://docs.langchain.com/oss/python/integrations/chat/bedrock
+
+Project fit:
+- Single shared LangChain client across all backend AI pipelines (`extraction`, `summaries`, `chat`, `copilot`, `follow-up`, `refinement`, `task agent`).
+- Preserves existing prompt-injection wrapping, verbatim `source_excerpt` checks, meeting `ai_processing` (No-AI mode) enforcement, human review gates, and deterministic fallbacks.
+- Pairs with `LLM_PROVIDER_ALLOWLIST=bedrock,gemini`: `create_chat_model` and `create_structured_model` attach Gemini as a `.with_fallbacks(...)` target when configured, while copilot/tool-calling helpers (`create_copilot_model`, `create_tool_model`, `create_copilot_stream_model`) require Bedrock directly.
 
 ### Candidate A — Google Gemini 3.1 Flash-Lite
 
@@ -135,23 +166,23 @@ Zero-budget and privacy constraints:
 
 ## 3. Current comparison
 
-| Criterion | Gemini 3.1 Flash-Lite | Sarvam 105B | DeepSeek V4.1-Flash |
-|---|---|---|---|
-| Current API model | `gemini-3.1-flash-lite` | `sarvam-105b` | `deepseek-flash` |
-| Free/credit path | Free tier (inputs may train Google models) | ₹100 signup credits | None: paid top-up required |
-| Input cost | $0.25/M standard text | ₹29.28/M | $0.15/M off-peak, $0.30/M peak |
-| Output cost | $1.50/M | ₹73.20/M | $0.60/M off-peak, $1.20/M peak |
-| Structured output | Yes | Verify exact schema path in prototype | JSON Output |
-| Tool/function calling | Yes | Verify exact API path used | Tool calls supported |
-| Context | 1,048,576 tokens | 128K tokens | 1M tokens |
-| Indic/Hinglish focus | General | Strong project-specific candidate | General; benchmark required |
-| Main role | Low-cost baseline | Indian-language benchmark | Cheapest paid benchmark |
+| Criterion | Amazon Bedrock (Active) | Gemini 3.1 Flash-Lite | Sarvam 105B | DeepSeek V4.1-Flash |
+|---|---|---|---|---|
+| Current API model | `amazon.nova-lite-v1:0` (configurable via `BEDROCK_MODEL_ID`) | `gemini-3.1-flash-lite` | `sarvam-105b` | `deepseek-flash` |
+| Free/credit path | Approved AWS credits (account-specific; monitor AWS Billing) | Free tier (inputs may train Google models) | ₹100 signup credits | None: paid top-up required |
+| Input cost | AWS usage billing (`est_cost_inr` logged as `null`) | $0.25/M standard text | ₹29.28/M | $0.15/M off-peak, $0.30/M peak |
+| Output cost | AWS usage billing (`est_cost_inr` logged as `null`) | $1.50/M | ₹73.20/M | $0.60/M off-peak, $1.20/M peak |
+| Structured output | Yes (Converse API via `ChatBedrockConverse`) | Yes | Verify exact schema path in prototype | JSON Output |
+| Tool/function calling | Yes (Converse API tool calling) | Yes | Verify exact API path used | Tool calls supported |
+| Context | Depends on selected Bedrock model ID | 1,048,576 tokens | 128K tokens | 1M tokens |
+| Indic/Hinglish focus | General (model-dependent) | General | Strong project-specific candidate | General; benchmark required |
+| Main role | Active primary backend provider | Configured fallback & initial baseline | Indian-language research benchmark | Cheapest paid research benchmark |
 
 ### Selection rule
 
-Run Gemini and Sarvam against the same labelled dataset (add DeepSeek only if paid credit is available). The default provider for the course project must have a zero-cost path (Gemini free tier or Sarvam credits).
+In the current codebase, **Amazon Bedrock** (`BEDROCK_MODEL_ID`, default `amazon.nova-lite-v1:0`) is the active primary provider configured through `backend/app/services/llm/bedrock.py`, with **Gemini 3.1 Flash-Lite** acting as a configured fallback on chat and structured-output calls (`LLM_PROVIDER_ALLOWLIST=bedrock,gemini`) alongside deterministic fallbacks.
 
-Select the default provider using measured:
+For evaluation benchmarks across providers, select/compare using measured:
 - precision;
 - recall;
 - assignee accuracy;
@@ -172,11 +203,12 @@ Preprocessor
    - preserve original text
    |
    v
-LLM Provider Adapter
+LLM Provider Adapter (backend/app/services/llm/bedrock.py)
    |
-   +--> Gemini   (primary, free tier)
-   +--> Sarvam   (fallback + Hinglish, free credits)
-   +--> DeepSeek (optional, paid)
+   +--> Amazon Bedrock (primary, ChatBedrockConverse / amazon.nova-lite-v1:0)
+   +--> Gemini         (configured fallback for chat & structured calls)
+   +--> Sarvam         (initial Hinglish research candidate; not wired in backend)
+   +--> DeepSeek       (optional paid research candidate; not wired in backend)
    |
    v
 Schema Validation
@@ -261,8 +293,8 @@ The system prompt should instruct the model to:
 
 ## 7. Evaluation tasks
 
-### Task 1 — Build the provider adapter
-Create one stable `LLMProvider` interface with Gemini and Sarvam adapters (DeepSeek adapter only if paid credit is available).
+### Task 1 — Maintain the shared provider adapter
+The backend implements one shared adapter module (`backend/app/services/llm/bedrock.py`) using **Amazon Bedrock** (`ChatBedrockConverse`) as primary and **Google Gemini** (`ChatGoogleGenerativeAI`) as an optional fallback for chat and structured calls (Sarvam/DeepSeek remain research candidates unless benchmarked and added).
 
 ### Task 2 — Implement structured extraction
 Validate JSON shape, required fields, enums, null handling, dates, source excerpts and confidence.
@@ -343,25 +375,30 @@ https://www.meity.gov.in/data-protection-framework
 
 ## 12. Current conclusion
 
-The project should benchmark these cost-conscious candidates:
+The active backend implementation uses **Amazon Bedrock** (`amazon.nova-lite-v1:0` default via `langchain-aws` / `ChatBedrockConverse` and `AWS_BEARER_TOKEN_BEDROCK`, funded via approved AWS credits) as the primary LLM provider across all AI workflows, with **Gemini 3.1 Flash-Lite** retained as a configured fallback on chat and structured extraction pipelines (`LLM_PROVIDER_ALLOWLIST=bedrock,gemini`).
 
-1. Gemini 3.1 Flash-Lite (primary, free tier).
-2. Sarvam 105B (fallback and Hinglish benchmark, free credits).
-3. DeepSeek V4.1-Flash (optional, only if paid credit is available).
+From the initial September 2026 research candidates:
 
-Gemini provides the most convenient free-tier baseline. Sarvam is the critical Indian-language benchmark. DeepSeek is a very low-cost paid alternative, but it has no free tier and stores data in China.
+1. **Amazon Bedrock (`amazon.nova-lite-v1:0`)** — active primary provider via approved AWS credits (`us-east-1` default).
+2. **Gemini 3.1 Flash-Lite** — configured fallback provider and free-tier baseline.
+3. **Sarvam 105B** — Indian-language / Hinglish research benchmark candidate (`₹100` starter credits).
+4. **DeepSeek V4.1-Flash** — optional low-cost paid research alternative (no free tier; China data-storage caveats).
 
-The final default must be selected from the project's labelled evaluation, among providers with a zero-cost path.
+Model changes or provider switches remain gated behind `backend/app/services/llm/bedrock.py` and verified against grounded extraction and latency/cost targets.
 
-## Revision Notes (refinement pass, 28 Sep 2026)
-- Moved from the repo root into `doc/ai-infra/` (same path the Notion Elicitation Plan links to).
-- Cost target restated as an estimate; real spend is ₹0.
-- Added Gemini free-tier data-use and rate-limit notes, a Sarvam credit budget, and DeepSeek's paid/China-storage caveats (now optional).
-- Output contract: added `owner.user_id` matching, nullable timestamps, and verbatim-excerpt verification.
+## Revision Notes
+- **3 Dec 2026:** Updated Section 2, Section 3, Section 4, Task 1, Section 12, and Sources to document **Amazon Bedrock** (`ChatBedrockConverse` / `amazon.nova-lite-v1:0`, AWS bearer API key, `AWS_REGION`, AWS credits billing, and Gemini fallback) as the current active LLM provider.
+- **28 Sep 2026 (refinement pass):**
+  - Moved from the repo root into `doc/ai-infra/` (same path the Notion Elicitation Plan links to).
+  - Cost target restated as an estimate; real spend is ₹0.
+  - Added Gemini free-tier data-use and rate-limit notes, a Sarvam credit budget, and DeepSeek's paid/China-storage caveats (now optional).
+  - Output contract: added `owner.user_id` matching, nullable timestamps, and verbatim-excerpt verification.
 
 ## Sources
 
 - G-10 Team Hub: https://www.notion.so/G-10-IT314-Team-Hub-1666e879513483b0be7881b1b3ccff07
+- AWS Bedrock API keys: https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html
+- LangChain Bedrock (`ChatBedrockConverse`): https://docs.langchain.com/oss/python/integrations/chat/bedrock
 - Gemini 3.1 Flash-Lite: https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite
 - Gemini pricing: https://ai.google.dev/gemini-api/docs/pricing
 - Sarvam pricing: https://docs.sarvam.ai/api/getting-started/pricing

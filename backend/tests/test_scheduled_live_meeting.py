@@ -4,6 +4,8 @@ from uuid import uuid4
 
 import pytest
 
+from app.services.llm.chain import LLMCall
+from app.services.llm.prompt import LLMExtraction, LLMItem
 from test_e2e_sqlite import world  # noqa: F401
 
 CALL_URL = "https://meet.google.com/abc-defg-hij"
@@ -125,18 +127,36 @@ def test_extension_capture_creates_once_and_uploads_to_the_reserved_meeting(worl
 
     processed = []
 
-    def extract(meeting_id):
+    def extract(inputs):
         assert world.db.rows("meetings", id=mid)[0]["status"] == "processing"
-        processed.append(str(meeting_id))
-        world.db.table("meetings").update({"status": "ready"}).eq("id", mid).execute()
+        assert "Priya Nair: I'll review\nPriya Nair: the launch checklist" in inputs["transcript"]
+        assert "Aman Shah: Someone should publish the Q&A" in inputs["transcript"]
+        processed.append(mid)
+        return LLMExtraction(items=[
+            LLMItem(
+                type="action", task="Review the launch checklist",
+                source_excerpt="I'll review the launch checklist.", confidence=0.99,
+            ),
+            LLMItem(
+                type="action", task="Publish the Q&A",
+                source_excerpt="Someone should publish the Q&A.", confidence=0.85,
+            ),
+            LLMItem(
+                type="action", task="Test the demo",
+                source_excerpt="I will test the demo.", confidence=0.94,
+            ),
+        ]), [LLMCall(100, 30, 15, "hash")]
 
-    monkeypatch.setattr("app.api.meeting_automation.run_extraction", extract)
+    monkeypatch.setattr("app.services.llm.runner.extract", extract)
     body = {
         "meeting_id": mid,
         "workspace_id": world.workspace,
         "segments": [
-            {"speaker": "You", "text": "I'll review the launch checklist.", "start_ms": 0, "end_ms": 3000},
-            {"speaker": "Speaker", "text": "We can send it tomorrow.", "start_ms": 3500, "end_ms": 6500},
+            {"speaker": "You", "text": "I'll review", "start_ms": 0, "end_ms": 2000},
+            {"speaker": "Priya Nair", "text": "the launch checklist", "start_ms": 2000, "end_ms": 3000},
+            {"speaker": "Aman Shah", "text": "Someone should publish the Q&A", "start_ms": 3500, "end_ms": 6500},
+            {"speaker": "Speaker", "text": "I will send it tomorrow.", "start_ms": 7000, "end_ms": 8500},
+            {"speaker": "Rahul", "text": "I will test the demo.", "start_ms": 9000, "end_ms": 10500},
         ],
     }
     for _ in range(2):
@@ -145,8 +165,28 @@ def test_extension_capture_creates_once_and_uploads_to_the_reserved_meeting(worl
         assert result.json()["meeting_id"] == mid
     assert processed == [mid]
     [transcript] = world.db.rows("transcripts", meeting_id=mid)
-    assert "Priya Nair:" in transcript["canonical_text"]
+    assert "Priya Nair: I'll review\nPriya Nair: the launch checklist" in transcript["canonical_text"]
+    assert "Aman Shah: Someone should publish the Q&A" in transcript["canonical_text"]
     assert "Speaker:" in transcript["canonical_text"]
+    review, unassigned, demo = sorted(
+        world.db.rows("extracted_items", meeting_id=mid), key=lambda row: row["source_start_ms"],
+    )
+    assert review["source_excerpt"] == "I'll review the launch checklist"
+    assert review["source_end_ms"] == 3000 and review["owner_user_id"] == world.priya
+    assert unassigned["owner_user_id"] is None and unassigned["uncertainty_flag"]
+    assert demo["owner_user_id"] == world.rahul
+    assert all(item["review_status"] == "needs_review" for item in (review, unassigned, demo))
+    assert not world.db.rows("tasks", meeting_id=mid)
+
+    # Publishing uses the saved owner without a manager choosing a member again.
+    response = world.post(f"/meetings/{mid}/approve", world.priya, json={
+        "items": [{"id": review["id"]}, {"id": demo["id"]}],
+    })
+    assert response.status_code == 200, response.text
+    tasks = {task["extracted_item_id"]: task["id"] for task in world.db.rows("tasks", meeting_id=mid)}
+    assignees = {row["task_id"]: row["user_id"] for row in world.db.rows("task_assignees")}
+    assert assignees == {tasks[review["id"]]: world.priya, tasks[demo["id"]]: world.rahul}
+
     progress = world.client.get(
         f"/api/meetings/automation/extension-capture/{mid}",
         headers={"Authorization": f"Bearer {world.priya}"},

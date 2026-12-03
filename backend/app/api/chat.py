@@ -43,6 +43,7 @@ from app.schemas.chat import (
 from app.services.github_chat import answer_github_question, chat_access, confirm_draft
 from app.services.llm.chat_assistant import answer_workspace_chat, stream_workspace_chat
 from app.services.llm.workspace_chat import answer_work_question
+from app.services.slack.agent_tools import confirm_slack_draft
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +201,11 @@ async def _validate_chat_request(payload: ChatRequest, user: CurrentUser) -> tup
         except HTTPException:
             raise
         except Exception as exc:
-            logger.debug("Meeting existence check fallback in dev: %s", exc)
+            logger.warning("Could not verify chat meeting access", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not verify meeting access",
+            ) from exc
 
     query_clean = payload.query.strip()
     if not query_clean:
@@ -302,11 +307,23 @@ async def chat_message(
     try:
         if payload.mode == "workspace":
             response = await run_in_threadpool(
-                answer_work_question, payload.workspace_id, user.id, query_clean, payload.history,
+                answer_work_question,
+                payload.workspace_id,
+                user.id,
+                query_clean,
+                payload.history,
+                payload.summary,
+                payload.overflow_history,
             )
         elif payload.mode == "github":
             response = await answer_github_question(
-                payload.workspace_id, user.id, payload.repository_id, query_clean,
+                payload.workspace_id,
+                user.id,
+                payload.repository_id,
+                query_clean,
+                payload.history,
+                payload.summary,
+                payload.overflow_history,
             )
         else:
             response = await run_in_threadpool(
@@ -316,6 +333,8 @@ async def chat_message(
                 query=query_clean,
                 history=payload.history,
                 meeting_id=payload.meeting_id,
+                summary=payload.summary,
+                overflow_history=payload.overflow_history,
             )
 
         # If session_id provided in meetings mode, persist conversation turn in database
@@ -357,6 +376,8 @@ async def chat_message_stream(
         query=query_clean,
         history=payload.history,
         meeting_id=payload.meeting_id,
+        summary=payload.summary,
+        overflow_history=payload.overflow_history,
     )
     first_event = await run_in_threadpool(_next_stream_event, event_iter)
 
@@ -415,6 +436,18 @@ async def confirm_github_draft(
     return await confirm_draft(workspace_id, user.id, draft_id)
 
 
+@router.post(
+    "/workspaces/{workspace_id}/slack/drafts/{draft_id}/confirm",
+    response_model=ChatResponse,
+    dependencies=[Depends(private_response)],
+)
+def confirm_slack_agent_draft(
+    workspace_id: UUID, draft_id: UUID, user: CurrentUser = Depends(get_current_user)
+) -> ChatResponse:
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    return confirm_slack_draft(workspace_id, user.id, draft_id)
+
+
 @router.get(
     "/workspaces/{workspace_id}/meetings",
     response_model=list[MeetingSummaryItem],
@@ -432,14 +465,15 @@ def list_chat_meetings(
         db = get_supabase_client()
         resp = (
             db.table("meetings")
-            .select("id, title, starts_at, status, lifecycle")
+            .select("id, title, starts_at, status, lifecycle, visibility, organiser_id, "
+                    "meeting_participants(user_id)")
             .eq("workspace_id", str(workspace_id))
-            .neq("lifecycle", "deleted")
+            .eq("lifecycle", "active")
+            .eq("meeting_participants.user_id", str(user.id))
             .order("starts_at", desc=True)
             .limit(50)
             .execute()
         )
-        raw = [m for m in (resp.data or []) if m.get("lifecycle", "active") == "active"]
         return [
             MeetingSummaryItem(
                 id=UUID(m["id"]),
@@ -447,7 +481,12 @@ def list_chat_meetings(
                 starts_at=str(m.get("starts_at") or ""),
                 status=m.get("status") or "draft"
             )
-            for m in raw
+            for m in (resp.data or [])
+            if m.get("lifecycle", "active") == "active" and (
+                m.get("visibility") != "private"
+                or m.get("organiser_id") == str(user.id)
+                or m.get("meeting_participants")
+            )
         ]
     except HTTPException:
         raise

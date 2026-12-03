@@ -116,6 +116,10 @@ begin
     raise exception 'Unauthorized for workspace';
   end if;
 
+  if cardinality(p_participant_ids) > 51 or char_length(p_custom_name) > 100 then
+    raise exception 'Group conversation exceeds the participant or name limit';
+  end if;
+
   -- Build deduplicated, lexicographically sorted participant arrays (including creator)
   select
     array_agg(distinct lower(u::text)::uuid order by lower(u::text)::uuid),
@@ -129,12 +133,16 @@ begin
     raise exception 'A group conversation requires at least 2 other workspace members (3 members total)';
   end if;
 
-  -- Ensure every participant belongs to this workspace
-  select count(distinct wm.user_id)
-    into v_valid_count
-    from public.workspace_members wm
-   where wm.workspace_id = p_workspace_id
-     and wm.user_id = any(v_sorted_uuids);
+  -- Lock memberships until creation completes so workspace removal cannot race it.
+  select count(*) into v_valid_count
+    from (
+      select wm.user_id
+        from public.workspace_members wm
+       where wm.workspace_id = p_workspace_id
+         and wm.user_id = any(v_sorted_uuids)
+       order by wm.user_id
+       for key share
+    ) members;
 
   if v_valid_count <> v_participant_count then
     raise exception 'Some participants are not members of this workspace';
@@ -142,7 +150,8 @@ begin
 
   -- Canonical key depends strictly on sorted unique user IDs, NEVER on custom group name
   v_participant_key := 'gdm:' || array_to_string(v_sorted_texts, ':');
-  v_internal_name := 'gdm:' || substr(md5(v_participant_key), 1, 16);
+  -- The canonical key can be reused after removal. The historical DM keeps its name.
+  v_internal_name := 'gdm:' || gen_random_uuid()::text;
   v_custom_topic := nullif(btrim(coalesce(p_custom_name, '')), '');
 
   -- Serialize concurrent creation attempts for the identical workspace + participant set
@@ -164,17 +173,12 @@ begin
    where c.workspace_id = p_workspace_id
      and c.type = 'dm'
      and c.is_private = true
+     and (c.participant_key is null or c.participant_key = v_participant_key)
      and (
-       c.participant_key = v_participant_key
-       or (
-         c.participant_key is null
-         and (
-           select array_agg(distinct lower(cm.user_id::text) order by lower(cm.user_id::text))
-             from public.conversation_members cm
-            where cm.conversation_id = c.id
-         ) = v_sorted_texts
-       )
-     )
+       select array_agg(lower(cm.user_id::text) order by lower(cm.user_id::text))
+         from public.conversation_members cm
+        where cm.conversation_id = c.id
+     ) = v_sorted_texts
    order by (c.participant_key = v_participant_key) desc, c.created_at asc, c.id asc
    limit 1;
 
@@ -243,7 +247,16 @@ begin
      where c.workspace_id = p_workspace_id
        and c.type = 'dm'
        and c.participant_key = v_participant_key
+       and (
+         select array_agg(lower(cm.user_id::text) order by lower(cm.user_id::text))
+           from public.conversation_members cm
+          where cm.conversation_id = c.id
+       ) = v_sorted_texts
      limit 1;
+
+    if not found then
+      raise exception using errcode = '40001', message = 'Group membership changed. Retry creating the group.';
+    end if;
 
     return jsonb_build_object(
       'id', v_existing.id,
@@ -329,3 +342,25 @@ $$;
 
 revoke execute on function public.service_get_or_create_group_dm_conversation(uuid, uuid, uuid[], text) from public, anon, authenticated;
 grant  execute on function public.service_get_or_create_group_dm_conversation(uuid, uuid, uuid[], text) to service_role;
+
+
+-- A changed roster no longer owns the old key, but its history remains private.
+create or replace function private.clear_group_dm_key_on_member_removal()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  update public.conversations
+     set participant_key = null
+   where id = old.conversation_id and participant_key is not null;
+  return old;
+end;
+$$;
+
+revoke execute on function private.clear_group_dm_key_on_member_removal() from public, anon, authenticated;
+
+create trigger clear_group_dm_key_on_member_removal
+after delete or update of user_id, conversation_id on public.conversation_members
+for each row execute function private.clear_group_dm_key_on_member_removal();

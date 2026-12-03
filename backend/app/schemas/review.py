@@ -1,10 +1,10 @@
 """Pydantic schemas for Candidate Items Review and Approval API (BE-4)."""
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ApproveItemUpdate(BaseModel):
@@ -16,6 +16,7 @@ class ApproveItemUpdate(BaseModel):
     )
     deadline_utc: datetime | None = Field(default=None, description="Explicit deadline in UTC")
     deadline_date: date | None = Field(default=None, description="Edited due date in the meeting timezone; null clears it")
+    deadline_time: time | None = Field(default=None, description="Optional local clock time for deadline_date")
     priority: Literal["low", "normal", "high", "urgent"] | None = Field(
         default=None, description="Task priority (low, normal, high, urgent)"
     )
@@ -25,6 +26,19 @@ class ApproveItemUpdate(BaseModel):
     execution_type: Literal["human", "agent"] | None = Field(
         default=None, description="Execution routing: human team member or automated AI agent"
     )
+    github_repository_id: int | None = Field(
+        default=None, gt=0, le=2**53 - 1, description="Optional connected GitHub repository ID for AI agent tasks"
+    )
+
+    @model_validator(mode="after")
+    def validate_agent_fields(self):
+        if self.deadline_time is not None and (self.deadline_date is None or self.deadline_time.tzinfo is not None):
+            raise ValueError("A local deadline time requires a due date and no time zone offset")
+        if self.execution_type == "agent" and self.owner_user_id is not None:
+            raise ValueError("AI agent tasks cannot have a human owner_user_id")
+        if self.github_repository_id is not None and self.execution_type == "human":
+            raise ValueError("Human tasks cannot set github_repository_id")
+        return self
 
 
 class ApproveRequest(BaseModel):

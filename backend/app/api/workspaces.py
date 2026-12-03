@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, status
 
 from app.core.supabase import get_supabase_client
 from app.core.deps import (
@@ -18,6 +18,7 @@ from app.core.deps import (
     require_role,
 )
 from app.schemas.workspaces import (
+    DEFAULT_EMPLOYEE_PERFORMANCE_VISIBILITY,
     InviteCreateRequest,
     InviteCreateResponse,
     JoinWorkspaceRequest,
@@ -34,6 +35,8 @@ from app.schemas.workspaces import (
     WorkspaceUpdateRequest,
 )
 from app.services.email import send_invite_email
+from app.services.slack.events import workspace_has_active_slack
+from app.services.slack.identity import auto_match_workspace_members
 from app.core.config import settings
 
 router = APIRouter()
@@ -208,6 +211,7 @@ def remove_storage_paths_with_retry(
 @router.post("/join", response_model=JoinWorkspaceResponse)
 def join_workspace_by_code(
     payload: JoinWorkspaceRequest,
+    background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user),
 ):
     """Join a workspace via its invitation code using the authoritative transactional DB RPC."""
@@ -279,8 +283,12 @@ def join_workspace_by_code(
             detail=message,
         )
 
+    ws_joined = str(data["workspace_id"])
+    if workspace_has_active_slack(ws_joined, db=db):
+        background_tasks.add_task(auto_match_workspace_members, ws_joined, target_user_id=user.id)
+
     return JoinWorkspaceResponse(
-        workspace_id=str(data["workspace_id"]),
+        workspace_id=ws_joined,
         workspace_name=str(data["workspace_name"]),
         role="member",
     )
@@ -418,7 +426,7 @@ def get_workspace_details(
     db = get_supabase_client()
     ws_res = (
         db.table("workspaces")
-        .select("id, name, retention_days, created_by, created_at, updated_at")
+        .select("id, name, retention_days, employee_performance_visibility, created_by, created_at, updated_at")
         .eq("id", str(workspace_id))
         .execute()
     )
@@ -433,6 +441,7 @@ def get_workspace_details(
         id=str(ws["id"]),
         name=ws["name"],
         retention_days=int(ws.get("retention_days") or 90),
+        employee_performance_visibility=ws["employee_performance_visibility"],
         created_by=str(ws["created_by"]) if ws.get("created_by") else None,
         created_at=ws.get("created_at"),
         updated_at=ws.get("updated_at"),
@@ -446,7 +455,7 @@ def update_workspace(
     payload: WorkspaceUpdateRequest,
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Update workspace name and/or data retention policy. Owner or Admin only."""
+    """Update workspace settings. Owner or Admin only."""
     caller_role = require_role(workspace_id, ADMIN_ROLES, user)
 
     updates: dict[str, Any] = {}
@@ -462,6 +471,9 @@ def update_workspace(
     if payload.retention_days is not None:
         updates["retention_days"] = payload.retention_days
 
+    if payload.employee_performance_visibility is not None:
+        updates["employee_performance_visibility"] = payload.employee_performance_visibility
+
     if not updates:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -473,6 +485,9 @@ def update_workspace(
             id=str(workspace_id),
             name=updates.get("name", "ActionPulse Engineering Workspace"),
             retention_days=int(updates.get("retention_days", 90)),
+            employee_performance_visibility=updates.get(
+                "employee_performance_visibility", DEFAULT_EMPLOYEE_PERFORMANCE_VISIBILITY
+            ),
             created_by=str(DEV_USER_ID),
             created_at=None,
             updated_at=datetime.now(timezone.utc).isoformat(),
@@ -497,6 +512,7 @@ def update_workspace(
         id=str(ws["id"]),
         name=ws["name"],
         retention_days=int(ws.get("retention_days") or 90),
+        employee_performance_visibility=ws["employee_performance_visibility"],
         created_by=str(ws["created_by"]) if ws.get("created_by") else None,
         created_at=ws.get("created_at"),
         updated_at=ws.get("updated_at"),

@@ -48,7 +48,7 @@ export function TranscriptUploadModal({ onSubmit, progress, preferredTab, allowA
   };
 
   const validateAndSetFile = (f: File) => {
-    const allowedExtensions = ['.vtt', '.srt', '.txt', '.docx'];
+    const allowedExtensions = ['.vtt', '.srt', '.txt', '.docx', '.pdf'];
     const extension = f.name.substring(f.name.lastIndexOf('.')).toLowerCase();
 
     if (!allowedExtensions.includes(extension)) {
@@ -134,7 +134,7 @@ export function TranscriptUploadModal({ onSubmit, progress, preferredTab, allowA
               type="file"
               ref={fileInputRef}
               className="hidden"
-              accept=".vtt,.srt,.txt,.docx"
+              accept=".vtt,.srt,.txt,.docx,.pdf"
               onChange={handleFileSelect}
             />
             <Upload className={`mb-4 size-8 ${file ? 'text-emerald-400' : 'text-neutral-500'}`} />
@@ -142,7 +142,7 @@ export function TranscriptUploadModal({ onSubmit, progress, preferredTab, allowA
               {file ? file.name : 'Click or drag file to this area to upload'}
             </p>
             <p className="mt-2 font-mono text-[10px] uppercase tracking-wider text-neutral-500">
-              Supports .vtt, .srt, .txt, .docx
+              Supports .vtt, .srt, .txt, .docx, .pdf
             </p>
           </div>
         )}
