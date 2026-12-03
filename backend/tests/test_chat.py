@@ -591,7 +591,6 @@ def test_chat_session_creation_failure_returns_500():
 
             res = client.post(
                 "/api/chat/sessions",
-                headers={"Authorization": "Bearer dev-token"},
                 json={
                     "workspace_id": str(workspace_id),
                     "title": "Should Fail"
@@ -641,10 +640,7 @@ def test_chat_session_deletion_failure_returns_500():
              patch("app.core.deps.get_supabase_client", return_value=db), \
              patch("app.api.chat.get_supabase_client", return_value=db):
 
-            res = client.delete(
-                f"/api/chat/sessions/{session_id}",
-                headers={"Authorization": "Bearer dev-token"}
-            )
+            res = client.delete(f"/api/chat/sessions/{session_id}")
             assert res.status_code == 500
             assert "database error" in res.json()["detail"].lower() or "failed" in res.json()["detail"].lower()
     finally:

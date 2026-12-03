@@ -12,7 +12,7 @@ class Settings:
     PROJECT_NAME: str = "ActionPulse Backend"
     VERSION: str = "0.1.0"
     API_V1_STR: str = "/api"
-    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "production").strip().lower() or "production"
 
     # Supabase Configuration
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")

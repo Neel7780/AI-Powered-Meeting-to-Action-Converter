@@ -6,9 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.meetings import _check_private_meeting_access
-from app.core.config import settings
 from app.core.deps import (
-    DEV_USER_ID,
     ORGANISER_ROLES,
     CurrentUser,
     get_current_user,
@@ -62,8 +60,6 @@ def draft_followup(
             detail="AI processing is disabled for this private meeting (No-AI mode)."
         )
 
-    allow_demo_fallback = settings.ENVIRONMENT == "development" and user.id == DEV_USER_ID
-
     try:
         response = generate_meeting_followup(
             meeting_id=meeting_id,
@@ -71,7 +67,6 @@ def draft_followup(
             target_name=payload.target_name,
             tone=payload.tone,
             target_participant_id=payload.target_participant_id,
-            allow_demo_fallback=allow_demo_fallback,
         )
         return response
     except MeetingNotFoundError as exc:
