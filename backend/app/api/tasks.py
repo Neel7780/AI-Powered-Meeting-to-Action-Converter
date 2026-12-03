@@ -297,39 +297,6 @@ class TaskStatusUpdateResponse(BaseModel):
     reblocked_tasks_count: int = 0
 
 
-def _load_accessible_task(
-    client,
-    workspace_id: UUID,
-    task_id: UUID,
-    user: CurrentUser,
-    *,
-    select_fields: str,
-) -> tuple[dict, dict]:
-    """Fetch a workspace task, verify its active meeting exists, and check private access."""
-    target_resp = (
-        client.table("tasks")
-        .select(select_fields)
-        .eq("id", str(task_id))
-        .eq("workspace_id", str(workspace_id))
-        .execute()
-    )
-    if not target_resp.data:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found in this workspace")
-    target_task = target_resp.data[0]
-    meeting_resp = (
-        client.table("meetings")
-        .select("id, visibility, organiser_id")
-        .eq("id", target_task["meeting_id"])
-        .eq("workspace_id", str(workspace_id))
-        .eq("lifecycle", "active")
-        .execute()
-    )
-    if not meeting_resp.data:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
-    _check_private_meeting_access(client, meeting_resp.data[0], user)
-    return target_task, meeting_resp.data[0]
-
-
 @router.patch(
     "/{workspace_id}/tasks/{task_id}/status",
     response_model=TaskStatusUpdateResponse,
@@ -946,39 +913,6 @@ def create_prerequisite_reply(
             avatar_url=recipient_p.get("avatar_url"),
         ) if recipient_p else None,
     )
-
-
-def _load_accessible_task(
-    client,
-    workspace_id: UUID,
-    task_id: UUID,
-    user: CurrentUser,
-    *,
-    select_fields: str,
-) -> tuple[dict, dict]:
-    """Fetch a workspace task, verify its active meeting exists, and check private access."""
-    target_resp = (
-        client.table("tasks")
-        .select(select_fields)
-        .eq("id", str(task_id))
-        .eq("workspace_id", str(workspace_id))
-        .execute()
-    )
-    if not target_resp.data:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found in this workspace")
-    target_task = target_resp.data[0]
-    meeting_resp = (
-        client.table("meetings")
-        .select("id, visibility, organiser_id")
-        .eq("id", target_task["meeting_id"])
-        .eq("workspace_id", str(workspace_id))
-        .eq("lifecycle", "active")
-        .execute()
-    )
-    if not meeting_resp.data:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
-    _check_private_meeting_access(client, meeting_resp.data[0], user)
-    return target_task, meeting_resp.data[0]
 
 
 @router.patch(
