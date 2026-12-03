@@ -1,19 +1,29 @@
 """Regression checks for standalone chat and GitHub action boundaries."""
 
 import asyncio
+import base64
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, ToolMessage
 
 from app.api import chat
 from app.core.deps import CurrentUser, get_current_user
-from app.schemas.chat import ChatResponse
+from app.schemas.chat import ChatMessage, ChatResponse
 from app.services import github, github_chat
 from app.services.llm import bedrock, workspace_chat
-from app.services.llm.workspace_chat import GitHubIntent, WorkReply
+from app.services.llm.prompt import LLMItem
+from app.services.llm.validate import validate_items
+from app.services.llm.workspace_chat import (
+    ConversationSummaryOutput,
+    GitHubIntent,
+    GitHubToolRequest,
+    WorkReply,
+)
 from main import app
 
 WORKSPACE, ACTOR, DRAFT = uuid4(), uuid4(), uuid4()
@@ -393,3 +403,650 @@ def test_comments_require_a_github_issue(github_context, monkeypatch, is_pr):
         reply = asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
         assert reply.github_links[0].url == "https://github.com/team/project/issues/42#issuecomment-1234"
         request.assert_awaited_with("POST", "/repos/team/project/issues/42/comments", "scoped", json={"body": "Update"})
+
+
+def test_github_agent_reads_readme_and_files_across_steps(github_context, monkeypatch):
+    github_context["permissions"]["contents"] = "read"
+    monkeypatch.setattr(github_chat, "parse_github_request", Mock(return_value=GitHubIntent(action="explore_repository")))
+    monkeypatch.setattr(github, "read_installation_token", AsyncMock(return_value="scoped-read"))
+
+    readme_b64 = base64.b64encode(b"# Project Title\nBackend API service.").decode()
+    main_py_b64 = base64.b64encode(b"from fastapi import FastAPI\napp = FastAPI()\n").decode()
+
+    async def fake_request(method, path, token, **kwargs):
+        assert method == "GET" and token == "scoped-read"
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project", "default_branch": "main", "private": True}
+        if path == "/repos/team/project/languages":
+            return {"Python": 1200}
+        if path == "/repos/team/project/readme":
+            return {"type": "file", "path": "README.md", "size": 36, "encoding": "base64", "content": readme_b64}
+        if path == "/repos/team/project/contents":
+            return [{"type": "file", "name": "README.md", "path": "README.md", "size": 36}]
+        if path == "/repos/team/project/commits":
+            return [{"sha": "abc1234567", "commit": {"message": "Initial commit", "author": {"name": "Dev", "date": "2026-11-20T00:00:00Z"}}}]
+        if path == "/repos/team/project/git/trees/main?recursive=1":
+            return {"tree": [{"type": "blob", "path": "app/main.py"}], "truncated": False}
+        if path == "/repos/team/project/contents/app/main.py":
+            return {"type": "file", "path": "app/main.py", "size": 43, "encoding": "base64", "content": main_py_b64}
+        raise AssertionError(f"Unexpected path {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+    seen_tools = []
+
+    def fake_agent(messages, tools=()):
+        seen_tools.append([t.name for t in tools])
+        if len(seen_tools) == 1:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "tc1", "name": "list_files", "args": {"recursive": True}},
+                    {"id": "tc2", "name": "read_file", "args": {"path": "app/main.py"}},
+                    {"id": "tc3", "name": "read_file", "args": {"path": "app/main.py"}},
+                ],
+            )
+        tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
+        assert len(tool_msgs) == 3
+        assert "<github_repository_data>" in tool_msgs[1].content
+        assert "app/main.py" in tool_msgs[1].content
+        assert "Already inspected" in tool_msgs[2].content
+        return AIMessage(content="This repository runs a **FastAPI** backend defined in `app/main.py`.")
+
+    monkeypatch.setattr(github_chat, "invoke_github_agent_step", fake_agent)
+
+    reply = asyncio.run(github_chat.answer_github_question(WORKSPACE, ACTOR, REPO, "Explain what this repo does"))
+    assert "FastAPI" in reply.answer
+    assert [link.label for link in reply.github_links] == ["Open repository", "Open app/main.py"]
+    assert "read_file" in seen_tools[0] and "propose_create_issue" in seen_tools[0]
+
+
+def test_github_agent_rejects_traversal_paths_and_respects_denied_issues(monkeypatch):
+    req_mock = AsyncMock()
+    monkeypatch.setattr(github, "request", req_mock)
+    links, seen, audited = [], set(), set()
+
+    bad = asyncio.run(github_chat.execute_github_tool(
+        GitHubToolRequest(tool="read_file", path="../secrets.env"),
+        name="team/project", details={"default_branch": "main"}, token="t", contents_enabled=True,
+        allowed={"read_repository"}, links=links, seen_urls=seen, audited_actions=audited,
+    ))
+    assert "Invalid repository path" in bad
+
+    denied_issues = asyncio.run(github_chat.execute_github_tool(
+        GitHubToolRequest(tool="list_issues"),
+        name="team/project", details={"default_branch": "main"}, token="t", contents_enabled=True,
+        allowed={"read_repository"}, links=links, seen_urls=seen, audited_actions=audited,
+    ))
+    assert "does not have permission" in denied_issues
+    req_mock.assert_not_called()
+
+
+def test_implement_issue_draft_and_atomic_pr_confirmation(workspace_client, github_context, monkeypatch):
+    client, _ = workspace_client
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    monkeypatch.setattr(github_chat, "parse_github_request", Mock(return_value=GitHubIntent(action="implement_issue")))
+    monkeypatch.setattr(github, "read_installation_token", AsyncMock(return_value="read-only"))
+
+    db = MagicMock()
+    db.table.return_value.insert.return_value.execute.return_value.data = [{"id": str(DRAFT)}]
+    monkeypatch.setattr(github_chat, "get_supabase_client", lambda: db)
+
+    async def fake_read_request(method, path, token, **kwargs):
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project", "default_branch": "main"}
+        if path in {"/repos/team/project/languages", "/repos/team/project/readme", "/repos/team/project/contents", "/repos/team/project/commits"}:
+            return {}
+        raise AssertionError(f"Unexpected read path {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_read_request))
+    monkeypatch.setattr(github_chat, "invoke_github_agent_step", Mock(return_value=AIMessage(
+        content="",
+        tool_calls=[{
+            "id": "tc_impl",
+            "name": "propose_implement_issue",
+            "args": {
+                "branch_name": "feat/issue-12",
+                "base_branch": "main",
+                "pr_title": "Fix greeting in app/main.py",
+                "body": "Implements greeting fix.",
+                "issue_number": 12,
+                "changes": [
+                    {"path": "app/main.py", "operation": "upsert", "content": "print('hi')\n"},
+                    {"path": "old.txt", "operation": "delete"},
+                ],
+            },
+        }],
+    )))
+
+    draft_resp = client.post("/api/chat/message", json={
+        "workspace_id": str(WORKSPACE), "mode": "github", "repository_id": REPO, "query": "Implement issue #12",
+    })
+    assert draft_resp.status_code == 200
+    draft = draft_resp.json()["github_draft"]
+    assert draft["action"] == "implement_issue"
+    assert draft["branch_name"] == "feat/issue-12"
+    assert len(draft["changes"]) == 2
+
+    write_calls = []
+
+    async def fake_write_request(method, path, token, **kwargs):
+        write_calls.append((method, path, token, kwargs.get("json")))
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if path == "/repos/team/project/git/ref/heads/main":
+            return {"object": {"sha": "base-sha"}}
+        if path == "/repos/team/project/git/commits/base-sha":
+            return {"tree": {"sha": "base-tree"}}
+        if path == "/repos/team/project/git/blobs":
+            return {"sha": "blob-1"}
+        if path == "/repos/team/project/git/trees":
+            return {"sha": "tree-2"}
+        if path == "/repos/team/project/git/commits":
+            return {"sha": "commit-2"}
+        if path == "/repos/team/project/git/refs":
+            return {"ref": "refs/heads/feat/issue-12"}
+        if path == "/repos/team/project/pulls":
+            return {"number": 99, "html_url": "https://github.com/team/project/pull/99"}
+        raise AssertionError(f"Unexpected write path {path}")
+
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_write_request))
+    inserted_row = db.table.return_value.insert.call_args.args[0]
+    monkeypatch.setattr(github, "rpc", Mock(side_effect=[inserted_row, True, None]))
+
+    confirm_resp = client.post(f"/api/chat/workspaces/{WORKSPACE}/github/drafts/{DRAFT}/confirm")
+    assert confirm_resp.status_code == 200
+    assert github.rpc.call_args_list[0].args[0] == "github_chat_acquire_draft"
+    assert github.rpc.call_args_list[1].args[0] == "github_chat_checkpoint_draft"
+    assert github.rpc.call_args_list[2].args[0] == "github_chat_complete_draft"
+    urls = [lnk["url"] for lnk in confirm_resp.json()["github_links"]]
+    assert "https://github.com/team/project/pull/99" in urls
+    assert "https://github.com/team/project/tree/feat/issue-12" in urls
+    tree_call = next(c for c in write_calls if c[1] == "/repos/team/project/git/trees")
+    assert tree_call[3]["tree"] == [
+        {"path": "app/main.py", "mode": "100644", "type": "blob", "sha": "blob-1"},
+        {"path": "old.txt", "mode": "100644", "type": "blob", "sha": None},
+    ]
+    pr_call = next(c for c in write_calls if c[1] == "/repos/team/project/pulls")
+    assert "Closes #12" in pr_call[3]["body"]
+
+
+def test_implement_issue_partial_failure_preserves_draft_and_recovers_pr(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = _base_implement_draft_state()
+    rpc_calls = []
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    attempt = {"step": 1, "paths": []}
+
+    async def fake_request(method, path, token, **kwargs):
+        attempt["paths"].append((attempt["step"], method, path))
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if attempt["step"] == 1:
+            if path == "/repos/team/project/git/ref/heads/main":
+                return {"object": {"sha": "base-sha"}}
+            if path == "/repos/team/project/git/commits/base-sha":
+                return {"tree": {"sha": "base-tree"}}
+            if path == "/repos/team/project/git/blobs":
+                return {"sha": "blob-1"}
+            if path == "/repos/team/project/git/trees":
+                return {"sha": "tree-2"}
+            if path == "/repos/team/project/git/commits":
+                return {"sha": "commit-2"}
+            if path == "/repos/team/project/git/refs":
+                return {"ref": "refs/heads/feat/issue-12"}
+            if path == "/repos/team/project/pulls":
+                raise HTTPException(502, "GitHub error")
+        else:
+            if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+                return {"object": {"sha": "commit-2"}}
+            if method == "GET" and path.startswith("/repos/team/project/pulls?"):
+                return []
+            if method == "POST" and path == "/repos/team/project/pulls":
+                return {"number": 99, "html_url": "https://github.com/team/project/pull/99"}
+        raise AssertionError(f"Unexpected call {attempt['step']} {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert err.value.status_code == 502
+    assert "feat/issue-12" in err.value.detail
+    assert draft_state["deleted"] is False
+    assert draft_state["branch_created"] is True
+    assert draft_state["expected_commit_sha"] == "commit-2"
+    assert draft_state["in_flight_until"] is None
+
+    attempt["step"] = 2
+    reply = asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert reply.github_links[0].url == "https://github.com/team/project/pull/99"
+    assert draft_state["deleted"] is True
+    retry_paths = [p for s, _m, p in attempt["paths"] if s == 2]
+    assert "/repos/team/project/git/blobs" not in retry_paths
+    assert "/repos/team/project/git/refs" not in retry_paths
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_checkpoint_draft",
+        "github_chat_release_draft",
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
+
+    with pytest.raises(HTTPException) as replay_err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert replay_err.value.status_code == 409
+
+
+def _make_implement_draft_rpc(draft_state: dict, rpc_calls: list):
+    def fake_rpc(name, **kwargs):
+        rpc_calls.append((name, kwargs))
+        if name == "github_chat_acquire_draft":
+            if draft_state["deleted"] or draft_state["in_flight_until"] is not None:
+                return None
+            draft_state["in_flight_until"] = "locked"
+            return dict(draft_state)
+        if name == "github_chat_checkpoint_draft":
+            assert draft_state["in_flight_until"] == "locked"
+            draft_state.update(branch_created=True, expected_commit_sha=kwargs["p_expected_commit_sha"])
+            return True
+        if name == "github_chat_release_draft":
+            draft_state["in_flight_until"] = None
+            if kwargs.get("p_branch_created") and not draft_state.get("expected_commit_sha"):
+                draft_state.update(branch_created=True, expected_commit_sha=kwargs["p_expected_commit_sha"])
+            return None
+        if name == "github_chat_complete_draft":
+            draft_state["deleted"] = True
+            draft_state["in_flight_until"] = None
+            return None
+        raise AssertionError(f"Unexpected RPC {name}")
+
+    return fake_rpc
+
+
+def _base_implement_draft_state(**overrides) -> dict:
+    return {
+        "id": str(DRAFT),
+        "workspace_id": str(WORKSPACE),
+        "user_id": str(ACTOR),
+        "repository_id": REPO,
+        "installation_id": 123,
+        "repository_name": "team/project",
+        "action": "implement_issue",
+        "issue_number": 12,
+        "branch_name": "feat/issue-12",
+        "base_branch": "main",
+        "pr_title": "Implement #12",
+        "body": "Adds helper.",
+        "changes": [{"path": "app/main.py", "operation": "upsert", "content": "x = 1\n"}],
+        "branch_created": False,
+        "expected_commit_sha": None,
+        "in_flight_until": None,
+        "deleted": False,
+        **overrides,
+    }
+
+
+def test_implement_issue_recovery_stops_if_branch_head_changed(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = _base_implement_draft_state()
+    rpc_calls = []
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    attempt = {"step": 1, "calls": []}
+
+    async def fake_request(method, path, token, **kwargs):
+        attempt["calls"].append((attempt["step"], method, path))
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if attempt["step"] == 1:
+            if path == "/repos/team/project/git/ref/heads/main":
+                return {"object": {"sha": "base-sha"}}
+            if path == "/repos/team/project/git/commits/base-sha":
+                return {"tree": {"sha": "base-tree"}}
+            if path == "/repos/team/project/git/blobs":
+                return {"sha": "blob-1"}
+            if path == "/repos/team/project/git/trees":
+                return {"sha": "tree-2"}
+            if path == "/repos/team/project/git/commits":
+                return {"sha": "commit-2"}
+            if path == "/repos/team/project/git/refs":
+                return {"ref": "refs/heads/feat/issue-12", "object": {"sha": "commit-2"}}
+            if path == "/repos/team/project/pulls":
+                raise HTTPException(502, "GitHub error")
+        else:
+            if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+                return {"ref": "refs/heads/feat/issue-12", "object": {"type": "commit", "sha": "commit-tampered"}}
+        raise AssertionError(f"Unexpected call {attempt['step']} {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as first_err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert first_err.value.status_code == 502
+    assert draft_state["branch_created"] is True
+    assert draft_state["expected_commit_sha"] == "commit-2"
+    assert draft_state["deleted"] is False
+
+    attempt["step"] = 2
+    with pytest.raises(HTTPException) as changed_err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert changed_err.value.status_code == 409
+    assert "fresh review" in changed_err.value.detail.lower()
+    assert draft_state["deleted"] is True
+    assert draft_state["in_flight_until"] is None
+    step2_paths = [path for step, _method, path in attempt["calls"] if step == 2]
+    assert not any(path.startswith("/repos/team/project/pulls") for path in step2_paths)
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_checkpoint_draft",
+        "github_chat_release_draft",
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
+
+    with pytest.raises(HTTPException) as replay_err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert replay_err.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("pr_head", "should_succeed"),
+    [
+        ({"sha": "commit-2", "ref": "feat/issue-12", "repo": {"id": REPO}}, True),
+        ({"sha": "commit-stale", "ref": "feat/issue-12", "repo": {"id": REPO}}, False),
+        (None, False),
+    ],
+)
+def test_implement_issue_recovery_verifies_reused_pr_head_sha(github_context, monkeypatch, pr_head, should_succeed):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = _base_implement_draft_state(
+        branch_created=True,
+        expected_commit_sha="commit-2",
+    )
+    rpc_calls = []
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    calls = []
+
+    async def fake_request(method, path, token, **kwargs):
+        calls.append((method, path))
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+            return {"ref": "refs/heads/feat/issue-12", "object": {"type": "commit", "sha": "commit-2"}}
+        if method == "GET" and path.startswith("/repos/team/project/pulls?"):
+            pr_item = {
+                "number": 99,
+                "html_url": "https://github.com/team/project/pull/99",
+                "state": "open",
+                "base": {"ref": "main", "repo": {"id": REPO}},
+            }
+            if pr_head is not None:
+                pr_item["head"] = pr_head
+            return [pr_item]
+        raise AssertionError(f"Unexpected call {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    if should_succeed:
+        reply = asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+        assert reply.github_links[0].url == "https://github.com/team/project/pull/99"
+    else:
+        with pytest.raises(HTTPException) as err:
+            asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+        assert err.value.status_code == 409
+        assert "fresh review" in err.value.detail.lower()
+
+    assert draft_state["deleted"] is True
+    assert not any(m == "POST" and p == "/repos/team/project/pulls" for m, p in calls)
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
+
+
+def test_implement_issue_recovery_rejects_missing_expected_commit_sha(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = _base_implement_draft_state(branch_created=True, expected_commit_sha=None)
+    rpc_calls = []
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    async def fake_request(method, path, token, **kwargs):
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        raise AssertionError(f"Unexpected call {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert err.value.status_code == 409
+    assert "fresh review" in err.value.detail.lower()
+    assert draft_state["deleted"] is True
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
+
+
+def test_implement_issue_recovery_recreates_deleted_branch_at_approved_commit(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = _base_implement_draft_state(branch_created=True, expected_commit_sha="commit-2")
+    rpc_calls = []
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    attempt = {"step": 1}
+
+    async def fake_request(method, path, token, **kwargs):
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if attempt["step"] == 1:
+            if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+                raise github.GitHubError(404)
+            if path == "/repos/team/project/git/refs":
+                assert kwargs["json"]["sha"] == "commit-2"
+                return {"ref": "refs/heads/feat/issue-12", "object": {"sha": "commit-2"}}
+            if path == "/repos/team/project/pulls":
+                raise HTTPException(502, "GitHub error")
+        else:
+            if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+                return {"ref": "refs/heads/feat/issue-12", "object": {"sha": "commit-2"}}
+            if method == "GET" and path.startswith("/repos/team/project/pulls?"):
+                return []
+            if method == "POST" and path == "/repos/team/project/pulls":
+                return {
+                    "number": 100,
+                    "html_url": "https://github.com/team/project/pull/100",
+                    "head": {"sha": "commit-2"},
+                }
+        raise AssertionError(f"Unexpected call {attempt['step']} {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert err.value.status_code == 502
+    assert draft_state["branch_created"] is True
+    assert draft_state["expected_commit_sha"] == "commit-2"
+
+    attempt["step"] = 2
+    reply = asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert reply.github_links[0].url == "https://github.com/team/project/pull/100"
+    assert draft_state["deleted"] is True
+
+
+def test_implement_issue_rejects_created_pr_when_head_sha_raced(github_context, monkeypatch):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = _base_implement_draft_state(
+        branch_created=True,
+        expected_commit_sha="commit-2",
+    )
+    rpc_calls = []
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+
+    async def fake_request(method, path, token, **kwargs):
+        if path == f"/repositories/{REPO}":
+            return {"id": REPO, "full_name": "team/project"}
+        if path == "/repos/team/project/git/ref/heads/feat/issue-12":
+            return {"ref": "refs/heads/feat/issue-12", "object": {"sha": "commit-2"}}
+        if method == "GET" and path.startswith("/repos/team/project/pulls?"):
+            return []
+        if method == "POST" and path == "/repos/team/project/pulls":
+            return {
+                "number": 101,
+                "html_url": "https://github.com/team/project/pull/101",
+                "head": {"sha": "commit-raced"},
+            }
+        raise AssertionError(f"Unexpected call {method} {path}")
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert err.value.status_code == 409
+    assert "fresh review" in err.value.detail.lower()
+    assert draft_state["deleted"] is True
+    assert [name for name, _ in rpc_calls] == [
+        "github_chat_acquire_draft",
+        "github_chat_complete_draft",
+    ]
+
+
+def test_rolling_summarization_skips_short_history_and_folds_overflow(monkeypatch):
+    monkeypatch.setattr(workspace_chat, "bedrock_is_configured", lambda: True)
+    summary_model = MagicMock()
+    summary_model.invoke.return_value = ConversationSummaryOutput(summary="User asked about issue #5.")
+    copilot_factory = Mock(return_value=summary_model)
+    monkeypatch.setattr(workspace_chat, "create_copilot_model", copilot_factory)
+
+    assert workspace_chat.update_conversation_summary("Existing summary", []) == "Existing summary"
+    copilot_factory.assert_not_called()
+
+    overflow = [ChatMessage(role="user", content="Check issue #5"), ChatMessage(role="assistant", content="Checked #5")]
+    updated = workspace_chat.update_conversation_summary("Prior goal", overflow)
+    assert updated == "User asked about issue #5."
+    copilot_factory.assert_called_once()
+
+
+def test_ai_agent_extraction_validation():
+
+    rows = validate_items(
+        [LLMItem(
+            type="action",
+            task="Fix auth bug on GitHub",
+            owner_name="AI Agent",
+            owner_ref=None,
+            owner_confidence=0.95,
+            deadline_date="2026-12-10",
+            deadline_confidence=0.9,
+            source_excerpt="Let the AI agent fix the auth bug.",
+            confidence=0.95,
+        )],
+        canonical_text="Let the AI agent fix the auth bug.",
+        segments=[],
+        roster_refs={},
+        timezone="UTC",
+        meeting_starts_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    assert len(rows) == 1
+    assert rows[0]["owner_name"] == "AI Agent"
+    assert rows[0]["owner_user_id"] is None
+    assert rows[0]["uncertainty_flag"] is False
+
+
+@pytest.mark.parametrize("interrupt_path", ["refs", "pulls"])
+def test_cancelled_confirmation_reuses_the_approved_commit(github_context, monkeypatch, interrupt_path):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    draft_state = _base_implement_draft_state()
+    rpc_calls = []
+    monkeypatch.setattr(github, "rpc", _make_implement_draft_rpc(draft_state, rpc_calls))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="write-token"))
+    repo = "/repos/team/project"
+    writes = []
+    pr = {
+        "number": 99,
+        "html_url": "https://github.com/team/project/pull/99",
+        "head": {"sha": "approved-sha", "ref": "feat/issue-12"},
+        "base": {"ref": "main"},
+    }
+
+    async def fake_request(method, path, token, **kwargs):
+        reads = {
+            f"/repositories/{REPO}": {"id": REPO, "full_name": "team/project"},
+            f"{repo}/git/ref/heads/main": {"object": {"sha": "base-sha"}},
+            f"{repo}/git/commits/base-sha": {"tree": {"sha": "base-tree"}},
+            f"{repo}/git/ref/heads/feat/issue-12": {"object": {"sha": "approved-sha"}},
+        }
+        if path in reads:
+            return reads[path]
+        if method == "GET" and path.startswith(f"{repo}/pulls?"):
+            return [pr] if interrupt_path == "pulls" else []
+        suffix = path.rsplit("/", 1)[-1]
+        writes.append(suffix)
+        if suffix == "refs":
+            assert draft_state["expected_commit_sha"] == "approved-sha"
+            assert kwargs["json"]["sha"] == "approved-sha"
+        if suffix == interrupt_path and writes.count(suffix) == 1:
+            # GitHub applied the request, but the client never received the response.
+            raise asyncio.CancelledError
+        return {
+            "blobs": {"sha": "blob"}, "trees": {"sha": "tree"}, "commits": {"sha": "approved-sha"},
+            "refs": {"object": {"sha": "approved-sha"}}, "pulls": pr,
+        }[suffix]
+
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=fake_request))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert draft_state["in_flight_until"] is None
+    assert draft_state["expected_commit_sha"] == "approved-sha"
+    assert not draft_state["deleted"]
+
+    response = asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert response.github_links[0].url == pr["html_url"]
+    assert writes.count("commits") == writes.count("refs") == writes.count("pulls") == 1
+    assert draft_state["deleted"]
+
+
+@pytest.mark.parametrize("task_status", ["done", "reassigned"])
+def test_workspace_chat_refuses_legacy_task_linked_draft(github_context, monkeypatch, task_status):
+    # Even a stale draft returned by an older RPC implementation must not run.
+    draft = _base_implement_draft_state(task_id=str(uuid4()), status=task_status)
+    monkeypatch.setattr(github, "rpc", Mock(return_value=draft))
+    write = AsyncMock()
+    monkeypatch.setattr(github, "request", write)
+
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
+    assert denied.value.status_code == 409
+    write.assert_not_called()
+
+
+def test_implement_issue_rejects_same_branch_as_base_and_explains_missing_app_writes(github_context):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    allowed = set(github.allowed_actions(github_context))
+    msg = asyncio.run(github_chat._handle_propose_tool(
+        "propose_implement_issue",
+        {
+            "branch_name": "main",
+            "base_branch": "main",
+            "pr_title": "Update README",
+            "changes": [{"path": "README.md", "operation": "upsert", "content": "# Hello\n"}],
+        },
+        workspace_id=WORKSPACE, user_id=ACTOR, repository_id=REPO,
+        context=github_context, allowed=allowed, contents_enabled=True,
+        default_branch="main", task_id=None,
+    ))
+    assert "different from base_branch" in msg
+
+    github_context["permissions"]["pull_requests"] = "read"
+    denied = github_chat.permission_denied_response("open_pull_request", github_context)
+    assert "Contents: Read and write" in denied.answer
+    assert "Pull requests: Read and write" in denied.answer
+    assert "Sync access" in denied.answer

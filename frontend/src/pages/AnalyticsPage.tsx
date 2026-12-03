@@ -9,7 +9,6 @@ import { KpiCards } from '../components/analytics/KpiCards';
 import { MemberEvaluationTable } from '../components/analytics/MemberEvaluationTable';
 import { MeetingFollowThrough, TaskBreakdownSection } from '../components/analytics/TaskBreakdownSection';
 import { BottleneckSection } from '../components/analytics/BottleneckSection';
-import { canOrganise } from '../lib/workspaceRoles';
 import '../components/analytics/analytics.css';
 
 const timeframes = { '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days', all: 'All time' } as const;
@@ -23,7 +22,7 @@ const views = {
 type View = keyof typeof views;
 
 export default function AnalyticsPage() {
-  const { currentWorkspace, currentRole } = useWorkspace();
+  const { currentWorkspace } = useWorkspace();
   const workspaceId = currentWorkspace?.id;
 
   const [timeframe, setTimeframe] = useState<Timeframe>('30d');
@@ -71,7 +70,8 @@ export default function AnalyticsPage() {
     return () => activeRequest.current?.abort();
   }, [loadAnalytics]);
 
-  const canViewTeam = canOrganise(currentRole || visibleData?.user_role || '');
+  const memberEvaluations = visibleData?.member_evaluations;
+  const canViewTeam = Array.isArray(memberEvaluations);
   const activeView = view === 'team' && !canViewTeam ? 'overview' : view;
   const allowedViews = (Object.keys(views) as View[]).filter((item) => item !== 'team' || canViewTeam);
 
@@ -160,8 +160,8 @@ export default function AnalyticsPage() {
             )}
             {activeView === 'bottlenecks' && <BottleneckSection bottlenecks={visibleData.bottlenecks} />}
             {activeView === 'meetings' && <MeetingFollowThrough meetingYield={visibleData.meeting_yield} />}
-            {activeView === 'team' && (
-              <MemberEvaluationTable memberEvaluations={visibleData.member_evaluations ?? []} />
+            {activeView === 'team' && memberEvaluations && (
+              <MemberEvaluationTable memberEvaluations={memberEvaluations} />
             )}
           </>
         )}

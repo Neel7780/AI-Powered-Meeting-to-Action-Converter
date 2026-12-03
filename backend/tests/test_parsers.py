@@ -8,6 +8,7 @@ from app.parsers import (
     TranscriptParseError,
     clean_text,
     parse_docx,
+    parse_pdf,
     parse_srt,
     parse_text,
     parse_transcript,
@@ -95,6 +96,52 @@ class TestTextParser:
         segments = parse_text(raw)
         assert len(segments) == 1
         assert segments[0].speaker_name is None
+
+    @pytest.mark.parametrize(
+        ("label", "speaker"),
+        [("A" * 40, "A" * 40), ("A" * 38 + "[1]", None)],
+    )
+    def test_speaker_label_length_boundary(self, label, speaker):
+        [segment] = parse_text(f"{label}: Boundary check")
+        assert segment.speaker_name == speaker
+        assert segment.text == ("Boundary check" if speaker else f"{label}: Boundary check")
+
+    def test_interpolates_untimed_lines_and_estimates_trailing_lines(self):
+        text = (
+            "Alice: First introduction.\n"
+            "Bob: Second introduction.\n"
+            "[00:10] Alice: First marker.\n"
+            "Bob: Between markers.\n"
+            "[00:20] Alice: We will review each outstanding action item again on Friday.\n"
+            "Bob: First follow-up.\n"
+            "Alice: Second follow-up."
+        )
+        segments = parse_text(text)
+        assert [segment.start_ms for segment in segments] == [0, 5000, 10_000, 15_000, 20_000, 24_600, 28_600]
+        assert [segment.end_ms for segment in segments] == [5000, 10_000, 15_000, 20_000, 24_600, 28_600, 28_600]
+
+    def test_leading_timestamp_takes_precedence_over_inline_timestamps(self):
+        segments = parse_text(
+            "[01:02:03.4] Alice [00:02]: [00:03] First\n"
+            "[00:01]\n"
+            "[00:02.05] Bob: Second"
+        )
+        assert segments == [
+            Segment("Alice", 3_723_400, 3_723_400, "First"),
+            Segment("Bob", 2050, 2050, "Second"),
+        ]
+
+    def test_zero_timestamp_is_used_as_an_interpolation_anchor(self):
+        segments = parse_text("Opening line\n[00:00] Start\nNo explicit timestamp\n[00:02] Next")
+        assert [segment.start_ms for segment in segments] == [0, 0, 1000, 2000]
+        segments = parse_text("[00:02] Earlier line in the file\nInterpolated\n[00:00] Reset\nUntimed tail")
+        assert [segment.start_ms for segment in segments] == [2000, 1000, 0, 4000]
+
+    def test_submillisecond_interpolation_rounds_down_to_whole_milliseconds(self):
+        zero_first = parse_text("[00:00] Start\nFirst line\nSecond line\n[00:00.002] End")
+        zero_last = parse_text("[00:00.002] Start\nFirst line\nSecond line\n[00:00] Reset")
+        assert [segment.start_ms for segment in zero_first] == [0, 0, 1, 2]
+        assert [segment.start_ms for segment in zero_last] == [2, 1, 0, 0]
 
     def test_timestamps_square_and_round_brackets(self):
         raw = (
@@ -190,6 +237,75 @@ class TestVttParser:
         assert segments[0].end_ms == 65000
         assert segments[0].text == "First line of cue. Second line with bold."
 
+    def test_metadata_and_notes_are_skipped_without_swallowing_adjacent_cues(self):
+        content = (
+            "WEBVTT\n"
+            "X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n"
+            "NOTE private edit\n"
+            "Internal note body must never be imported\n"
+            "first cue\n"
+            "01:02:03.400 --> 01:02:05.500\n"
+            "Alice: First line\n"
+            "NOTE between cues\n"
+            "02:10.123 --> 02:09.234\n"
+            "<i>Second line</i>\n"
+            "NOTE trailing metadata"
+        )
+        assert parse_vtt(content) == [
+            Segment("Alice", 3_723_400, 3_725_500, "First line"),
+            Segment(None, 130_123, 130_123, "Second line"),
+        ]
+
+    @pytest.mark.parametrize(
+        ("content", "error"),
+        [
+            (" ", "no usable text"),
+            ("WEBVTT\nNOTE no cues", "No valid cues"),
+            ("WEBVTT\norphan header", "No valid cues"),
+            ("Line one\nLine two\nLine three\nLine four\nLine five\nWEBVTT", "Missing WEBVTT header"),
+        ],
+    )
+    def test_vtt_requires_subtitle_cues(self, content, error):
+        with pytest.raises(TranscriptParseError, match=error):
+            parse_vtt(content)
+
+    def test_vtt_cue_identifiers_do_not_eat_multiline_dialogue(self):
+        content = (
+            "WEBVTT\n"
+            "00:01.000 --> 00:02.000\n"
+            "First line has words\n"
+            "More dialogue here\n"
+            "00:02.000 --> 00:03.000\n"
+            "Middle line is preserved\n"
+            "cue three\n"
+            "00:03.000 --> 00:04.000\n"
+            "Last line is preserved"
+        )
+        assert parse_vtt(content) == [
+            Segment(None, 1000, 2000, "First line has words More dialogue here"),
+            Segment(None, 2000, 3000, "Middle line is preserved"),
+            Segment(None, 3000, 4000, "Last line is preserved"),
+        ]
+
+    def test_vtt_ignores_an_empty_cue_and_keeps_the_next_cue(self):
+        content = "WEBVTT\n00:01.000 --> 00:02.000\n00:02.000 --> 00:03.000\nKeep next cue"
+        assert parse_vtt(content) == [Segment(None, 2000, 3000, "Keep next cue")]
+
+    def test_vtt_keeps_a_cue_after_unrecognized_metadata(self):
+        content = "WEBVTT\nUnknown legacy export line\n00:01.000 --> 00:02.000\nKeep this cue"
+        assert parse_vtt(content) == [Segment(None, 1000, 2000, "Keep this cue")]
+
+    def test_note_can_precede_an_indexless_cue_after_an_empty_cue(self):
+        content = (
+            "WEBVTT\n"
+            "00:01.000 --> 00:02.000\n"
+            "NOTE Internal note\n"
+            "Keep this note out of the transcript\n"
+            "00:02.000 --> 00:03.000\n"
+            "Keep this cue"
+        )
+        assert parse_vtt(content) == [Segment(None, 2000, 3000, "Keep this cue")]
+
 
 class TestSrtParser:
     def test_parse_srt_fixture(self):
@@ -232,6 +348,36 @@ class TestSrtParser:
     def test_empty_srt_raises_error(self):
         with pytest.raises(TranscriptParseError, match="No valid subtitle blocks"):
             parse_srt("1\nSome random text without timing")
+
+    def test_indexless_cues_keep_their_own_times_and_dialogue(self):
+        content = (
+            "01:02:03,400 --> 01:02:05,500\n"
+            "Alice: First line\n"
+            "02:10,123 --> 02:09,234\n"
+            "Review at 10: 30 tomorrow\n"
+            "02:11,000 --> 02:12,000\n"
+            "<i></i>"
+        )
+        assert parse_srt(content) == [
+            Segment("Alice", 3_723_400, 3_725_500, "First line"),
+            Segment(None, 130_123, 130_123, "Review at 10: 30 tomorrow"),
+        ]
+
+    def test_cue_without_dialogue_does_not_consume_the_next_timestamp(self):
+        content = "01:02:00,000 --> 01:02:02,000\n01:02:03,400 --> 01:02:05,500\nAlice: Keep this"
+        assert parse_srt(content) == [Segment("Alice", 3_723_400, 3_725_500, "Keep this")]
+
+    def test_blank_srt_raises_error(self):
+        with pytest.raises(TranscriptParseError, match="no usable text"):
+            parse_srt(" \n")
+
+    def test_numeric_dialogue_at_end_of_file_is_not_a_cue_index(self):
+        content = "1\n00:01,000 --> 00:02,000\n\n2\n00:02,000 --> 00:03,000\n2026"
+        assert parse_srt(content) == [Segment(None, 2000, 3000, "2026")]
+
+    def test_empty_final_cue_index_is_not_appended_to_previous_dialogue(self):
+        content = "1\n00:01,000 --> 00:02,000\nFirst line\n2\n00:02,000 --> 00:03,000"
+        assert parse_srt(content) == [Segment(None, 1000, 2000, "First line")]
 
 
 class TestDocxParser:
@@ -276,26 +422,24 @@ class TestDocxParser:
         with pytest.raises(TranscriptParseError, match="contains no paragraph text"):
             parse_docx(buf.getvalue())
 
-    def test_parse_docx_with_python_docx_mock(self, monkeypatch):
-        import sys
-        class MockParagraph:
-            def __init__(self, text):
-                self.text = text
+    def test_parse_docx_rejects_doctype(self):
+        import zipfile
 
-        class MockDocument:
-            def __init__(self, stream):
-                self.paragraphs = [
-                    MockParagraph("Aman: Test from mock python-docx."),
-                    MockParagraph("Priya: Verified.")
-                ]
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("word/document.xml", "<!DOCTYPE document><document/>")
+        with pytest.raises(TranscriptParseError, match="Could not parse DOCX"):
+            parse_docx(buf.getvalue())
 
-        class MockDocxModule:
-            Document = MockDocument
+    def test_parse_docx_rejects_oversized_expanded_xml(self, monkeypatch):
+        import zipfile
 
-        monkeypatch.setitem(sys.modules, "docx", MockDocxModule)
-        segments = parse_docx(b"dummy_bytes")
-        assert len(segments) == 2
-        assert segments[0].speaker_name == "Aman"
+        monkeypatch.setattr("app.parsers.docx.MAX_DOCUMENT_XML_BYTES", 8)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", "<document/>")
+        with pytest.raises(TranscriptParseError, match="exceeds the size limit"):
+            parse_docx(buf.getvalue())
 
     def test_corrupt_docx_raises_error(self):
         with pytest.raises(TranscriptParseError):
@@ -332,8 +476,8 @@ class TestDispatcherAndCanonicalText:
         assert len(parse_transcript("notes.DOCX", docx_data)) == 3
 
     def test_dispatcher_unsupported_extension_raises_error(self):
-        with pytest.raises(TranscriptParseError, match=r"Unsupported file format '\.pdf'"):
-            parse_transcript("meeting.pdf", b"pdf binary content")
+        with pytest.raises(TranscriptParseError, match=r"Unsupported file format '\.xlsx'"):
+            parse_transcript("meeting.xlsx", b"spreadsheet binary content")
 
     def test_to_canonical_text(self):
         segments = [
@@ -376,3 +520,72 @@ class TestSpeakerAndTimestampVariations:
         assert segments[3].speaker_name == "Manali"
         assert segments[3].start_ms == 165000
         assert segments[3].text == "Verifying email notifications dispatch."
+
+
+def _build_minimal_pdf(lines: list[str]) -> bytes:
+    """Build a valid minimal PDF 1.4 containing the given text lines without external deps."""
+    text_ops = ["BT", "/F1 12 Tf", "72 720 Td"]
+    for idx, line in enumerate(lines):
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        if idx > 0:
+            text_ops.append("0 -16 Td")
+        text_ops.append(f"({escaped}) Tj")
+    text_ops.append("ET")
+    stream_data = "\n".join(text_ops).encode("latin-1")
+
+    page_obj = (
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n"
+    )
+    stream_obj = (
+        f"4 0 obj\n<< /Length {len(stream_data)} >>\nstream\n".encode("latin-1")
+        + stream_data
+        + b"\nendstream\nendobj\n"
+    )
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        page_obj,
+        stream_obj,
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("latin-1"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    out.extend(f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1"))
+    return bytes(out)
+
+
+class TestPdfParser:
+    def test_parse_pdf_extracts_speakers_and_text(self):
+        pdf_bytes = _build_minimal_pdf([
+            "Priya: Deploy the backend by Friday.",
+            "Aman: Update the frontend upload modal.",
+        ])
+        segments = parse_pdf(pdf_bytes)
+        assert len(segments) == 2
+        assert segments[0].speaker_name == "Priya"
+        assert "Deploy the backend" in segments[0].text
+        assert segments[1].speaker_name == "Aman"
+
+    def test_parse_transcript_dispatches_pdf(self):
+        pdf_bytes = _build_minimal_pdf(["Bharat: Add PDF transcript support."])
+        segments = parse_transcript("notes.PDF", pdf_bytes)
+        assert len(segments) == 1
+        assert segments[0].speaker_name == "Bharat"
+        assert "PDF transcript support" in segments[0].text
+
+    def test_parse_pdf_invalid_bytes_raises(self):
+        with pytest.raises(TranscriptParseError, match="Could not parse PDF"):
+            parse_pdf(b"not a valid pdf")
+
+    def test_parse_pdf_empty_text_raises(self):
+        pdf_bytes = _build_minimal_pdf([])
+        with pytest.raises(TranscriptParseError, match="no extractable text"):
+            parse_pdf(pdf_bytes)

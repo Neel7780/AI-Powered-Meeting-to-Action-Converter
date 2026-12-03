@@ -35,14 +35,13 @@ Register a **GitHub App**, not an OAuth App or personal access token. Use a sepa
 | Expire user authorization tokens | Enabled |
 | Webhook URL | `https://BACKEND/api/github/webhook` |
 | Webhook secret | A generated random secret, also set on the backend |
-| Repository permissions | **Metadata: Read-only** only |
+| Repository permissions | **Metadata** read-only. For agent branches and pull requests, set **Contents** and **Pull requests** to **Read and write**. For issue creation and comments, set **Issues** to **Read and write** if needed. |
 | Account/organization permissions | None |
 | Events | Installation and installation-repository lifecycle events; subscribe to Repository for renames/transfers/visibility changes |
 | Installation availability | Any account, if multiple organizations/accounts need to connect |
 
 Choose **Only select repositories** during installation. The application never adds repositories to a GitHub
 installation. GitHub can allow broader installation selection; each workspace still maps repositories explicitly.
-Do not add Issues, Contents or Pull requests permissions for future work.
 
 GitHub's setup redirect includes an installation ID that is not proof of ownership. This implementation starts
 a separate user authorization with PKCE, then checks `/user/installations` and
@@ -50,6 +49,24 @@ a separate user authorization with PKCE, then checks `/user/installations` and
 workspace candidates. The temporary user token is discarded and never used for workspace operations.
 See [GitHub's user-token flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
 and [installation access checks](https://docs.github.com/en/rest/apps/installations).
+
+## Enable branch and pull request writes
+
+1. As the GitHub App owner, open the registered App's **Permissions & events → Repository permissions**.
+   Set **Contents** and **Pull requests** to **Read and write**, then save. GitHub uses Contents access
+   to commit changes and create branches, and Pull requests access to open PRs.
+   See [changing GitHub App permissions](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration#changing-the-permissions-of-a-github-app).
+2. For an existing installation, the GitHub account or organization owner must approve the new permissions
+   using GitHub's notification. Until approval, the installation keeps its previous permissions.
+   See [approving updated permissions](https://docs.github.com/en/apps/using-github-apps/approving-updated-permissions-for-a-github-app).
+3. In ActionPulse, open **Workspace Settings → GitHub** and click **Sync access** on the connected account.
+   Verify the account shows `contents: write` and `pull_requests: write`.
+4. Under **Member access**, choose the connected repository and grant **Read & Write** to the member running
+   the agent task. Under **Advanced action restrictions**, keep **Read repository details**, **Create branches**,
+   and **Open pull requests** enabled, then save the grant.
+5. Open the task in **Chat → Agent Tasks** and ask the agent to prepare the repository change. Review the
+   proposed changes and select **Confirm and open pull request**. The GitHub App creates the branch,
+   commits the approved changes, and opens the PR.
 
 ## Backend environment
 
@@ -111,8 +128,8 @@ Webhook audit events use a null actor. Do not expose these RPCs to browser roles
   not bypass repository grants. GitHub repository `admin: true` verification is separate from the workspace role.
 - **Read Only** and **Read & Write** are permission ceilings. Advanced denials can only reduce them; GitHub App
   permissions and the implemented-action registry apply as additional ceilings.
-- GitHub chat reads repository details, issues and pull requests. It can create issues and comment on issues
-  after the requesting member confirms the exact change. Branch and pull-request writes are unavailable.
+- GitHub chat reads repository details, issues and pull requests. It can create issues, comment on issues, and
+  publish a branch and pull request for a proposed code change after the requesting member confirms the draft.
 - Operations use a fresh, single-repository installation token scoped to the specific action. Installation
   synchronization uses installation-wide metadata access for enumeration. Tokens stay in process memory.
   See [installation token scoping](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app).

@@ -5,10 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.api.meetings import _check_private_meeting_access
-from app.core.config import settings
 from app.core.deps import (
-    DEV_USER_ID,
     ORGANISER_ROLES,
     CurrentUser,
     get_current_user,
@@ -54,15 +51,12 @@ def draft_followup(
     'executive' (brief), 'action_focused' (task grid), or 'chat' (Slack/WhatsApp).
     """
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
-    _check_private_meeting_access(None, meeting, user)
 
     if not meeting.get("ai_processing", True):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="AI processing is disabled for this private meeting (No-AI mode)."
         )
-
-    allow_demo_fallback = settings.ENVIRONMENT == "development" and user.id == DEV_USER_ID
 
     try:
         response = generate_meeting_followup(
@@ -71,7 +65,6 @@ def draft_followup(
             target_name=payload.target_name,
             tone=payload.tone,
             target_participant_id=payload.target_participant_id,
-            allow_demo_fallback=allow_demo_fallback,
         )
         return response
     except MeetingNotFoundError as exc:
@@ -122,7 +115,6 @@ def send_followup(
     Uses zero-budget Brevo HTTPS API or standard smtplib.
     """
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
-    _check_private_meeting_access(None, meeting, user)
 
     if not meeting.get("ai_processing", True):
         raise HTTPException(

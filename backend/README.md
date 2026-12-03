@@ -113,7 +113,32 @@ When setting up a new Supabase project for this backend, you must manually confi
 - In **Authentication → Email Templates → Confirm sign up**, use `{{ .ConfirmationURL }}` as the confirmation link. Supabase verifies the link before sending the browser to `/auth/confirm`.
 - If an older email points at the wrong host, request a fresh confirmation email from the signup screen or the sign-in screen after an unconfirmed-email error.
 
+## Schedule 24-hour deadline reminders
+
+1. In the Supabase project's Vault, set `actionpulse_backend_url` to the HTTPS
+   origin of that project's Render backend. Set `tick_secret` to the backend's
+   `INTERNAL_TICK_SECRET` value. Update an existing Vault entry if necessary.
+2. As the project database admin, run [schedule-reminders.sql](../supabase/schedule-reminders.sql)
+   in the Supabase SQL Editor. If `actionpulse-tick` already exists, use the same
+   database role that owns it. The script enables the extensions and configures
+   that named job to call `POST /internal/tick` every minute.
+3. In Supabase Cron, check the `actionpulse-tick` run history. A successful run
+   queues the HTTP request. In `net._http_response`, also verify a `200` response
+   with `tick: ok` and `db: connected`. A `401` means the Vault secret and the
+   backend secret need to match.
+4. On a test project, assign an incomplete task with a deadline within 24 hours
+   to a test workspace member. Check their in-app notification and email after
+   the next tick. Check that a second tick creates no duplicate reminder.
+
 ## GitHub App integration
 
 Setup, migration, access-control behavior, local development and verification are documented in
 [the GitHub integration guide](../doc/github_integration.md).
+
+### Deployment dependencies
+
+Render installs the packages in `requirements.txt` with the Linux x86_64 Python 3.11
+constraints in `requirements-linux-py311.lock`. Update those constraints when changing a
+deployment dependency and run the dependency audit in CI. The diarization worker uses its
+own constraints for the CPU deployment. The audit checks the upstream versions of the
+PyTorch CPU wheels because their local version suffixes are specific to the wheel index.

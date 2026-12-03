@@ -193,13 +193,20 @@ function MeetingWorkspace({ data, reload, userId }: { data: MeetingData; reload:
         onBackToReview={sourceSuggestion && availableTabs.some(([id]) => id === 'review') ? () => setTab('review') : undefined}
         onRefresh={reload} onTab={setTab} />}
       {tab === 'tasks' && (
-        <MeetingTasks tasks={tasks} onRefresh={reload}
+        <MeetingTasks key={searchParams.get('submission_task') ?? 'tasks'} tasks={tasks} onRefresh={reload}
+          initialSubmissionTaskId={searchParams.get('submission_task') ?? undefined}
           canMoveTask={(task) => canMoveTask(role, userId, task.task_assignees)}
           onAssignTask={canManage ? () => setTab('review') : undefined} />
       )}
       {(tab === 'review' || reviewOpened) && canReview && !processing && (
         <div hidden={tab !== 'review'}>
-          <MeetingReview meetingId={meeting.id} workspaceId={meeting.workspace_id} onChanged={reload}
+          {transcriptId && meeting.status === 'failed' && meeting.ai_processing && (
+            <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/25 p-4 text-sm">
+              Action extraction could not finish.
+              <Button variant="outline" size="sm" onClick={() => setTab('transcript')}>Open transcript to retry</Button>
+            </div>
+          )}
+          <MeetingReview meetingId={meeting.id} workspaceId={meeting.workspace_id} aiProcessing={meeting.ai_processing} onChanged={reload}
             onOpenSource={(itemId) => setSearchParams({ tab: 'transcript', suggestion: itemId }, { state })} />
         </div>
       )}
@@ -230,6 +237,7 @@ function MeetingDetails({ id, userId }: { id: string; userId: string }) {
     void reload();
     const channel = supabase.channel(`meeting-details:${id}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'meetings', filter: `id=eq.${id}` }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks', filter: `meeting_id=eq.${id}` }, reload)
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
   }, [id, reload]);

@@ -242,3 +242,8 @@ export const confirmGitHubDraft = (workspaceId: string, draftId: string) =>
   requestApi<ChatApiResponse>(`/api/chat/workspaces/${workspaceId}/github/drafts/${draftId}/confirm`, {
     method: 'POST',
   });
+
+export const confirmSlackDraft = (workspaceId: string, draftId: string) =>
+  requestApi<ChatApiResponse>(`/api/chat/workspaces/${workspaceId}/slack/drafts/${draftId}/confirm`, {
+    method: 'POST',
+  });

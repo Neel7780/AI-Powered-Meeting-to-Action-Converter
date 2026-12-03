@@ -16,7 +16,7 @@ import logoImg from "../assets/logo.png";
 export default function Signup() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, signUp } = useAuth();
+  const { user, loading: authLoading, signUp } = useAuth();
   const { currentWorkspace, loading: workspaceLoading } = useWorkspace();
 
   const [displayName, setDisplayName] = useState("");
@@ -25,6 +25,7 @@ export default function Signup() {
   const [showPassword, setShowPassword] = useState(false);
 
   const [error, setError] = useState("");
+  const [registeredEmail, setRegisteredEmail] = useState("");
   const [confirmationEmail, setConfirmationEmail] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -38,8 +39,10 @@ export default function Signup() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (authLoading || user || loading) return;
 
     setError("");
+    setRegisteredEmail("");
 
     if (password.length < 6) {
       setError("Password must contain at least 6 characters.");
@@ -49,11 +52,11 @@ export default function Signup() {
     setLoading(true);
 
     try {
-      const session = await signUp(email, password, displayName);
-      if (!session) {
-        setConfirmationEmail(email.trim());
-        setPassword("");
-      }
+      const submittedEmail = email.trim();
+      const outcome = await signUp(submittedEmail, password, displayName);
+      if (outcome === "confirmation-required") setConfirmationEmail(submittedEmail);
+      if (outcome === "already-registered") setRegisteredEmail(submittedEmail);
+      setPassword("");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to create account";
       setError(message);
@@ -162,7 +165,11 @@ export default function Signup() {
             Set up your workspace credentials to get started.
           </p>
 
-          {confirmationEmail ? (
+          {authLoading || user ? (
+            <p role="status" className="text-sm text-neutral-400">
+              {user ? "Opening your workspace…" : "Checking your session…"}
+            </p>
+          ) : confirmationEmail ? (
             <div className="space-y-3">
               <Notice tone="success">
                 Check {confirmationEmail} for a link to confirm your email address.
@@ -201,7 +208,10 @@ export default function Signup() {
                   required
                   autoComplete="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setRegisteredEmail("");
+                  }}
                 />
               </div>
 
@@ -245,6 +255,12 @@ export default function Signup() {
               </div>
 
               {error && <Notice tone="error">{error}</Notice>}
+              {registeredEmail && (
+                <Notice tone="error">
+                  {registeredEmail} already has an account. Sign in below or use
+                  “Forgot password?” on the sign-in page.
+                </Notice>
+              )}
 
               <button
                 type="submit"
@@ -270,7 +286,7 @@ export default function Signup() {
 
           <div style={{ marginTop: "1.25rem", fontSize: "0.875rem", color: "#888" }}>
             Already have an account?{" "}
-            <Link to="/login" state={location.state} className="hover-whitish-link" style={{ fontWeight: 500, textDecoration: "none", marginLeft: "0.25rem" }}>
+            <Link to="/login" state={{ ...location.state, email: registeredEmail || undefined }} className="hover-whitish-link" style={{ fontWeight: 500, textDecoration: "none", marginLeft: "0.25rem" }}>
               Sign In
             </Link>
           </div>

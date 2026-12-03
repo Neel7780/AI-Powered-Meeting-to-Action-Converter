@@ -1,280 +1,96 @@
-# Mutation Testing Report — ActionPulse (AI-Powered Meeting-to-Action Converter)
+# Mutation Testing Report — ActionPulse
 
-**Course:** IT 314: Software Engineering (Autumn 2026–27) · **Institute:** DA-IICT  
-**Instructor:** Prof. Saurabh Tiwari  
-**Project:** ActionPulse — AI-Powered Meeting-to-Action Converter  
-**Team:** Group G-10 (Team Lead: Neel Khatri)  
-**Date:** 02 December 2026  
+- **Course:** IT314 Software Engineering, Autumn 2026–27, DA-IICT
+- **Team:** Group G-10, AI-Powered Meeting-to-Action Converter
+- **Verification date:** 3 December 2026 (IST)
+- **Project baseline:** `c8af835`, with the SRT parser correction described below
+- **Course reference:** Prof. Saurabh Tiwari, *39. Mutation Testing* (`ref/39. Mutation Testing.pdf` in the course materials)
 
----
+## 1. Verified outcome
 
-## 1. Executive Summary
+The expanded suite killed **696 of 762 mutants (91.34%)**, up from **466 (61.15%)**. That is **230 additional kills** and a **30.18 percentage-point** increase. The scoped suites grew from 52 to 100 passing backend tests and from 20 to 25 passing frontend tests.
 
-Code coverage tools report **how much of the source code is executed** during testing, but they cannot verify **how much of the code's behavior is actually checked** by test assertions. Following the IT 314 fault-based testing methodology, we performed **Mutation Analysis** and **Mutation Testing** across ActionPulse's core backend (Python / FastAPI) and frontend (TypeScript / React) utility layers.
+The original suite had 8 timeouts and 288 survivors. The expanded suite had 11 timeouts and 55 survivors. Counting timeouts separately as detections gives **92.78%** (707/762, up from 474/762). No candidate was syntax-invalid and no runner or import errors occurred.
 
-- **Total Mutants Evaluated:** **509** syntactically valid, single-operator mutants across **9 core modules** (**1,242 LOC**)
-  - **Backend (Python 3.13 + PyTest):** **482 mutants** across 8 modules (`app/utils/dates.py`, `app/parsers/*`, `app/services/caption_cleaner.py`) evaluated against **52** unit tests
-  - **Frontend (TypeScript + Node Test Runner):** **27 mutants** in `frontend/src/utils/chatHelpers.ts` evaluated against **10** unit tests
-- **Overall Results:**
-  - **Killed:** **294** (**277** backend + **17** frontend)
-  - **Killed via Timeout (Infinite Loop):** **15** (backend)
-  - **Survived (Live):** **200** (**190** backend + **10** frontend)
-  - **Overall Raw Mutation Score:** **60.71%** (`309 / 509`)
-    - Backend Raw Score: **60.58%** (`292 / 482`)
-    - Frontend Raw Score: **62.96%** (`17 / 27`)
-- **Highest-Confidence Modules (100.00% Mutation Score):**
-  - `backend/app/parsers/clean.py` (`6 / 6`)
-  - `backend/app/parsers/docx.py` (`9 / 9`)
-  - `backend/app/parsers/__init__.py` (`13 / 13`)
+The earlier report recorded 509 mutants against two older source revisions, with no checked-in runner or per-mutant evidence. This study uses a new operator set on the current scoped code. Its before-and-after comparison uses identical production source, mutations, and runner settings. The test suites are the only variable.
 
-Analysis of the surviving mutants identified both **Equivalent Mutants** (e.g., defensive dead checks already guaranteed by upstream sanitation) and **Genuine Live Mutants** caused by missing boundary conditions (e.g., `00`-hour-only SRT fixtures, missing exact `limit` pagination boundaries, and untested `tzdata`-missing fallback branches). Section 7 documents concrete test-suite augmentations designed to kill these live mutants.
+## 2. Method and course alignment
 
----
+Slides 2–9 distinguish code execution coverage from a test's ability to detect a fault. Each generated mutant is one small syntactic edit to the original program. The original program must first pass the suite. Each mutant is then tested in isolation, and a failing test kills it. Slides 10–13 show why a useful test must reach the edit, cause a different state, and observe the difference in an assertion. The study applies both parts of the exercise. It first measures the existing suite, then adds assertions for reachable survivors and reruns the same mutants.
 
-## 2. Theoretical Foundation & Alignment with IT 314
+Slides 15–17 distinguish stillborn, trivial, equivalent, and interesting live mutants and group mutation operators by the kind of mistake they model. Slides 19–25 illustrate value, decision, and statement edits, including off-by-one boundaries. The ActionPulse runner uses these categories.
 
-### 2.1 Why Code Coverage Is Not Enough
-Traditional white-box metrics (statement coverage, branch coverage, LCSAJ, MCDC) verify *execution reachability*, not *oracle strength*. A test suite can achieve high line coverage while failing to assert critical boundary behaviors, off-by-one loop limits, or arithmetic errors.
+| Category | Operators | Example in this study |
+| --- | --- | --- |
+| Value | `VAL_NUM` (integer + 1), `VAL_BOOL` (boolean flip) | Change SRT seconds-per-hour from 3,600 to 3,601. |
+| Decision | `ROR` (relational replacement), `LCR` (logical connector replacement), `NEG` (negate an `if` condition) | Change `rowsDesc.length > safeLimit` to `>= safeLimit`. |
+| Statement | `AOR` (arithmetic replacement), `ASR` (assignment operator replacement), `SDL` (delete `break` or `continue`), `RET` (replace a return value with `None` or `null`) | Reverse a caption loop increment or remove an early exit. |
 
-Mutation testing is a **structural, fault-based testing method** grounded in the idea of *learning from common programming mistakes*:
-1. Given original program $P$ and test suite $T$ (which passes on $P$).
-2. Systematically apply **single mutation operators** (small, syntactically valid modifications representing low-level coding slips) to produce a sequence of mutants $P_1, P_2, \dots, P_n$.
-3. Execute $T$ against each mutant $P_j$.
-4. **Dead (Killed) Mutant:** $T$ fails on $P_j$ (an assertion detects behavioral divergence). The mutant is of no further use.
-5. **Live (Survived) Mutant:** $T$ still passes on $P_j$. Either $P_j$ is an **equivalent mutant**, or $T$ is **inadequate** and needs augmentation.
+Slides 38–43 discuss MuJava and PIT for Java. ActionPulse uses pytest and the Node test runner, so this study generates Python edits from the standard-library AST and TypeScript edits from the installed TypeScript compiler AST. The [runner](testing/mutation/run.py) validates syntax, runs each mutant in a temporary worker copy, and restores the original source before the next test process. The scoped tests use fixtures and simulated responses, with no Supabase, Bedrock, or deployment access. [PIT operator documentation](https://pitest.org/quickstart/mutators/)
 
-### 2.2 Mutation Score & Residual Defect Density (RDD)
-$$\text{Raw Mutation Score} = \frac{\text{Killed Mutants}}{\text{Total Mutants}} \times 100\%$$
+### Scope and scoring
 
-$$\text{Adjusted Mutation Score} = \frac{\text{Killed Mutants}}{\text{Total Mutants} - \text{Equivalent Mutants}} \times 100\%$$
+- **Backend:** eight parser, date, and caption-cleaning modules. Each mutant ran against `test_parsers.py`, `test_dates.py`, and `test_caption_cleaner.py`. The original suite came from `bf5f4fb`.
+- **Frontend:** `chatHelpers.ts`. Each mutant ran against the complete `chatPhase0.test.ts` suite. The original tests also came from `bf5f4fb`.
+- **Environment:** Python 3.11.2, pytest 9.1.1, Node 24.20.0, TypeScript 6.0.3. Six workers and a 5 s limit per mutant. Each candidate had the same runner and timeout in both comparison runs.
+- **Outcomes:** A test-run failure counted as **killed** and a passing suite as **survived**. The runner records timeouts, syntax-invalid candidates, import crashes, and unexpected runner errors separately. A timeout is evidence that the run did not complete within the limit.
+- **Raw mutation score:** killed ÷ valid mutants executed. A second figure includes timeouts as detections. Confirmed equivalent examples remain in the denominator because survivor equivalence was reviewed selectively. Residual defect density, discussed on slides 14 and 42, requires evidence beyond these results.
 
-Both scores count test failures and timeouts together. The tables also list timeouts separately.
+## 3. Complete before-and-after results
 
-- **Mutation Analysis:** Measuring how well an existing test suite $T$ detects the selected mutations. Residual defect density counts estimated remaining defects per KLOC and requires evidence beyond a mutation score.
-- **Mutation Testing:** The iterative process of inspecting live mutants and **augmenting $T$** with stronger test cases until non-equivalent mutants are killed.
+| Module | Mutants | Original kills | Final kills | Final timeouts | Final survivors | Original score | Final score |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **All modules** | 762 | 466 | 696 | 11 | 55 | 61.15% | 91.34% |
+| **Backend** | 473 | 263 | 417 | 11 | 45 | 55.60% | 88.16% |
+| **Frontend** | 289 | 203 | 279 | 0 | 10 | 70.24% | 96.54% |
+| `backend/app/utils/dates.py` | 31 | 21 | 29 | 0 | 2 | 67.74% | 93.55% |
+| `backend/app/parsers/__init__.py` | 13 | 13 | 13 | 0 | 0 | 100.00% | 100.00% |
+| `backend/app/parsers/clean.py` | 6 | 6 | 6 | 0 | 0 | 100.00% | 100.00% |
+| `backend/app/parsers/docx.py` | 9 | 7 | 9 | 0 | 0 | 77.78% | 100.00% |
+| `backend/app/parsers/srt.py` | 62 | 38 | 54 | 3 | 5 | 61.29% | 87.10% |
+| `backend/app/parsers/text.py` | 92 | 50 | 81 | 0 | 11 | 54.35% | 88.04% |
+| `backend/app/parsers/vtt.py` | 92 | 55 | 72 | 8 | 12 | 59.78% | 78.26% |
+| `backend/app/services/caption_cleaner.py` | 168 | 73 | 153 | 0 | 15 | 43.45% | 91.07% |
+| `frontend/src/utils/chatHelpers.ts` | 289 | 203 | 279 | 0 | 10 | 70.24% | 96.54% |
 
-### 2.3 The Reachability → Infection → Propagation (RIP) Model
-For a test case in $T$ to kill a mutant $P_j$, three necessary conditions must hold:
-1. **Reachability:** Execution must reach the mutated statement/expression.
-2. **Infection:** The mutated statement must produce an internal program state different from $P$ (e.g., mutating `hours * 3600` to `hours // 3600` causes *no* infection when `hours == 0`).
-3. **Propagation:** The infected internal state must propagate to an observable output/return value checked by an assertion in $T$.
+The [summary CSV](testing/mutation/summary.csv) gives both runs by module and operator family. The [raw evidence ZIP](testing/mutation/mutation-evidence.zip) contains the two passing baseline logs for each run and per-mutant CSV files with stable IDs, locations, original and replacement text, outcomes, and failing test diagnostics.
 
-### 2.4 Classification of Mutants
-| Mutant Type | Course Definition | Handling in ActionPulse Study |
-| :--- | :--- | :--- |
-| **Stillborn Mutants** | Syntactically incorrect; rejected by compiler/parser. | Prevented pre-execution by validating every Python mutant with `ast.unparse()` + `compile()` and checking TypeScript syntax via Node.js. |
-| **Trivial Mutants** | Killed by almost any test case in $T$. | e.g., `NEG` (condition negation on primary parser branches) — killed at **91.58%** (backend) and **100.00%** (frontend). |
-| **Equivalent Mutants** | Syntactically different from $P$, but semantically identical for all inputs. | Manually triaged from survived mutants and excluded when computing Adjusted Mutation Score (e.g., `dates_028`, `dates_029`, `srt_042`, `chatHelpers_021`). |
-| **Interesting / Live Mutants** | Behave differently from $P$ on some inputs, yet survive $T$. | Primary targets for test-suite augmentation (Section 7). |
+## 4. How the test suite improved
 
----
+| Area | What the original suite missed | Added test behavior |
+| --- | --- | --- |
+| Deadline conversion | The host already resolved Indian time zones. The fallback was rarely reached. | Simulate unavailable time-zone data, require the fixed UTC+05:30 offset for both Kolkata aliases, verify previous-day rollover, and verify failure for an unsupported alias. |
+| Transcript timing | Zero-hour subtitle fixtures could mask arithmetic edits. Adjacent indexless cues and exact speaker-length boundaries were under-tested. | Assert full speaker, text, and timestamp results for SRT and VTT, including a nonzero hour and millisecond precision. Exercise 40- and 41-character plain-text speaker labels, zero anchors, and timestamp interpolation. |
+| Transcript fallback formats | Installed libraries can hide fallback paths. | Force the standard-library DOCX fallback and verify the extracted paragraphs and speakers. |
+| Captions | Tests did not distinguish several borderline revisions, short utterances, or two simultaneous speaker histories. | Verify exact and outside revision-window limits, stale renders, overlapping dialogue, speaker preservation, and filler handling. |
+| Chat state and paging | Exact limit and last-read equality were missing. Existing 2xx tests used common status values. Some state races never returned to the first workspace. | Exercise exact page size and timestamp boundaries, HTTP 199/200/299/300, the 200-entry cache, coalesced requests, stale workspaces, sign-out, and DM profile fallbacks. |
 
-## 3. Mutation Operators & Tooling Methodology
+**SRT defect found during the original-program check.** A valid indexless cue could lose its preceding dialogue because the parser treated any line before a timing line as a cue number. The correction requires a numeric index in that lookahead. The added regressions cover adjacent indexless dialogue, empty cues, and numeric dialogue at end of file. Both scored runs use the corrected parser, so the score improvement measures the added tests rather than a production-code difference.
 
-### 3.1 Tooling Context (Java MuJava / PIT vs. Python / TypeScript)
-The IT 314 course demonstrates **MuJava** (meta-mutant generation with Java reflection) and **PIT (Pitest)** for Java applications. Because ActionPulse is built on **Python 3.13 (FastAPI)** and **TypeScript (React 19 / Vite)**, we implemented an automated, isolated-sandbox mutation runner tailored to our stack:
+### Representative survivor triage
 
-- **Backend Engine (`ast` + `pytest`):** Parses each target `.py` module into an Abstract Syntax Tree (`ast`), clones the AST per mutation site, injects a single operator change, verifies compilability, and runs the module's `pytest` suite (`-x -q`, 10-second timeout) across 6 isolated temporary worker copies.
-- **Frontend Engine (TypeScript + `node --test`):** Applies targeted single-line operator mutations to `frontend/src/utils/chatHelpers.ts` in an isolated temporary workspace and executes `node --test --experimental-strip-types tests/chatPhase0.test.ts`.
-- **Safety Guarantee:** All mutations execute inside ephemeral temp directories (`tempfile.mkdtemp`), leaving the repository source files completely unmodified.
+| Surviving mutation | Explanation |
+| --- | --- |
+| Delete the `continue` at the end of the date parser's format loop. | Equivalent within that loop. The next iteration begins in either case. |
+| Delete the date parser's `break` after a successful `HH:MM` parse. | The only remaining format requires seconds. That parse fails and leaves the successful time value intact. |
+| Delete the empty-line break while reading an SRT cue. | The public parser cleans and removes empty lines before entering this loop, so the deleted branch is unreachable through that entry point. |
+| Increase the initial generation ID in the chat workspace loader. | Generation IDs are private and only compared for equality. With an identical sequence of supported requests, shifting every ID by one preserves those comparisons. |
+| Replace `false` with `null` inside a DM lookup's `find` predicate. | Both values reject an element in `Array.find`. The function returns the same conversation or the same `null` fallback. |
 
-### 3.2 Operators Implemented (Mapped to IT 314 Taxonomy)
+Surviving changes outside those examples require individual triage. The score covers the nine selected modules and the listed operators. It cannot establish application-wide test adequacy.
 
-| Course Category | Operator Code | Description & Examples | Equivalent MuJava / PIT Operator |
-| :--- | :--- | :--- | :--- |
-| **Value Mutations** | `VAL_NUM` | Perturb numeric constants (`0 -> 1`, `1 -> 0`, `n -> n + 1`, `900 -> 600`, `5000 -> 5001`). | Constant / Literal Replacement |
-| **Value Mutations** | `VAL_BOOL` | Flip boolean literals (`True <-> False`, `true <-> false`). | Boolean Literal Replacement |
-| **Decision Mutations** | `ROR` | Replace relational operators (`<` ↔ `<=`, `>` ↔ `>=`, `==` ↔ `!=`, `is` ↔ `is not`, `in` ↔ `not in`). Models off-by-one & boundary slips. | **ROR** (Relational Operator Replacement) |
-| **Decision Mutations** | `LCR` | Replace logical connectors (`and` ↔ `or`, `&&` ↔ `\|\|`). Models precedence/condition mistakes. | **LCR** (Conditional / Logical Connector Replacement) |
-| **Decision Mutations** | `NEG` | Negate `if` branch conditions (`if cond:` → `if not cond:`). | Condition Negation |
-| **Statement Mutations** | `AOR` | Replace arithmetic operators (`+` ↔ `-`, `*` ↔ `//`, `/` ↔ `*`, `%` ↔ `*`). | **AOR** (Arithmetic Operator Replacement) |
-| **Statement Mutations** | `UOI` | Flip compound assignment / unary increment directions (`+=` ↔ `-=`). | **UOI** (Unary Operator Insertion) |
-| **Statement Mutations** | `SDL` | Delete control-flow / guard statements (`break`/`continue` → `pass`, `return expr` → `return None`, delete cleanup calls). | **SDL** (Statement Deletion) |
+## 5. Reproduce and verify
 
-*Note on Object-Oriented Operators:* Class-level OO operators covered in IT 314 (such as `AMC`, `IHD`, `IOD`, `IOP`, `ISK`, `OMR`, `JTD` in MuJava) apply primarily to deep Java class hierarchies. ActionPulse's backend modules follow a functional/service-oriented Python architecture with Pydantic schemas (`BaseModel`) and FastAPI dependency injection, making traditional intra-method Value, Decision, and Statement operators the highest-value fault model for our codebase.
+Run from the repository root after installing the backend's test dependencies and the locked frontend dependencies. Point `--node` to Node.js 24 if your default `node` is older. The target source is the current working tree in both commands.
 
----
+```bash
+backend/.venv/bin/python doc/testing/mutation/run.py \
+  --tests-ref bf5f4fb --output /tmp/actionpulse-mutation-original
 
-## 4. Scope & Test Suite Baseline
-
-The report records a passing baseline for both selected suites. The backend source and tests match commit `fd38225`. The 272-line frontend helper and its 10 tests match commit `c2b160e`, before the later Workspace Chat fixes. Both baselines can be rerun with the test commands described above.
-
-| Layer | Target Modules | LOC | Test Suite Executed | Baseline Result |
-| :--- | :--- | ---: | :--- | :--- |
-| **Backend Utilities** | `app/utils/dates.py` | 87 | `tests/test_dates.py` (13 tests) | 13 passed |
-| **Backend Parsers** | `app/parsers/clean.py`, `text.py`, `vtt.py`, `srt.py`, `docx.py`, `__init__.py` | 616 | `tests/test_parsers.py` (34 tests) | 34 passed |
-| **Backend Services** | `app/services/caption_cleaner.py` | 267 | `tests/test_caption_cleaner.py` (5 tests) | 5 passed |
-| **Frontend Utilities** | `frontend/src/utils/chatHelpers.ts` | 272 | `frontend/tests/chatPhase0.test.ts` (10 tests) | 10 passed |
-| **Total Scoped** | **9 Core Modules** | **1,242** | **62 Automated Unit Tests** | **62 / 62 passed** |
-
-The mutation runner and per-mutant logs are absent from this report. The tables record the reported results, with the source and baseline suites available for inspection.
-
-*Out-of-scope note:* Modules coupled to external cloud/AI runtimes (`app/services/llm/chain.py`, `chat_assistant.py`, `runner.py` requiring `langchain_aws` / Amazon Bedrock and live Supabase instances) are verified via mocked endpoint and SQLite end-to-end integration tests (`doc/testing_report.md`), and are planned for CI-level mutation expansion once `langchain_core` dependencies are provisioned in the runner environment.
-
----
-
-## 5. Quantitative Mutation Analysis Results
-
-### 5.1 Module-by-Module Results
-
-| Module | LOC | Total Mutants ($n$) | Killed ($k$) | Timeout | Survived (Live) | Raw Mutation Score |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `backend/app/parsers/clean.py` | 54 | 6 | 6 | 0 | 0 | **100.00%** |
-| `backend/app/parsers/docx.py` | 63 | 9 | 9 | 0 | 0 | **100.00%** |
-| `backend/app/parsers/__init__.py` | 67 | 13 | 13 | 0 | 0 | **100.00%** |
-| `backend/app/parsers/srt.py` | 108 | 63 | 41 | 6 | 16 | **74.60%** |
-| `backend/app/utils/dates.py` | 87 | 32 | 22 | 0 | 10 | **68.75%** |
-| `backend/app/parsers/vtt.py` | 147 | 96 | 53 | 8 | 35 | **63.54%** |
-| `frontend/src/utils/chatHelpers.ts` | 272 | 27 | 17 | 0 | 10 | **62.96%** |
-| `backend/app/parsers/text.py` | 177 | 92 | 53 | 0 | 39 | **57.61%** |
-| `backend/app/services/caption_cleaner.py` | 267 | 171 | 80 | 1 | 90 | **47.37%** |
-| **Backend Subtotal** | **970** | **482** | **277** | **15** | **190** | **60.58%** |
-| **Frontend Subtotal** | **272** | **27** | **17** | **0** | **10** | **62.96%** |
-| **Grand Total** | **1,242** | **509** | **294** | **15** | **200** | **60.71%** |
-
-### 5.2 Results by Mutation Category (IT 314 Classification)
-
-| Stack | Category | Total | Killed | Timeout | Survived | Score |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **Backend (Python)** | Decision (`ROR`, `LCR`, `NEG`) | 202 | 144 | 1 | 57 | **71.78%** |
-| **Backend (Python)** | Statement (`AOR`, `UOI`, `SDL`) | 139 | 68 | 7 | 64 | **53.96%** |
-| **Backend (Python)** | Value (`VAL_NUM`, `VAL_BOOL`) | 141 | 65 | 7 | 69 | **51.06%** |
-| **Frontend (TypeScript)** | Statement (`AOR`, `SDL`) | 4 | 3 | 0 | 1 | **75.00%** |
-| **Frontend (TypeScript)** | Decision (`ROR`, `LCR`, `NEG`) | 16 | 11 | 0 | 5 | **68.75%** |
-| **Frontend (TypeScript)** | Value (`VAL_NUM`) | 7 | 3 | 0 | 4 | **42.86%** |
-
-### 5.3 Detailed Breakdown by Mutation Operator
-
-| Operator | Backend (Total / Killed+TO / Survived / Score) | Frontend (Total / Killed / Survived / Score) | Key Observation |
-| :--- | :--- | :--- | :--- |
-| `NEG` | 95 / 87 / 8 (**91.58%**) | 5 / 5 / 0 (**100.00%**) | Control-flow branches are thoroughly exercised; tests quickly detect inverted `if` paths. |
-| `VAL_BOOL` | 10 / 6 / 4 (**60.00%**) | — | Surviving boolean returns occur in unexercised helper branches (e.g., `_is_cue_start` in `vtt.py`). |
-| `LCR` | 39 / 22 / 17 (**56.41%**) | 3 / 2 / 1 (**66.67%**) | Multi-clause compound conditions (`and`/`or`) lack single-clause fault isolation tests. |
-| `UOI` | 16 / 9 / 7 (**56.25%**) | — | 7 mutants caused infinite loops (`i += 1` → `i -= 1`) and were caught by timeout. |
-| `SDL` | 63 / 35 / 28 (**55.56%**) | 2 / 1 / 1 (**50.00%**) | Deleting `break`/`continue` in redundant defensive loops exposed several Equivalent Mutants. |
-| `ROR` | 68 / 36 / 32 (**52.94%**) | 8 / 4 / 4 (**50.00%**) | Classic off-by-one boundary tests (`<=` vs `<`, `>` vs `>=`) represent the primary assertion gap. |
-| `AOR` | 60 / 31 / 29 (**51.67%**) | 2 / 2 / 0 (**100.00%**) | Arithmetic terms multiplied by `0` in test fixtures (e.g., `hours = 0`) mask `AOR` faults (failed Infection). |
-| `VAL_NUM` | 131 / 66 / 65 (**50.38%**) | 7 / 3 / 4 (**42.86%**) | Hardcoded fallback constants (`5000`, `40`, `200`, `300`) lack boundary-specific test inputs. |
-
----
-
-## 6. Deep-Dive Analysis: Equivalent vs. Live Mutants
-
-Inspecting survived mutants separates **false alarms (equivalent mutants)** from **actionable test gaps (live mutants)** using the **Reachability → Infection → Propagation** framework.
-
-### 6.1 Identified Equivalent Mutants (Sample Verification)
-
-| Mutant ID | Location | Original → Mutated | Why It Is Equivalent (Semantically Identical) |
-| :--- | :--- | :--- | :--- |
-| `dates_028` | `dates.py:75` | `break` → `pass` (after `"%H:%M"` succeeds) | Loop iterates over `("%H:%M", "%H:%M:%S")`. Any string matching `"%H:%M"` necessarily fails `"%H:%M:%S"` on the next iteration (`ValueError`), leaving `parsed_time_val` unchanged. |
-| `dates_029` | `dates.py:77` | `continue` → `pass` (in `except ValueError:`) | `continue` is the final statement inside the `for` loop body; omitting it proceeds to the next loop iteration identically. |
-| `srt_042` | `srt.py:74` | `if not curr: break` → `pass` | `parse_srt` runs `clean_text(data)` on line 31, which strips all empty/whitespace-only lines before splitting. Thus `curr` is never empty inside the `while` loop. |
-| `chatHelpers_021` | `chatHelpers.ts:223` | `if (!msg.parent_id) return msg;` deleted | When `msg.parent_id` is falsy (`null`/`undefined`), `localById[msg.parent_id]` and `externalParents[msg.parent_id]` both evaluate to `undefined`, so line 225 (`if (!parentSource) return msg;`) returns `msg` identically. |
-
-*Impact on `dates.py` Adjusted Score:* Excluding the 2 equivalent mutants (`dates_028`, `dates_029`), `dates.py` has **30 non-equivalent mutants**, giving an **Adjusted Mutation Score** of `22 / 30 = 73.33%`.
-
-### 6.2 Representative Live Mutants (Actionable Test Gaps via RIP)
-
-| Mutant ID | Location & Operator | Mutation | RIP Failure Reason |
-| :--- | :--- | :--- | :--- |
-| `dates_001`–`dates_004`, `dates_007`–`dates_010` | `dates.py:9–20` (`VAL_NUM`, `LCR`, `ROR`, `SDL`) | `_MISSING_TZDATA_FALLBACKS` (`hours=5, minutes=30` → `6, 31`; fallback condition mutated) | **Failed Reachability:** the test environment resolves `ZoneInfo("Asia/Kolkata")` from its time-zone data and the `except ZoneInfoNotFoundError` fallback is never reached. |
-| `srt_001`–`srt_002`, `srt_007`–`srt_011` | `srt.py:16, 20` (`ROR`, `AOR`, `VAL_NUM`) | `hours * 3600 + minutes * 60` → `hours // 3600`, `3601`, `61`, `h is None` | **Failed Infection:** `tests/fixtures/sample.srt` only uses timestamps in hour `00` (`00:00:01,500`), where `0 * 3600 == 0 // 3600 == 0`. |
-| `srt_044` | `srt.py:77` (`SDL`) | Deleted `break` on an index-less timing line | **Failed Reachability:** Every cue in `sample.srt` has a numeric index line and non-empty dialogue text. |
-| `text_033`, `text_034` | `text.py:100` (`ROR`, `VAL_NUM`) | `len(candidate_speaker) <= 40` → `< 40` / `<= 41` | **Failed Boundary Check:** Tests verify speakers shorter than 40 chars and longer than 40 chars, never an exact 40-character speaker name. |
-| `vtt_014`–`vtt_033` | `vtt.py:30–41` (`LCR`, `ROR`, `VAL_BOOL`, `SDL`) | `_is_cue_id` and `_is_cue_start` inside `NOTE` block skipping | **Failed Reachability:** `sample.vtt` lacks multi-line `NOTE` metadata blocks followed by cue IDs. |
-| `caption_cleaner_020`–`046` | `caption_cleaner.py:74–96` (`ROR`, `UOI`, `VAL_NUM`, `VAL_BOOL`) | `_common_suffix_len` loop bounds & `len(clean_text) < 2` UI noise threshold | **Failed Reachability / Propagation:** Existing 5 tests cover rolling overlaps and toolbar strings, not 1-character noise or suffix-aligned STT edits. |
-| `chatHelpers_006`–`009`, `011` | `chatHelpers.ts:55, 61, 84` (`VAL_NUM`, `ROR`) | `maxEntries = 200 -> 199`; `cache.size >= maxEntries -> >`; `status >= 200 && < 300` → `>= 199` / `<= 300` | **Failed Boundary Check:** Cache tests insert <5 URLs (never 200), and HTTP tests check `200`, `400`, `404`, `500` rather than `199`, `299`, `300`. |
-| `chatHelpers_016` | `chatHelpers.ts:145` (`ROR`) | `rowsDesc.length > safeLimit` → `rowsDesc.length >= safeLimit` | **Failed Boundary (Off-by-One):** `chatPhase0.test.ts` tests `4 > 3` (`hasMore: true`) and `2 > 3` (`hasMore: false`), never exact equality `3 === 3`. |
-| `chatHelpers_026` | `chatHelpers.ts:265` (`ROR`) | `msgTs > readTs` → `msgTs >= readTs` | **Failed Boundary (Off-by-One):** Unread count test never includes a message whose `created_at` equals `lastReadByConv[convId]`. |
-
----
-
-## 7. Mutation Testing: Recommended Test Suite Augmentations
-
-To transition from **Mutation Analysis** to **Mutation Testing**, the following unit tests exercise representative surviving mutations:
-
-### 7.1 Backend Test Augmentations (`pytest`)
-
-```python
-# 1. Kill dates_001..004, dates_007..010 (app/utils/dates.py)
-def test_to_utc_missing_tzdata_uses_ist_fallback(monkeypatch):
-    from zoneinfo import ZoneInfoNotFoundError
-    import importlib.util
-    from app.utils import dates
-
-    def raise_missing(_):
-        raise ZoneInfoNotFoundError("no tzdata")
-
-    monkeypatch.setattr(dates, "ZoneInfo", raise_missing)
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
-    dt = dates.to_utc("2026-10-02", "14:30", "Asia/Kolkata")
-    assert dt is not None
-    assert dt.hour == 9 and dt.minute == 0  # kills 5->6 and 30->31 fallback mutants
-
-# 2. Cover multi-hour timestamps and adjacent indexless cues (app/parsers/srt.py)
-def test_parse_srt_multi_hour_and_indexless_cues():
-    from app.parsers.srt import parse_srt
-    raw = (
-        "01:02:00,000 --> 01:02:02,000\n"
-        "01:02:03,400 --> 01:02:05,500\n"
-        "Alice: First line\n"
-    )
-    segs = parse_srt(raw)
-    assert len(segs) == 1
-    assert segs[0].start_ms == 3_723_400
-    assert segs[0].end_ms == 3_725_500
-
-# 3. Kill text_033, text_034 (app/parsers/text.py)
-def test_speaker_label_exact_40_char_boundary():
-    from app.parsers.text import parse_text
-    speaker_40 = "A" * 40
-    segs = parse_text(f"{speaker_40}: Boundary check")
-    assert segs[0].speaker_name == speaker_40
-
-    speaker_41 = "A" * 38 + "[1]"
-    segs = parse_text(f"{speaker_41}: Boundary check")
-    assert segs[0].speaker_name is None
+backend/.venv/bin/python doc/testing/mutation/run.py \
+  --output /tmp/actionpulse-mutation-expanded
 ```
 
-### 7.2 Frontend Test Augmentations (`node:test`)
+The runner requires a new or empty output directory. Compare `outcome` by mutant `id` between the two `mutants.csv` files. Each output also includes the unmutated pytest and Node test logs. Read the syntax-invalid, crash, error, and timeout categories separately from assertion kills.
 
-```typescript
-// 1. Kill chatHelpers_016 (exact page boundary rowsDesc.length === limit)
-test('normalizeDescMessagePage sets hasMore false when rows length equals limit', () => {
-  const exactRows = [
-    { id: 'm3', created_at: '2026-11-18T10:03:00Z' },
-    { id: 'm2', created_at: '2026-11-18T10:02:00Z' },
-    { id: 'm1', created_at: '2026-11-18T10:01:00Z' },
-  ];
-  const page = normalizeDescMessagePage(exactRows, 3);
-  assert.equal(page.hasMore, false);
-  assert.equal(page.items.length, 3);
-});
-
-// 2. Kill chatHelpers_026 (boundary msgTs === readTs must NOT count as unread)
-test('computeInitialUnreadCounts excludes message at exact lastRead timestamp', () => {
-  const counts = computeInitialUnreadCounts({
-    currentUserId: 'u1',
-    conversationIds: ['c1'],
-    lastReadByConv: { c1: '2026-11-18T10:00:00Z' },
-    recentMessages: [
-      { conversation_id: 'c1', sender_id: 'u2', created_at: '2026-11-18T10:00:00Z' },
-    ],
-  });
-  assert.equal(counts.c1, 0);
-});
-
-// 3. Kill chatHelpers_008, 009, 011 (HTTP 199, 299, 300 boundary checks)
-// Verify status 199 and 300 return null without caching as 2xx success, while 299 succeeds.
-```
-
----
-
-## 8. Conclusion
-
-1. **Test Effectiveness Beyond Coverage:** While ActionPulse's existing unit tests pass 100% of baseline assertions, mutation analysis proved a **60.71% raw mutation score** across 509 mutants—demonstrating the exact IT 314 principle that *execution coverage alone leaves boundary and error-recovery faults unchecked*.
-2. **Module Risk Profile:**
-   - **100% of selected mutants killed:** `clean.py`, `docx.py`, and `parsers/__init__.py` exhibit strong assertion coverage against Value, Decision, and Statement faults.
-   - **62–75% mutation scores:** `dates.py`, `srt.py`, `vtt.py`, and `chatHelpers.ts` suffer primarily from untested off-by-one boundaries (`>` vs `>=`, `<= 40` vs `< 40`), zero-hour test fixtures, and mocked-environment fallbacks.
-   - **47–58% mutation scores:** `caption_cleaner.py` (171 mutants, 5 tests) and `text.py` (92 mutants) contain complex heuristic branches (STT suffix alignment, timestamp interpolation) that require finer-grained unit assertions before production scale-up.
-3. **Cost vs. Automation Trade-off:** Evaluating 482 backend mutants required 162.0 seconds across 6 parallel workers (plus ~11.4 seconds for 27 frontend mutants in Node.js), confirming the IT 314 summary insight that mutation testing is computationally expensive for large suites and is best integrated into nightly/targeted CI runs on critical business logic.
+The full backend regression run passed **614** tests and skipped 5 live Supabase/Bedrock checks. Parser and utility line coverage reached **97.43%**, exceeding the 80% CI gate. The configured frontend test suites and the production build passed.

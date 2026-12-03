@@ -49,7 +49,7 @@ export function MeetingOverview({ participants, tasks, pending, onShowTasks }: P
               <div className="h-full rounded-full bg-emerald-400 transition-all" style={{ width: `${completion}%` }} />
             </div>
             <div className="mt-5 grid grid-cols-3 gap-3 text-xs">
-              <div><span className="flex items-center gap-1.5 text-neutral-500"><Clock className="size-3.5" /> In progress</span><p className="mt-1 text-lg font-semibold text-white">{tasks.filter((t) => t.status === 'in_progress').length}</p></div>
+              <div><span className="flex items-center gap-1.5 text-neutral-500"><ListTodo className="size-3.5" /> To Do</span><p className="mt-1 text-lg font-semibold text-white">{tasks.length - done - blocked}</p></div>
               <div><span className="flex items-center gap-1.5 text-neutral-500"><AlertCircle className="size-3.5" /> Blocked</span><p className="mt-1 text-lg font-semibold text-amber-300">{blocked}</p></div>
               <div><span className="flex items-center gap-1.5 text-neutral-500"><Clock className="size-3.5" /> Overdue</span><p className="mt-1 text-lg font-semibold text-rose-300">{late}</p></div>
             </div>

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from app.utils.dates import is_valid_timezone, to_utc
 
@@ -85,3 +85,22 @@ class TestToUtc:
             raise ZoneInfoNotFoundError("Simulated error")
         monkeypatch.setattr(dates_mod, "ZoneInfo", mock_zoneinfo)
         assert to_utc("2026-10-02", "12:00", "UTC") is None
+
+    def test_ist_fallback_without_timezone_data(self, monkeypatch):
+        from zoneinfo import ZoneInfoNotFoundError
+
+        from app.utils import dates
+
+        def unavailable(key):
+            raise ZoneInfoNotFoundError(key)
+
+        monkeypatch.setattr(dates, "ZoneInfo", unavailable)
+        monkeypatch.setattr(dates.importlib.util, "find_spec", lambda _: None)
+        for alias in ("Asia/Kolkata", "Asia/Calcutta"):
+            assert is_valid_timezone(f" {alias} ")
+            assert dates._load_zone(alias).utcoffset(None) == timedelta(hours=5, minutes=30)
+            assert to_utc("2026-10-02", "00:15", alias) == datetime(2026, 10, 1, 18, 45, tzinfo=UTC)
+        assert not is_valid_timezone("Asia/Singapore")
+
+        monkeypatch.setattr(dates.importlib.util, "find_spec", lambda _: object())
+        assert not is_valid_timezone("Asia/Kolkata")

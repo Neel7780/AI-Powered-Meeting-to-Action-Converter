@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from datetime import time as dtime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -9,6 +10,25 @@ _MISSING_TZDATA_FALLBACKS: dict[str, tzinfo] = {
     "Asia/Kolkata": timezone(timedelta(hours=5, minutes=30), name="IST"),
     "Asia/Calcutta": timezone(timedelta(hours=5, minutes=30), name="IST"),
 }
+
+_DEADLINE_CLOCK = re.compile(
+    r"(?<![\d:])(?:(?P<hour>1[0-2]|0?[1-9])(?::(?P<minute>[0-5]\d))?\s*(?P<period>[ap])\.?\s*m\b\.?"
+    r"|(?P<clock>(?:[01]?\d|2[0-3]):[0-5]\d)(?![\d:]))",
+    re.IGNORECASE,
+)
+
+
+def explicit_deadline_time(phrase: str | None) -> str | None:
+    """Read a single stated clock time independently of the model's normalization."""
+    times = set()
+    for match in _DEADLINE_CLOCK.finditer(phrase or ""):
+        if match["period"]:
+            hour = int(match["hour"]) % 12 + (12 if match["period"].lower() == "p" else 0)
+            times.add(f"{hour:02}:{match['minute'] or '00'}")
+        else:
+            hour, minute = match["clock"].split(":")
+            times.add(f"{int(hour):02}:{minute}")
+    return next(iter(times)) if len(times) == 1 else None
 
 
 def _load_zone(tz_name: str) -> tzinfo:

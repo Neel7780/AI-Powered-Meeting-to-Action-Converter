@@ -48,14 +48,16 @@ async function getAuth(force = false) {
         data = await chrome.tabs.sendMessage(tab.id, { type: "READ_ACTIONPULSE_AUTH" });
       }
       if (data?.accessToken) return updateSettings((current) =>
-        current.appUrl === settings.appUrl ? { ...current, ...readAuth(data) } : null);
+        current.appUrl === settings.appUrl && current.apiUrl === settings.apiUrl
+          ? { ...current, ...readAuth(data) } : null);
       if (data) signedOut = true;
     } catch {
       // Tabs in the middle of navigation may not have an active content script.
     }
   }
   if (signedOut) return updateSettings((current) =>
-    current.appUrl === settings.appUrl && current.accessToken === settings.accessToken
+    current.appUrl === settings.appUrl && current.apiUrl === settings.apiUrl &&
+      current.accessToken === settings.accessToken
       ? { ...current, ...EMPTY_AUTH } : null);
   return getSettings();
 }
@@ -69,21 +71,31 @@ function readAuth(data) {
   };
 }
 
-function localOrHostedOrigin(value, hostingDomain) {
+function configuredOrigin(value) {
   try {
     const url = new URL(value);
     if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
-    const loopback = ["localhost", "127.0.0.1"].includes(url.hostname);
-    if (loopback && url.protocol === "http:") return url.origin;
-    if (url.protocol === "https:" && url.hostname.endsWith(hostingDomain)) return url.origin;
-  } catch { /* Invalid URL */ }
-  return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
 }
 
 function parseConnection(settings) {
-  const appUrl = localOrHostedOrigin(settings.appUrl, ".vercel.app");
-  const apiUrl = localOrHostedOrigin(settings.apiUrl, ".onrender.com");
-  return appUrl && apiUrl ? { appUrl, apiUrl } : null;
+  const appUrl = configuredOrigin(settings.appUrl);
+  const apiUrl = configuredOrigin(settings.apiUrl);
+  if (appUrl === DEFAULT_CONNECTION.appUrl && apiUrl === DEFAULT_CONNECTION.apiUrl) {
+    return { appUrl, apiUrl };
+  }
+
+  // An explicit local development connection never accepts a production origin.
+  for (const hostname of ["localhost", "127.0.0.1"]) {
+    const frontend = [3000, 5173, 5174].map((port) => `http://${hostname}:${port}`);
+    if (frontend.includes(appUrl) && apiUrl === `http://${hostname}:8000`) {
+      return { appUrl, apiUrl };
+    }
+  }
+  return null;
 }
 
 async function api(path, settings, body) {
@@ -94,6 +106,7 @@ async function api(path, settings, body) {
       method: body ? "POST" : "GET",
       headers: { Authorization: `Bearer ${settings.accessToken}`, ...(body && { "Content-Type": "application/json" }) },
       body: body ? JSON.stringify(body) : undefined,
+      redirect: "error",
       signal: AbortSignal.timeout(24000),
     });
   } catch {
@@ -265,7 +278,8 @@ async function upload(capture) {
   const segments = capture.cues.map((cue, index, cues) => {
     const startMs = Math.max(0, Date.parse(cue.timestamp) - start);
     const nextMs = Date.parse(cues[index + 1]?.timestamp) - start;
-    return { ...cue, start_ms: startMs, end_ms: Number.isFinite(nextMs) ? Math.max(startMs + 1000, nextMs) : startMs + 4000 };
+    return { speaker: cue.speaker, text: cue.text, cue_id: cue.cueId, start_ms: startMs,
+      end_ms: Number.isFinite(nextMs) ? Math.max(startMs + 1000, nextMs) : startMs + 4000 };
   });
   const result = await api("/api/meetings/automation/extension-upload", settings, {
     meeting_id: capture.meetingId, workspace_id: capture.workspaceId, provider: capture.platform,
@@ -427,6 +441,8 @@ async function handle(message, sender) {
         return updateCapture(data.id, async (item) => {
           if (item.tabId !== tabId || item.callKey !== call.key || item.phase !== "capturing") return;
           const cue = { text: String(data.text || "").slice(0, 12000), speaker: String(data.speaker || "").slice(0, 200),
+            cueId: ActionPulseMeeting.isId(data.cueId) ? data.cueId : undefined,
+            nameResolved: data.nameResolved === true, identityOnly: data.identityOnly === true,
             timestamp: new Date().toISOString() };
           const outcome = mergeOrAppendCue(item.cues, cue);
           if (["stored", "stored_trimmed", "updated_revision"].includes(outcome)) {
@@ -473,9 +489,9 @@ async function handle(message, sender) {
     case "USE_DEPLOYED_DEFAULTS":
     case "UPDATE_SETTINGS": {
       const connection = message.type === "USE_DEPLOYED_DEFAULTS" ? DEFAULT_CONNECTION : parseConnection(data);
-      if (!connection) throw new Error("Use an HTTPS Vercel or Render address, or an HTTP localhost address.");
+      if (!connection) throw new Error("Use the deployed ActionPulse addresses or a matching local frontend and backend on port 8000.");
       await updateSettings((current) => ({
-        ...current, ...(connection.appUrl !== current.appUrl && EMPTY_AUTH), ...connection,
+        ...current, ...((connection.appUrl !== current.appUrl || connection.apiUrl !== current.apiUrl) && EMPTY_AUTH), ...connection,
       }));
       return connection;
     }

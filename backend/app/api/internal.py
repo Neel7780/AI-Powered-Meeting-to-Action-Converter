@@ -9,9 +9,10 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, status
 from pydantic import BaseModel, Field
 
+from app.api.task_agent import process_queued_agent_tasks
 from app.api.workspaces import (
     CHAT_ATTACHMENTS_BUCKET,
     is_valid_workspace_storage_path,
@@ -21,6 +22,12 @@ from app.core.config import settings
 from app.core.supabase import get_supabase_client
 from app.schemas.workspaces import StorageCleanupItem
 from app.services.email import process_all_meeting_notifications, process_deadline_24h_reminders
+from app.services.slack.outbox_worker import (
+    process_slack_daily_digests,
+    process_slack_outbox,
+    process_slack_reminders,
+)
+from app.services.task_submissions import process_task_submissions
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +40,7 @@ class WorkspaceStorageCleanupRetryRequest(BaseModel):
 
 
 @router.post("/internal/tick", status_code=status.HTTP_200_OK)
-def internal_tick(x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secret")):
+def internal_tick(background_tasks: BackgroundTasks, x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secret")):
     """Keep-alive tick endpoint triggered by Supabase pg_cron.
     
     1. Authenticates request via X-Tick-Secret header (timing-safe comparison).
@@ -55,22 +62,38 @@ def internal_tick(x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secr
 
     # Perform trivial DB ping so Supabase marks database as active
     db_status = "connected"
+    db = None
     try:
-        supabase = get_supabase_client()
+        db = get_supabase_client()
         # Query 1 row from profiles
-        supabase.table("profiles").select("id").limit(1).execute()
+        db.table("profiles").select("id").limit(1).execute()
     except Exception as exc:
         logger.warning("internal_tick: Database ping degraded: %s", exc)
         db_status = "degraded"
 
+    if db_status == "connected":
+        background_tasks.add_task(process_queued_agent_tasks, db)
+
     # Process background meeting notifications
     notification_stats = process_all_meeting_notifications()
+
+    slack_stats: dict[str, object] = {}
+    if settings.SLACK_INTEGRATION_ENABLED:
+        try:
+            slack_stats["outbox"] = process_slack_outbox(limit=50)
+            slack_stats["reminders"] = process_slack_reminders()
+            slack_stats["digests_queued"] = process_slack_daily_digests()
+        except Exception as exc:
+            logger.warning("internal_tick: Slack background processing error: %s", exc)
+            slack_stats["error"] = type(exc).__name__
 
     return {
         "status": "active",
         "tick": "ok",
         "db": db_status,
         "notifications": notification_stats,
+        "task_submission_emails_sent": process_task_submissions(db) if db_status == "connected" else 0,
+        "slack": slack_stats,
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
@@ -114,9 +137,15 @@ def trigger_deadline_reminders(x_tick_secret: Optional[str] = Header(None, alias
         )
 
     sent = process_deadline_24h_reminders()
+    slack_reminders = {}
+    if settings.SLACK_INTEGRATION_ENABLED:
+        try:
+            slack_reminders = process_slack_reminders()
+        except Exception as exc:
+            logger.warning("trigger_deadline_reminders: Slack reminder error: %s", exc)
     return {
         "status": "ok",
-        "processed": {"deadline_24h_reminders_sent": sent},
+        "processed": {"deadline_24h_reminders_sent": sent, "slack_reminders": slack_reminders},
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 

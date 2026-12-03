@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import time
@@ -17,6 +18,8 @@ from postgrest.exceptions import APIError
 from app.core.config import settings
 from app.core.supabase import get_supabase_client
 
+logger = logging.getLogger(__name__)
+
 # Adding an action requires its own checked operation.
 ACTIONS = {
     "read_repository": {
@@ -28,9 +31,9 @@ ACTIONS = {
     },
     "create_issues": {"label": "Create issues", "implemented": True, "permission": "issues", "mode": "write"},
     "comment": {"label": "Comment on issues", "implemented": True, "permission": "issues", "mode": "write"},
-    "create_branch": {"label": "Create branches", "implemented": False, "permission": "contents", "mode": "write"},
+    "create_branch": {"label": "Create branches", "implemented": True, "permission": "contents", "mode": "write"},
     "open_pull_request": {
-        "label": "Open pull requests", "implemented": False, "permission": "pull_requests", "mode": "write"
+        "label": "Open pull requests", "implemented": True, "permission": "pull_requests", "mode": "write"
     },
 }
 
@@ -86,11 +89,95 @@ def app_jwt() -> str:
         raise HTTPException(503, "GitHub App signing key is invalid.") from None
 
 
+_GITHUB_ERROR_PATTERNS = (
+    ("rate limit", "rate_limit"),
+    ("archived", "archived"),
+    ("issues are disabled", "issues_disabled"),
+    ("reference already exists", "ref_exists"),
+    ("repository rule", "ruleset"),
+    ("rule violations", "ruleset"),
+    ("verified signature", "signed_commits"),
+    ("signed commits", "signed_commits"),
+    ("not accessible to the integration", "not_accessible"),
+    ("resource not accessible", "not_accessible"),
+    ("permission", "permission"),
+    ("bad credentials", "bad_credentials"),
+    ("suspended", "suspended"),
+    ("not found", "not_found"),
+)
+
+_GITHUB_ERROR_MESSAGES: dict[tuple[int, str], str] = {
+    (403, "rate_limit"): "GitHub API rate limit reached (403). Wait a few minutes and retry.",
+    (429, "rate_limit"): "GitHub API rate limit reached (429). Wait a few minutes and retry.",
+    (403, "archived"): "This GitHub repository is archived (read-only).",
+    (403, "not_accessible"): (
+        "GitHub denied access (403: integration lacks permission for this repository). "
+        "Accept permissions on GitHub, click Sync access, and retry."
+    ),
+    (403, "permission"): (
+        "GitHub denied access (403: missing integration permission). "
+        "Accept permissions on GitHub, click Sync access, and retry."
+    ),
+    (422, "ref_exists"): "That branch already exists on GitHub (422). Ask the agent to use a new branch name.",
+    (422, "ruleset"): (
+        "GitHub repository rules blocked this write (422). "
+        "Check branch protection/rulesets or add the GitHub App as a bypass actor."
+    ),
+    (422, "signed_commits"): (
+        "GitHub repository rules require signed commits or blocked this commit (422). "
+        "Add the GitHub App to the ruleset bypass list or adjust the rule."
+    ),
+    (422, "not_accessible"): (
+        "GitHub could not issue a write token for this repository (422). "
+        "Verify repository selection and accepted permissions on GitHub, then click Sync access."
+    ),
+    (422, "permission"): (
+        "GitHub rejected the requested permission scope (422). "
+        "Verify app permissions on GitHub, then click Sync access."
+    ),
+}
+
+_GITHUB_STATUS_DEFAULTS: dict[int, str] = {
+    401: "GitHub authorization failed (401). Sync or reconnect GitHub, then retry.",
+    403: "GitHub denied this operation (403). Verify app permissions, repository rules, and Sync access, then retry.",
+    404: "GitHub resource or base branch was not found (404). Sync access and check repository/branch settings.",
+    410: "This GitHub feature (such as Issues) is disabled on the repository (410).",
+    422: "GitHub rejected this change (422). Verify branch rules, app permissions, and repository state.",
+    429: "GitHub API rate limit reached (429). Wait a few minutes and retry.",
+}
+
+
+def _classify_github_error(response: httpx.Response) -> str:
+    """Classify a GitHub API error into a fixed, secret-free diagnostic code."""
+    headers = getattr(response, "headers", None) or {}
+    if response.status_code in {403, 429} and headers.get("x-ratelimit-remaining") == "0":
+        return "rate_limit"
+    try:
+        payload = response.json() if response.content else {}
+    except ValueError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    parts = [str(payload.get("message") or "")]
+    for err in payload.get("errors") or []:
+        if isinstance(err, dict):
+            parts.extend(str(err.get(k) or "") for k in ("code", "field", "message"))
+    text = " ".join(parts).lower()
+    for needle, reason in _GITHUB_ERROR_PATTERNS:
+        if needle in text:
+            return reason
+    return ""
+
+
 class GitHubError(HTTPException):
-    def __init__(self, upstream_status: int):
+    def __init__(self, upstream_status: int, reason: str = ""):
         self.upstream_status = upstream_status
-        if upstream_status in {401, 403, 404, 422}:
-            super().__init__(409, "GitHub access is unavailable or rate limited. Sync or reconnect, then retry.")
+        self.reason = reason
+        if upstream_status in _GITHUB_STATUS_DEFAULTS:
+            detail = _GITHUB_ERROR_MESSAGES.get(
+                (upstream_status, reason), _GITHUB_STATUS_DEFAULTS[upstream_status]
+            )
+            super().__init__(409, detail)
         else:
             super().__init__(502, "GitHub is temporarily unavailable. Please retry.")
 
@@ -103,7 +190,15 @@ async def request(method: str, path: str, token: str, **kwargs):
                 "X-GitHub-Api-Version": "2026-03-10",
             }, **kwargs)
         if not 200 <= response.status_code < 300:
-            raise GitHubError(response.status_code)
+            reason = _classify_github_error(response)
+            logger.warning(
+                "GitHub API %s %s failed with HTTP %s (reason=%s)",
+                method,
+                path.split("?", 1)[0],
+                response.status_code,
+                reason or "unknown",
+            )
+            raise GitHubError(response.status_code, reason)
         return response.json() if response.content else {}
     except (httpx.HTTPError, ValueError):
         raise HTTPException(502, "Could not reach GitHub. Please retry.") from None
@@ -169,16 +264,51 @@ async def exchange_code(code: str, state: str) -> str:
 
 
 async def installation_token(
-    installation_id: int, repository_id: int | None = None, *, action: str = "read_repository"
+    installation_id: int,
+    repository_id: int | None = None,
+    *,
+    action: str = "read_repository",
+    extra_permissions: dict[str, str] | None = None,
 ) -> str:
     # Enumeration needs installation-wide metadata; workspace operations always pass one repository ID.
     payload = {"permissions": {"metadata": "read"}}
     if repository_id is not None:
         payload["repository_ids"] = [repository_id]
-    policy = ACTIONS[action]
-    if not policy["implemented"] or (repository_id is None and action != "read_repository"):
-        raise ValueError("Invalid installation token scope")
-    payload["permissions"][policy["permission"]] = policy["mode"]
+    if action == "implement_issue":
+        if repository_id is None:
+            raise ValueError("Invalid installation token scope")
+        payload["permissions"].update({"contents": "write", "pull_requests": "write"})
+    else:
+        policy = ACTIONS[action]
+        if not policy["implemented"] or (repository_id is None and action != "read_repository"):
+            raise ValueError("Invalid installation token scope")
+        payload["permissions"][policy["permission"]] = policy["mode"]
+    if extra_permissions:
+        payload["permissions"].update(extra_permissions)
+    data = await request("POST", f"/app/installations/{installation_id}/access_tokens", app_jwt(), json=payload)
+    return data["token"]
+
+
+def has_contents_access(context: dict) -> bool:
+    return (
+        action_allowed("read_repository", context["level"], context["denied_actions"], context["permissions"])
+        and context["permissions"].get("contents") in {"read", "write"}
+    )
+
+
+async def read_installation_token(installation_id: int, repository_id: int, context: dict) -> str:
+    """Create a single-repository read-only token scoped to the member's allowed GitHub permissions."""
+    allowed = set(allowed_actions(context))
+    if "read_repository" not in allowed:
+        raise HTTPException(403, "This GitHub action is not allowed for this repository.")
+    permissions = {"metadata": "read"}
+    if has_contents_access(context):
+        permissions["contents"] = "read"
+    if "read_issues" in allowed:
+        permissions["issues"] = "read"
+    if "read_pull_requests" in allowed:
+        permissions["pull_requests"] = "read"
+    payload = {"repository_ids": [repository_id], "permissions": permissions}
     data = await request("POST", f"/app/installations/{installation_id}/access_tokens", app_jwt(), json=payload)
     return data["token"]
 

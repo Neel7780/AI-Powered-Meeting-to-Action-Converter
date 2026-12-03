@@ -34,12 +34,27 @@ for _mod in [
         if _mod not in sys.modules:
             sys.modules[_mod] = _MockModule(_mod)
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import settings
 from app.core.deps import CurrentUser, get_current_user
 from main import app
 
 client = TestClient(app)
+
+
+@pytest.mark.parametrize("environment", ["production", "development"])
+def test_legacy_dev_credential_requires_supabase_verification(monkeypatch, environment):
+    monkeypatch.setattr(settings, "ENVIRONMENT", environment)
+    supabase = MagicMock()
+    supabase.auth.get_user.return_value.user = None
+    monkeypatch.setattr("app.core.deps.get_supabase_client", lambda: supabase)
+
+    response = client.get("/api/auth/profile", headers={"Authorization": "Bearer dev-token"})
+
+    assert response.status_code == 401
+    supabase.auth.get_user.assert_called_once_with("dev-token")
 
 
 class TestForgotPasswordEndpoint:

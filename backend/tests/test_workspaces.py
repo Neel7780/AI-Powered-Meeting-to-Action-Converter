@@ -200,6 +200,7 @@ def test_get_workspace_details_success():
             "id": ws_id,
             "name": "Engineering",
             "retention_days": 90,
+            "employee_performance_visibility": "admins",
             "created_by": str(uuid4()),
             "created_at": "2026-10-01T00:00:00Z",
             "updated_at": "2026-10-01T00:00:00Z",
@@ -211,6 +212,7 @@ def test_get_workspace_details_success():
         assert data["id"] == ws_id
         assert data["name"] == "Engineering"
         assert data["retention_days"] == 90
+        assert data["employee_performance_visibility"] == "admins"
         assert data["role"] == "member"
 
     app.dependency_overrides.clear()
@@ -229,6 +231,7 @@ def test_update_workspace_success():
             "id": ws_id,
             "name": "Platform Core",
             "retention_days": 180,
+            "employee_performance_visibility": "organisers",
             "created_by": str(uuid4()),
             "created_at": "2026-10-01T00:00:00Z",
             "updated_at": "2026-12-01T00:00:00Z",
@@ -241,6 +244,7 @@ def test_update_workspace_success():
         assert response.status_code == 200
         assert response.json()["name"] == "Platform Core"
         assert response.json()["retention_days"] == 180
+        assert response.json()["employee_performance_visibility"] == "organisers"
         mock_db.table().update.assert_called_with({"name": "Platform Core", "retention_days": 180})
 
     app.dependency_overrides.clear()
@@ -256,6 +260,42 @@ def test_update_workspace_non_admin_forbidden():
         assert response.status_code == 403
 
     app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(("role", "expected_status"), [
+    ("owner", 200), ("admin", 200), ("organiser", 403), ("member", 403), (None, 404),
+])
+def test_update_employee_performance_visibility_permissions(role, expected_status):
+    ws_id = str(uuid4())
+    updates = {"employee_performance_visibility": "members"}
+    with patch.dict(app.dependency_overrides, {get_current_user: mock_get_current_user}), \
+         patch("app.core.deps.get_supabase_client") as mock_role_db, \
+         patch("app.api.workspaces.get_supabase_client") as mock_get_db:
+        role_query = mock_role_db.return_value.table.return_value.select.return_value.eq.return_value.eq.return_value
+        role_query.execute.return_value.data = [{"role": role}] if role else []
+        workspace = mock_get_db.return_value.table.return_value
+        workspace.update.return_value.eq.return_value.execute.return_value.data = [
+            {"id": ws_id, "name": "Engineering", **updates}
+        ]
+
+        response = client.patch(f"/api/workspaces/{ws_id}", json=updates)
+        assert response.status_code == expected_status
+        if expected_status == 200:
+            workspace.update.assert_called_once_with(updates)
+            workspace.update.return_value.eq.assert_called_once_with("id", ws_id)
+            assert response.json()["employee_performance_visibility"] == "members"
+        else:
+            workspace.update.assert_not_called()
+
+
+def test_update_employee_performance_visibility_rejects_invalid_audience():
+    with patch.dict(app.dependency_overrides, {get_current_user: mock_get_current_user}), \
+         patch("app.api.workspaces.get_supabase_client") as mock_get_db:
+        response = client.patch(
+            f"/api/workspaces/{uuid4()}", json={"employee_performance_visibility": "public"}
+        )
+        assert response.status_code == 422
+        mock_get_db.assert_not_called()
 
 
 def test_update_workspace_blank_name_rejected():

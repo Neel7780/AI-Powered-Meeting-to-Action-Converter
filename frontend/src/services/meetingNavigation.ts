@@ -134,7 +134,7 @@ export async function loadMeeting(meetingId: string, userId: string) {
     meeting: toEntry(row, profiles),
     role: (membership.data?.role ?? null) as AppRole | null,
     tasks: tasks.map((task) => ({
-      ...task, meetings: { id: row.id, title: row.title, starts_at: row.starts_at },
+      ...task, meetings: { id: row.id, title: row.title, starts_at: row.starts_at, ai_processing: row.ai_processing },
       task_assignees: task.task_assignees?.map((a) => ({ ...a, profiles: profiles.get(a.user_id) })),
     })),
   };

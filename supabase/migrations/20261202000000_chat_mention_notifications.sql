@@ -244,3 +244,16 @@ drop trigger if exists messages_create_mention_notifications on public.messages;
 create trigger messages_create_mention_notifications
   after insert on public.messages
   for each row execute function private.handle_chat_message_mentions();
+
+-- Keep the existing recipient policy, and enforce current conversation access
+-- for mention rows read directly or delivered by Supabase Realtime.
+create policy notifications_chat_mention_access
+on public.notifications as restrictive for all to authenticated
+using (
+  event_type::text <> 'chat_mention'
+  or private.user_can_access_conversation(conversation_id)
+)
+with check (
+  event_type::text <> 'chat_mention'
+  or private.user_can_access_conversation(conversation_id)
+);

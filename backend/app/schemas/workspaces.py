@@ -3,6 +3,8 @@ from uuid import UUID
 from pydantic import BaseModel, EmailStr, Field
 
 RetentionDays = Literal[30, 90, 180, 365]
+EmployeePerformanceVisibility = Literal["admins", "organisers", "members"]
+DEFAULT_EMPLOYEE_PERFORMANCE_VISIBILITY = "organisers"
 
 
 class InviteCreateRequest(BaseModel):
@@ -46,6 +48,7 @@ class WorkspaceDetailResponse(BaseModel):
     id: str
     name: str
     retention_days: int = 90
+    employee_performance_visibility: EmployeePerformanceVisibility = DEFAULT_EMPLOYEE_PERFORMANCE_VISIBILITY
     created_by: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
@@ -55,6 +58,7 @@ class WorkspaceDetailResponse(BaseModel):
 class WorkspaceUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     retention_days: RetentionDays | None = None
+    employee_performance_visibility: EmployeePerformanceVisibility | None = None
 
 
 class WorkspaceTransferOwnershipRequest(BaseModel):

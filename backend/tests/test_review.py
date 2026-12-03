@@ -63,27 +63,13 @@ def test_approve_action_item_creates_task_and_assignee():
     }
     items_mock.execute.return_value = MagicMock(data=[item_record])
 
-    # tasks mock
     task_id = str(uuid4())
-    tasks_mock = MagicMock()
-    tasks_mock.insert.return_value = tasks_mock
-    tasks_mock.execute.return_value = MagicMock(data=[{"id": task_id}])
-
-    # task_assignees mock
-    assignees_mock = MagicMock()
-    assignees_mock.insert.return_value = assignees_mock
-    assignees_mock.execute.return_value = MagicMock(data=[])
-
-    def table_router(name):
-        return {
-            "meetings": meetings_mock,
-            "workspace_members": wm_mock,
-            "extracted_items": items_mock,
-            "tasks": tasks_mock,
-            "task_assignees": assignees_mock,
-        }.get(name, MagicMock())
-
-    db.table.side_effect = table_router
+    db.rpc.return_value.execute.return_value.data = [{"task_id": task_id, "created": True, "is_agent": False}]
+    db.table.side_effect = lambda name: {
+        "meetings": meetings_mock,
+        "workspace_members": wm_mock,
+        "extracted_items": items_mock,
+    }.get(name, MagicMock())
 
     app.dependency_overrides[get_current_user] = lambda: mock_user
     try:
@@ -108,20 +94,15 @@ def test_approve_action_item_creates_task_and_assignee():
             assert data["approved"] == 1
             assert data["task_ids"] == [task_id]
 
-            # Verify task was inserted with verbatim excerpt
-            task_call = tasks_mock.insert.call_args[0][0]
-            assert task_call["title"] == "Fix Safari login bug immediately"
-            assert task_call["priority"] == "urgent"
-            assert task_call["deadline_utc"] == "2026-10-21T18:29:59+00:00"
-            assert items_mock.update.call_args.args[0]["deadline_utc"] == task_call["deadline_utc"]
-            assert task_call["source_excerpt"] == "I will fix the login bug on Safari by Wednesday."
-            assert task_call["created_by"] == str(caller_id)
-
-            # Verify primary assignee inserted
-            assignee_call = assignees_mock.insert.call_args[0][0]
-            assert assignee_call["task_id"] == task_id
-            assert assignee_call["user_id"] == str(owner_id)
-            assert assignee_call["is_primary"] is True
+            rpc_name, params = db.rpc.call_args.args
+            assert rpc_name == "service_approve_meeting_items"
+            assert params["p_actor_id"] == str(caller_id)
+            [work_item] = params["p_items"]
+            assert work_item["id"] == str(item_id)
+            assert work_item["task"]["title"] == "Fix Safari login bug immediately"
+            assert work_item["changes"]["owner_user_id"] == str(owner_id)
+            assert work_item["changes"]["priority"] == "urgent"
+            assert work_item["changes"]["deadline_utc"] == "2026-10-21T18:29:59+00:00"
 
             # Verify notify_tasks_assigned background task was queued
             mock_notify.assert_called_once()
@@ -167,14 +148,12 @@ def test_approve_decision_item_creates_no_task():
     }
     items_mock.execute.return_value = MagicMock(data=[item_record])
 
-    tasks_mock = MagicMock()
-    tasks_mock.insert.return_value = tasks_mock
+    db.rpc.return_value.execute.return_value.data = []
 
     db.table.side_effect = lambda name: {
         "meetings": meetings_mock,
         "workspace_members": wm_mock,
         "extracted_items": items_mock,
-        "tasks": tasks_mock,
     }.get(name, MagicMock())
 
     app.dependency_overrides[get_current_user] = lambda: mock_user
@@ -188,12 +167,12 @@ def test_approve_decision_item_creates_no_task():
             data = resp.json()
             assert data["approved"] == 1
             assert data["task_ids"] == []  # No task created for decisions!
-            tasks_mock.insert.assert_not_called()
+            assert "task" not in db.rpc.call_args.args[1]["p_items"][0]
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
 
-def test_approve_already_approved_item_returns_conflict():
+def test_approve_already_approved_item_returns_existing_task():
     meeting_id = uuid4()
     workspace_id = uuid4()
     caller_id = uuid4()
@@ -228,6 +207,9 @@ def test_approve_already_approved_item_returns_conflict():
     }
     items_mock.execute.return_value = MagicMock(data=[item_record])
 
+    task_id = str(uuid4())
+    db.rpc.return_value.execute.return_value.data = [{"task_id": task_id, "created": False, "is_agent": False}]
+
     db.table.side_effect = lambda name: {
         "meetings": meetings_mock,
         "workspace_members": wm_mock,
@@ -241,8 +223,9 @@ def test_approve_already_approved_item_returns_conflict():
 
             payload = {"items": [{"id": str(item_id)}]}
             resp = client.post(f"/api/meetings/{meeting_id}/approve", json=payload)
-            assert resp.status_code == 409
-            assert "expected 'needs_review'" in resp.json()["detail"].lower()
+            assert resp.status_code == 200
+            assert resp.json() == {"approved": 1, "task_ids": [task_id]}
+            assert db.rpc.call_args.args[1]["p_items"] == [{"id": str(item_id)}]
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

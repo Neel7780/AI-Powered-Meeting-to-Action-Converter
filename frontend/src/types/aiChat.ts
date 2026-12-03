@@ -23,18 +23,42 @@ export interface GitHubChatAccess {
   repositories: GitHubChatRepository[];
 }
 
+export interface GitHubFileChange {
+  path: string;
+  operation: 'upsert' | 'delete';
+  content?: string | null;
+}
+
 export interface GitHubDraft {
   id: string;
   repository: string;
-  action: 'create_issues' | 'comment';
+  action: 'create_issues' | 'comment' | 'implement_issue';
   title: string | null;
   issue_number: number | null;
   body: string;
+  branch_name?: string | null;
+  base_branch?: string | null;
+  pr_title?: string | null;
+  changes?: GitHubFileChange[] | null;
+  task_id?: string | null;
 }
 
 export interface GitHubChatLink {
   label: string;
   url: string;
+}
+
+export interface SlackDraft {
+  id: string;
+  action: 'send_message' | 'notify_member' | 'publish_report';
+  channel_id?: string | null;
+  channel_name?: string | null;
+  target_user_id?: string | null;
+  target_label?: string | null;
+  title?: string | null;
+  body: string;
+  repository_id?: number | null;
+  task_id?: string | null;
 }
 
 export interface ChatMessage {
@@ -46,6 +70,7 @@ export interface ChatMessage {
   suggestedFollowups?: string[];
   contextCount?: number;
   githubDraft?: GitHubDraft;
+  slackDraft?: SlackDraft;
   githubLinks?: GitHubChatLink[];
 }
 
@@ -58,6 +83,8 @@ export interface ChatRequestPayload {
   repository_id?: number;
   query: string;
   history?: Array<{ role: string; content: string }>;
+  summary?: string | null;
+  overflow_history?: Array<{ role: string; content: string }>;
   session_id?: string | null;
 }
 
@@ -68,7 +95,9 @@ export interface ChatApiResponse {
   meeting_context_count: number;
   session_id?: string | null;
   github_draft?: GitHubDraft | null;
+  slack_draft?: SlackDraft | null;
   github_links?: GitHubChatLink[];
+  conversation_summary?: string | null;
 }
 
 export interface MeetingOption {

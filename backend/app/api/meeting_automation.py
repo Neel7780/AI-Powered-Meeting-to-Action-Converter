@@ -18,6 +18,7 @@ import logging
 import re
 from urllib.parse import urlsplit
 from datetime import datetime, timezone, timedelta
+from html import escape
 from typing import Any, Dict, List, Optional
 from uuid import UUID, uuid4
 
@@ -206,7 +207,7 @@ def update_automation_config(
 
 
 def _resolve_speaker_name(client: Any, user: CurrentUser) -> str:
-    """Resolve authenticated user's display name for mapping generic 'You'/'Speaker' captions."""
+    """Resolve the authenticated user's display name for captions labeled 'You' or 'Me'."""
     try:
         resp = (
             client.table("profiles")
@@ -680,6 +681,7 @@ def upload_extension_meeting(
                 else raw_speaker or "Speaker"
             )
             normalized_segments.append({
+                "cue_id": seg.cue_id,
                 "speaker": speaker_tag,
                 "text": clean_text,
                 "start_ms": start_ms,
@@ -691,7 +693,9 @@ def upload_extension_meeting(
         for idx, seg in enumerate(cleaned_segments):
             start_tc = _format_ms_to_vtt(seg["start_ms"])
             end_tc = _format_ms_to_vtt(seg["end_ms"])
-            vtt_parts.append(f"{idx + 1}\n{start_tc} --> {end_tc}\n<v {seg['speaker']}>{seg['text']}\n")
+            speaker = escape(seg["speaker"], quote=False)
+            speech = escape(seg["text"], quote=False)
+            vtt_parts.append(f"{idx + 1}\n{start_tc} --> {end_tc}\n<v {speaker}>{speech}\n")
         if len(vtt_parts) > 1:
             raw_text = "\n".join(vtt_parts)
         else:

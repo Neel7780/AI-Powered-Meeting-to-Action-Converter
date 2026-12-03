@@ -93,6 +93,19 @@ begin
     action, title, body, expires_at) values (a, member, 501, 101, 'example-org/project', 'create_issues',
     'Expired issue', '', now() - interval '1 second') returning id into pending_id;
   assert public.github_chat_claim_draft(a, member, pending_id) is null, 'Expired draft claimed';
+  insert into public.github_chat_drafts(workspace_id, user_id, repository_id, installation_id, repository_name,
+    action, branch_name, base_branch, pr_title, changes, body)
+    values (a, member, 501, 101, 'example-org/project', 'implement_issue',
+    'feat/sql-check', 'main', 'SQL draft', '[{"path":"README.md","operation":"upsert","content":"hi"}]'::jsonb, 'Body')
+    returning id into draft_id;
+  assert (public.github_chat_acquire_draft(a, member, draft_id)->>'branch_created')::boolean = false;
+  assert public.github_chat_acquire_draft(a, member, draft_id) is null, 'In-flight draft acquired concurrently';
+  perform public.github_chat_release_draft(a, member, draft_id, true, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef');
+  assert public.github_chat_acquire_draft(a, member, draft_id)->>'expected_commit_sha' = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+  perform public.github_chat_release_draft(a, member, draft_id, false, null);
+  assert (public.github_chat_acquire_draft(a, member, draft_id)->>'branch_created')::boolean = false;
+  perform public.github_chat_complete_draft(a, member, draft_id);
+  assert not exists (select 1 from public.github_chat_drafts where id = draft_id), 'Completed draft remained';
   perform public.github_set_access(a, admin_a, 501, member, 'none', '{}');
   assert not exists (select 1 from public.github_chat_drafts where id = pending_id), 'Revocation left drafts';
   assert public.github_repository_context(a, member, 501) is null, 'Explicit revocation failed';

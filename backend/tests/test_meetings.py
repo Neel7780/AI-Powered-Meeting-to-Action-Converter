@@ -18,40 +18,48 @@ from main import app
 client = TestClient(app)
 
 
-@pytest.mark.parametrize("resource", ["summary", "chapters"])
-def test_private_meeting_access_applies_to_cached_content(resource):
+@pytest.mark.parametrize(
+    ("method", "resource", "payload"),
+    [
+        ("GET", "summary", {}),
+        ("GET", "chapters", {}),
+        ("GET", "speakers", {}),
+        ("PUT", "speakers", {"json": {"mappings": [{"speaker_label": "Speaker 1"}]}}),
+        ("POST", "transcript", {"data": {"text": "Private notes"}}),
+        ("POST", "audio", {"files": {"file": ("test.wav", b"audio")}}),
+        ("POST", "refine", {"json": {"feedback": "Clarify this task"}}),
+    ],
+)
+def test_private_meeting_access_requires_more_than_workspace_role(method, resource, payload):
     meeting_id = uuid4()
-    user = CurrentUser(id=uuid4(), email="member@example.com")
-    cached = {"meeting_id": str(meeting_id)}
-    if resource == "summary":
-        cached.update(
-            overview="Discussion summary",
-            key_discussion_points=[],
-            decisions=[],
-            outcomes=[],
-            next_steps=[],
-            generated_at="2026-11-18T00:00:00Z",
-        )
-    else:
-        cached.update(chapter_count=0, chapters=[])
+    user = CurrentUser(id=uuid4(), email="organiser@example.com")
     meeting = {
         "id": str(meeting_id),
+        "workspace_id": str(uuid4()),
         "visibility": "private",
         "organiser_id": str(uuid4()),
-        resource: cached,
+        "status": "draft",
     }
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value.data = []
 
-    app.dependency_overrides[get_current_user] = lambda: user
-    try:
-        with patch("app.api.meetings.require_meeting_role", return_value=meeting), \
-             patch("app.api.meetings.get_supabase_client", return_value=db):
-            response = client.get(f"/api/meetings/{meeting_id}/{resource}")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    def table(name):
+        query = MagicMock()
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value.data = {
+            "meetings": [meeting],
+            "workspace_members": [{"role": "organiser"}],
+        }.get(name, [])
+        return query
+
+    db.table.side_effect = table
+    with patch.dict(app.dependency_overrides, {get_current_user: lambda: user}), \
+         patch("app.core.deps.get_supabase_client", return_value=db):
+        response = client.request(method, f"/api/meetings/{meeting_id}/{resource}", **payload)
 
     assert response.status_code == 404
+    assert response.json()["detail"] == "Meeting not found"
 
 
 def test_create_meeting_success():
@@ -704,7 +712,7 @@ def test_submit_transcript_unsupported_file_extension():
              patch("app.api.meetings.get_supabase_client", return_value=db):
             resp = client.post(
                 f"/api/meetings/{meeting_id}/transcript",
-                files={"file": ("notes.pdf", b"%PDF-1.4...", "application/pdf")}
+                files={"file": ("notes.xlsx", b"PK\x03\x04...", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
             )
             assert resp.status_code == 422
             assert "unsupported file format" in resp.json()["detail"].lower()
@@ -1419,3 +1427,27 @@ def test_deleted_meeting_blocked_from_detail_summary_chapters_and_chat():
 
 
 
+
+
+def test_transcript_rejects_oversized_declared_body_before_parsing():
+    response = client.post(
+        f"/api/meetings/{uuid4()}/transcript",
+        content=b"",
+        headers={"Content-Length": str(20 * 1024 * 1024)},
+    )
+    assert response.status_code == 413
+
+
+def test_transcript_rejects_oversized_streaming_multipart_body():
+    boundary = "test-upload"
+    prefix = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+        'filename="notes.txt"\r\nContent-Type: text/plain\r\n\r\n'
+    ).encode()
+    body = (chunk for chunk in [prefix, *(b"x" * 1024 * 1024 for _ in range(12))])
+    response = client.post(
+        f"/api/meetings/{uuid4()}/transcript",
+        content=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    assert response.status_code == 413

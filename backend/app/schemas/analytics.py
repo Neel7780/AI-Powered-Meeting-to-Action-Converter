@@ -85,8 +85,7 @@ class WorkspaceAnalyticsResponse(BaseModel):
     kpis: WorkspaceKpiSummary
     bottlenecks: list[BottleneckTask]
     meeting_yield: list[MeetingYieldItem]
-    # Sensitive evaluation: populated ONLY for admin / organiser roles
     member_evaluations: list[MemberPerformanceItem] | None = Field(
         None,
-        description="Employee performance evaluations. Restricted to workspace admin and organiser roles."
+        description="Employee performance evaluations, subject to the workspace visibility setting."
     )
