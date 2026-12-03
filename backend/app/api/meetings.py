@@ -68,7 +68,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx"}
+ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx", ".pdf"}
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB per spec
 MAX_WORD_COUNT = 15000
 
@@ -487,7 +487,7 @@ def submit_transcript(
     file: UploadFile | None = File(None),
     user: CurrentUser = Depends(get_current_user)
 ) -> TranscriptUploadResponse:
-    """Submit meeting transcript via pasted text or file upload (.txt, .vtt, .srt, .docx).
+    """Submit meeting transcript via pasted text or file upload (.txt, .vtt, .srt, .docx, .pdf).
     
     Allowed roles: admin, organiser.
     Allowed meeting status: draft or failed only.
@@ -561,6 +561,8 @@ def submit_transcript(
             mime_type = "application/x-subrip"
         elif ext == ".docx":
             mime_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif ext == ".pdf":
+            mime_type = "application/pdf"
     else:
         source_type = "paste"
         raw_bytes = text.strip() if text else ""
