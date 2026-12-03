@@ -18,7 +18,14 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
-from app.core.deps import DEV_USER_ID, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
+from app.core.deps import (
+    DEV_USER_ID,
+    WORKSPACE_ROLES,
+    CurrentUser,
+    check_private_meeting_access,
+    get_current_user,
+    require_role,
+)
 from app.core.supabase import get_supabase_client
 from app.schemas.chat import (
     AddChannelMemberRequest,
@@ -178,30 +185,18 @@ async def _validate_chat_request(payload: ChatRequest, user: CurrentUser) -> tup
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Meeting not found or does not belong to specified workspace",
                 )
-            meeting_row = data[0]
-            if meeting_row.get("visibility") == "private":
-                uid = str(user.id)
-                if str(meeting_row.get("organiser_id")) != uid:
-                    part = (
-                        db.table("meeting_participants")
-                        .select("id")
-                        .eq("meeting_id", str(payload.meeting_id))
-                        .eq("user_id", uid)
-                        .limit(1)
-                        .execute()
-                    )
-                    if not (part.data and len(part.data) > 0):
-                        raise HTTPException(
-                            status_code=status.HTTP_404_NOT_FOUND,
-                            detail="Meeting not found or does not belong to specified workspace",
-                        )
+            check_private_meeting_access(db, data[0], user)
 
         try:
             await run_in_threadpool(_check_meeting_access)
         except HTTPException:
             raise
         except Exception as exc:
-            logger.debug("Meeting existence check fallback in dev: %s", exc)
+            logger.warning("Could not verify chat meeting access", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not verify meeting access",
+            ) from exc
 
     query_clean = payload.query.strip()
     if not query_clean:
