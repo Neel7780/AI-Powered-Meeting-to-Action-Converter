@@ -7,7 +7,7 @@ import { getTaskAssignee, getTaskDeadline, type KanbanTaskItem, type TaskStatus 
 import { TaskDependencyPanel } from './TaskDependencyPanel';
 import { TaskPrerequisitePanel } from './TaskPrerequisitePanel';
 import { TaskSubmissionsPanel } from './TaskSubmissionsPanel';
-import { WhatsAppShareButton } from './WhatsAppShareButton';
+import { SlackNotifyButton } from './SlackNotifyButton';
 
 const sections = [
   { id: 'overview', label: 'Overview', icon: List },
@@ -224,8 +224,7 @@ export function TaskDetailsDialog({
                       Linked pull request <ArrowUpRight aria-hidden="true" className="size-3.5" />
                     </a>
                   )}
-                  <WhatsAppShareButton className="min-h-9" taskTitle={task.title} deadlineUtc={task.deadline_utc} priority={task.priority}
-                    status={boardStatus} assigneeName={name} meetingTitle={task.meetings?.title} />
+                  <SlackNotifyButton workspaceId={task.workspace_id} taskId={task.id} className="min-h-9" />
                 </div>
               </div>
             </>

@@ -5,6 +5,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException
+
 from app.core.config import settings
 from app.core.supabase import get_supabase_client
 from app.services.slack import blocks
@@ -49,6 +51,7 @@ DEFAULT_ENABLED_EVENTS: dict[str, bool] = {
     "meeting_approved": True,
     "task_assigned": True,
     "task_started": True,
+    "task_submitted": True,
     "human_task_completed": True,
     "ai_task_completed": True,
     "task_blocked": True,
@@ -65,8 +68,9 @@ DEFAULT_EVENT_DESTINATIONS: dict[str, str] = {
     "meeting_approved": "channel",
     "task_assigned": "dm",
     "task_started": "thread",
-    "human_task_completed": "thread",
-    "ai_task_completed": "thread",
+    "task_submitted": "dm",
+    "human_task_completed": "both",
+    "ai_task_completed": "both",
     "task_blocked": "both",
     "task_reopened": "thread",
     "deadline_approaching": "dm",
@@ -366,6 +370,131 @@ def _send_dm_logged(
     return True
 
 
+def _filter_dm_recipients(
+    client: Any,
+    workspace_id: str,
+    meeting: dict[str, Any] | None,
+    candidates: list[str],
+) -> list[str]:
+    """Keep only active workspace members who currently hold access to the source meeting."""
+    deduped = list(dict.fromkeys(str(uid) for uid in candidates if uid))
+    if not deduped:
+        return []
+    if not meeting or meeting.get("lifecycle", "active") != "active":
+        return []
+
+    wm_rows = (
+        client.table("workspace_members")
+        .select("user_id")
+        .eq("workspace_id", workspace_id)
+        .in_("user_id", deduped)
+        .execute()
+        .data
+        or []
+    )
+    active_members = {str(r["user_id"]) for r in wm_rows if r.get("user_id")}
+    eligible = [uid for uid in deduped if uid in active_members]
+    if not eligible or meeting.get("visibility") != "private":
+        return eligible
+
+    mid = str(meeting["id"])
+    allowed: set[str] = set()
+    org_id = str(meeting.get("organiser_id") or "")
+    if org_id:
+        allowed.add(org_id)
+
+    remaining = [uid for uid in eligible if uid not in allowed]
+    if remaining:
+        parts = (
+            client.table("meeting_participants")
+            .select("user_id")
+            .eq("meeting_id", mid)
+            .in_("user_id", remaining)
+            .execute()
+            .data
+            or []
+        )
+        allowed.update(str(row["user_id"]) for row in parts if row.get("user_id"))
+
+    remaining = [uid for uid in eligible if uid not in allowed]
+    if remaining:
+        meeting_tasks = (
+            client.table("tasks")
+            .select("id")
+            .eq("meeting_id", mid)
+            .execute()
+            .data
+            or []
+        )
+        m_task_ids = [str(row["id"]) for row in meeting_tasks if row.get("id")]
+        if m_task_ids:
+            assigned = (
+                client.table("task_assignees")
+                .select("user_id")
+                .in_("task_id", m_task_ids)
+                .in_("user_id", remaining)
+                .execute()
+                .data
+                or []
+            )
+            allowed.update(str(row["user_id"]) for row in assigned if row.get("user_id"))
+
+    return [uid for uid in eligible if uid in allowed]
+
+
+def _deliver_task_update_event(
+    client: Any,
+    *,
+    outbox_id: str | None,
+    ws_id: str,
+    team_id: str,
+    event_type: str,
+    dest_mode: str,
+    post_channel: str | None,
+    post_ts: str | None,
+    meeting: dict[str, Any] | None,
+    dm_recipients: list[str],
+    mentions: dict[str, str],
+    fallback: str,
+    kit: list[dict[str, Any]],
+    idempotency_key: str | None,
+) -> tuple[bool, bool, dict[str, Any]]:
+    """Send configured personal Slack DMs (re-checking access) and/or channel/thread message."""
+    sent_dm = False
+    if dest_mode in {"dm", "both"}:
+        authorized = _filter_dm_recipients(client, ws_id, meeting, dm_recipients)
+        for r_uid in authorized:
+            sent_dm = _send_dm_logged(
+                client,
+                outbox_id=outbox_id,
+                workspace_id=ws_id,
+                team_id=team_id,
+                event_type=event_type,
+                target_user_id=r_uid,
+                slack_user_id=mentions.get(r_uid),
+                text=fallback,
+                blocks_payload=kit,
+                idempotency_key=idempotency_key,
+            ) or sent_dm
+    posted = False
+    res: dict[str, Any] = {}
+    if dest_mode in {"channel", "both", "thread"} and post_channel:
+        res = _post_to_channel_or_thread(
+            client,
+            outbox_id=outbox_id,
+            workspace_id=ws_id,
+            team_id=team_id,
+            event_type=event_type,
+            channel_id=post_channel,
+            thread_ts=post_ts if dest_mode in {"thread", "both"} else None,
+            text=fallback,
+            blocks_payload=kit,
+            idempotency_key=idempotency_key,
+        )
+        posted = not res.get("skipped_missing_thread")
+    return sent_dm, posted, res
+
+
 def _deliver_outbox_item(client: Any, item: dict[str, Any]) -> str:
     """Process one claimed outbox item. Returns terminal status ('sent' or 'skipped')."""
     outbox_id = str(item["id"])
@@ -649,7 +778,9 @@ def _deliver_bound_outbox_item(
     # Task-scoped events
     task_id = str(item.get("entity_id") or payload.get("task_id") or "")
     task, meeting, assignee_ids = _load_task_context(client, task_id)
-    if not task:
+    if not task or not meeting or meeting.get("lifecycle", "active") != "active":
+        return "skipped"
+    if str(task["workspace_id"]) != ws_id:
         return "skipped"
 
     is_private_meeting = bool(meeting and meeting.get("visibility") == "private")
@@ -680,8 +811,9 @@ def _deliver_bound_outbox_item(
         )
         prereq_owner_ids = [str(r["user_id"]) for r in pa if r.get("user_id")]
 
+    creator_id = str(task.get("created_by") or "")
     all_uid_candidates = list({
-        uid for uid in [*assignee_ids, actor_id, organiser_id, target_uid, *prereq_owner_ids] if uid
+        uid for uid in [*assignee_ids, actor_id, organiser_id, creator_id, target_uid, *prereq_owner_ids] if uid
     })
     profiles = _profile_name_map(client, all_uid_candidates)
     mentions = get_verified_slack_user_ids(ws_id, all_uid_candidates)
@@ -723,18 +855,19 @@ def _deliver_bound_outbox_item(
         )
         sent_any = False
         if dest_mode in {"dm", "both"} and primary_uid:
-            sent_any = _send_dm_logged(
-                client,
-                outbox_id=outbox_id,
-                workspace_id=ws_id,
-                team_id=team_id,
-                event_type=event_type,
-                target_user_id=primary_uid,
-                slack_user_id=mentions.get(primary_uid),
-                text=fallback,
-                blocks_payload=kit,
-                idempotency_key=idempotency_key,
-            ) or sent_any
+            for r_uid in _filter_dm_recipients(client, ws_id, meeting, [primary_uid]):
+                sent_any = _send_dm_logged(
+                    client,
+                    outbox_id=outbox_id,
+                    workspace_id=ws_id,
+                    team_id=team_id,
+                    event_type=event_type,
+                    target_user_id=r_uid,
+                    slack_user_id=mentions.get(r_uid),
+                    text=fallback,
+                    blocks_payload=kit,
+                    idempotency_key=idempotency_key,
+                ) or sent_any
         if dest_mode in {"channel", "both", "thread"} and post_channel:
             _post_to_channel_or_thread(
                 client,
@@ -809,18 +942,19 @@ def _deliver_bound_outbox_item(
         )
         sent_any = False
         if dest_mode in {"dm", "both"} and recipient_uid:
-            sent_any = _send_dm_logged(
-                client,
-                outbox_id=outbox_id,
-                workspace_id=ws_id,
-                team_id=team_id,
-                event_type=event_type,
-                target_user_id=recipient_uid,
-                slack_user_id=mentions.get(recipient_uid),
-                text=fallback,
-                blocks_payload=kit,
-                idempotency_key=idempotency_key,
-            ) or sent_any
+            for r_uid in _filter_dm_recipients(client, ws_id, meeting, [recipient_uid]):
+                sent_any = _send_dm_logged(
+                    client,
+                    outbox_id=outbox_id,
+                    workspace_id=ws_id,
+                    team_id=team_id,
+                    event_type=event_type,
+                    target_user_id=r_uid,
+                    slack_user_id=mentions.get(r_uid),
+                    text=fallback,
+                    blocks_payload=kit,
+                    idempotency_key=idempotency_key,
+                ) or sent_any
         if dest_mode in {"channel", "both", "thread"} and post_channel:
             _post_to_channel_or_thread(
                 client,
@@ -851,77 +985,93 @@ def _deliver_bound_outbox_item(
             extra_lines=extra,
             include_actions=True,
         )
-        dm_recipients = []
-        if organiser_id:
-            dm_recipients.append(organiser_id)
+        raw_recipients = [organiser_id, creator_id]
         if event_type == "task_blocked":
-            for p_uid in prereq_owner_ids:
-                if p_uid not in dm_recipients:
-                    dm_recipients.append(p_uid)
+            raw_recipients.extend(prereq_owner_ids)
+            raw_recipients.extend(assignee_ids)
+        dm_recipients = [
+            uid for uid in dict.fromkeys(u for u in raw_recipients if u)
+            if event_type == "ai_execution_failed" or uid != actor_id
+        ]
+        sent_dm, posted, _ = _deliver_task_update_event(
+            client,
+            outbox_id=outbox_id,
+            ws_id=ws_id,
+            team_id=team_id,
+            event_type=event_type,
+            dest_mode=dest_mode,
+            post_channel=post_channel,
+            post_ts=post_ts,
+            meeting=meeting,
+            dm_recipients=dm_recipients,
+            mentions=mentions,
+            fallback=fallback,
+            kit=kit,
+            idempotency_key=idempotency_key,
+        )
+        return "sent" if (sent_dm or posted) else "skipped"
 
-        sent_any = False
-        if dest_mode in {"dm", "both"}:
-            for r_uid in dm_recipients:
-                sent_any = _send_dm_logged(
-                    client,
-                    outbox_id=outbox_id,
-                    workspace_id=ws_id,
-                    team_id=team_id,
-                    event_type=event_type,
-                    target_user_id=r_uid,
-                    slack_user_id=mentions.get(r_uid),
-                    text=fallback,
-                    blocks_payload=kit,
-                    idempotency_key=idempotency_key,
-                ) or sent_any
-        if dest_mode in {"channel", "both", "thread"} and post_channel:
-            _post_to_channel_or_thread(
-                client,
-                outbox_id=outbox_id,
-                workspace_id=ws_id,
-                team_id=team_id,
-                event_type=event_type,
-                channel_id=post_channel,
-                thread_ts=post_ts,
-                text=fallback,
-                blocks_payload=kit,
-                idempotency_key=idempotency_key,
-            )
-            sent_any = True
-        return "sent" if sent_any else "skipped"
-
-    # task_started, human_task_completed, ai_task_completed, task_reopened
+    # task_started, task_submitted, human_task_completed, ai_task_completed, task_reopened
+    approved_by_owner = (
+        event_type in {"human_task_completed", "ai_task_completed"}
+        and actor_id is not None
+        and bool(assignee_ids)
+        and actor_id not in assignee_ids
+    )
     labels = {
         "task_started": "Task Started",
-        "human_task_completed": "Task Completed",
-        "ai_task_completed": "AI Task Result Ready" if payload.get("pr_opened") else "AI Task Completed",
+        "task_submitted": "Work Submitted for Review",
+        "human_task_completed": "Task Approved & Marked Done" if approved_by_owner else "Task Completed",
+        "ai_task_completed": (
+            "AI Task Approved & Done"
+            if approved_by_owner
+            else ("AI Task Result Ready" if payload.get("pr_opened") else "AI Task Completed")
+        ),
         "task_reopened": "Task Reopened",
     }
+    extra_lines: list[str] = []
+    if event_type == "task_submitted" and payload.get("note"):
+        extra_lines.append(blocks.mrkdwn_escape(str(payload["note"])))
     fallback, kit = blocks.build_task_update_message(
         event_label=labels.get(event_type, "Task Updated"),
         task=task,
         assignee_mention=assignee_label,
         actor_mention=actor_label,
         meeting_title=meeting_title,
+        extra_lines=extra_lines or None,
         include_actions=True,
     )
-    if not post_channel:
-        return "skipped"
-    res = _post_to_channel_or_thread(
+    dm_candidates: list[str] = []
+    if approved_by_owner:
+        dm_candidates.extend(assignee_ids)
+    else:
+        if organiser_id:
+            dm_candidates.append(organiser_id)
+        if creator_id:
+            dm_candidates.append(creator_id)
+        if event_type == "task_reopened":
+            dm_candidates.extend(assignee_ids)
+    dm_recipients = [uid for uid in dict.fromkeys(u for u in dm_candidates if u) if uid != actor_id]
+
+    sent_dm, posted, res = _deliver_task_update_event(
         client,
         outbox_id=outbox_id,
-        workspace_id=ws_id,
+        ws_id=ws_id,
         team_id=team_id,
         event_type=event_type,
-        channel_id=post_channel,
-        thread_ts=post_ts if dest_mode in {"thread", "both"} else None,
-        text=fallback,
-        blocks_payload=kit,
+        dest_mode=dest_mode,
+        post_channel=post_channel,
+        post_ts=post_ts,
+        meeting=meeting,
+        dm_recipients=dm_recipients,
+        mentions=mentions,
+        fallback=fallback,
+        kit=kit,
         idempotency_key=idempotency_key,
     )
-    if event_type == "ai_task_completed" and task.get("slack_delivery_required") and res.get("ts"):
+    if event_type == "ai_task_completed" and task.get("slack_delivery_required") and (sent_dm or res.get("ts")):
         client.table("tasks").update({"slack_delivery_status": "sent"}).eq("id", task_id).execute()
-    return "skipped" if res.get("skipped_missing_thread") else "sent"
+    return "sent" if (sent_dm or posted) else "skipped"
 
 
 def _claim_due_outbox_rows(client: Any, worker_id: str, limit: int, workspace_id: str | None) -> list[dict[str, Any]]:
@@ -1159,3 +1309,173 @@ def process_slack_daily_digests() -> int:
     if queued:
         process_slack_outbox(limit=25)
     return queued
+
+
+def _resolve_kanban_dm_recipients(
+    client: Any,
+    workspace_id: str,
+    task: dict[str, Any],
+    meeting: dict[str, Any] | None,
+    assignee_ids: list[str],
+    caller_id: str,
+    target: str,
+) -> list[str]:
+    organiser_id = str(meeting["organiser_id"]) if meeting and meeting.get("organiser_id") else ""
+    creator_id = str(task.get("created_by") or "")
+    prereq_owners: list[str] = []
+    if task.get("blocked_by") and (target == "owner" or task.get("status") == "blocked"):
+        pa = (
+            client.table("task_assignees")
+            .select("user_id")
+            .eq("task_id", str(task["blocked_by"]))
+            .execute()
+            .data
+            or []
+        )
+        prereq_owners = [str(r["user_id"]) for r in pa if r.get("user_id")]
+
+    managers = list(dict.fromkeys(u for u in (creator_id, organiser_id, *prereq_owners) if u))
+    if target == "assignee":
+        base = assignee_ids or managers
+        raw = [u for u in base if u != caller_id] or base
+    elif target == "owner":
+        raw = [u for u in managers if u != caller_id] or managers
+    elif caller_id in assignee_ids:
+        raw = [u for u in managers if u != caller_id] or assignee_ids
+    elif assignee_ids:
+        raw = assignee_ids
+    else:
+        raw = managers
+    return _filter_dm_recipients(client, workspace_id, meeting, raw)
+
+
+def send_kanban_task_slack_dm(
+    workspace_id: UUID | str,
+    task_id: UUID | str,
+    caller_user_id: UUID | str,
+    *,
+    target: str = "auto",
+    message: str | None = None,
+    db: Any | None = None,
+) -> dict[str, Any]:
+    """Send an on-demand personal Slack DM from a Kanban task card/modal."""
+    if not settings.SLACK_INTEGRATION_ENABLED:
+        raise HTTPException(409, "Slack integration is disabled on this server.")
+    ws_id = str(workspace_id)
+    t_id = str(task_id)
+    caller_id = str(caller_user_id)
+    try:
+        installation = _assert_installation_binding(ws_id, expected_team_id=None, expected_generation=None)
+    except StaleSlackInstallationError:
+        raise HTTPException(
+            409,
+            "Slack is not connected in this workspace. Connect Slack in Workspace Settings first.",
+        ) from None
+
+    team_id = str(installation.get("slack_team_id") or "")
+    effective_gen = int(installation["generation"]) if installation.get("generation") is not None else None
+    client = db or get_supabase_client()
+    token = delivery_installation.set((ws_id, team_id, effective_gen))
+    try:
+        task, meeting, assignee_ids = _load_task_context(client, t_id)
+        if not task or not meeting or meeting.get("lifecycle", "active") != "active" or str(task["workspace_id"]) != ws_id:
+            raise HTTPException(404, "Task not found in this workspace")
+
+        recipients = _resolve_kanban_dm_recipients(client, ws_id, task, meeting, assignee_ids, caller_id, target)
+        if not recipients:
+            raise HTTPException(409, "No recipient is available to notify for this task.")
+
+        mentions = get_verified_slack_user_ids(ws_id, recipients)
+        linked_recipients = [uid for uid in recipients if mentions.get(uid)]
+        if not linked_recipients:
+            if recipients == [caller_id]:
+                raise HTTPException(409, "Link your Slack account in Account Settings first to receive Slack DMs.")
+            raise HTTPException(
+                409,
+                "Target member has not linked their Slack account yet. Ask them to link Slack in Account Settings.",
+            )
+
+        # Re-verify current workspace membership and meeting access immediately before sending.
+        authorized_recipients = _filter_dm_recipients(client, ws_id, meeting, linked_recipients)
+        if not authorized_recipients:
+            raise HTTPException(409, "No authorized recipient has access to this task's meeting.")
+
+        profiles = _profile_name_map(client, [*authorized_recipients, caller_id])
+        sender_name = _display_name(profiles.get(caller_id), "Workspace member")
+        note_text = (message or "").strip()
+        extra_note = f"Note from {sender_name}: {note_text}" if note_text else f"Sent from Kanban by {sender_name}."
+        status_headings = {
+            "blocked": "Task Blocked — Attention Needed",
+            "done": "Task Approved / Completed",
+        }
+        heading = status_headings.get(str(task.get("status") or ""), "Task Update from Kanban Board")
+        tz_name = (meeting or {}).get("timezone") or "Asia/Kolkata"
+        fallback, kit = blocks.build_task_dm_message(
+            heading=heading,
+            task=task,
+            meeting_title=meeting.get("title") if meeting else None,
+            tz_name=tz_name,
+            extra_note=extra_note,
+            include_actions=task.get("execution_type") != "agent",
+        )
+
+        notified_names: list[str] = []
+        last_error: SlackApiError | None = None
+        for r_uid in authorized_recipients:
+            slack_uid = mentions[r_uid]
+            try:
+                _send_dm_logged(
+                    client,
+                    outbox_id=None,
+                    workspace_id=ws_id,
+                    team_id=team_id,
+                    event_type="kanban_task_notify",
+                    target_user_id=r_uid,
+                    slack_user_id=slack_uid,
+                    text=fallback,
+                    blocks_payload=kit,
+                    idempotency_key=None,
+                )
+                notified_names.append(_display_name(profiles.get(r_uid), "Slack member"))
+            except StaleSlackInstallationError as exc:
+                _record_delivery(
+                    client,
+                    outbox_id=None,
+                    workspace_id=ws_id,
+                    slack_team_id=team_id,
+                    event_type="kanban_task_notify",
+                    destination_type="dm",
+                    destination_id=slack_uid,
+                    status="skipped",
+                    error_code="stale_slack_installation",
+                    error_message=str(exc),
+                )
+                raise HTTPException(409, "Slack connection changed while sending. Refresh and try again.") from None
+            except (SlackNotConnectedError, SlackTokenRevokedError) as exc:
+                raise HTTPException(409, str(exc)) from None
+            except SlackApiError as exc:
+                last_error = exc
+
+        if not notified_names:
+            err_code = last_error.error if last_error else "slack_delivery_failed"
+            raise HTTPException(502, f"Slack could not deliver the message ({err_code}).")
+
+        try:
+            client.rpc("slack_audit", {
+                "p_workspace_id": ws_id,
+                "p_actor_id": caller_id,
+                "p_action": "kanban_task_notified",
+                "p_target_id": t_id,
+                "p_details": {"target": target, "recipients": len(notified_names)},
+            }).execute()
+        except Exception:
+            pass
+
+        return {
+            "sent": True,
+            "recipients_notified": len(notified_names),
+            "recipient_names": notified_names,
+            "detail": f"Sent Slack DM to {', '.join(notified_names)}.",
+        }
+    finally:
+        delivery_installation.reset(token)

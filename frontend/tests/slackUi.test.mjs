@@ -42,6 +42,7 @@ test('slackApi routes workspace admin actions and personal linking to expected e
   await slackApi.startLink(ws);
   await slackApi.sendLinkDm(ws);
   await slackApi.unlinkMe(ws);
+  await slackApi.notifyTask(ws, '33333333-3333-3333-3333-333333333333', { target: 'owner', message: 'Need API key' });
 
   assert.deepEqual(
     calls.map((c) => [c.options.method || 'GET', c.path]),
@@ -58,6 +59,7 @@ test('slackApi routes workspace admin actions and personal linking to expected e
       ['POST', `/api/workspaces/${ws}/slack/link/start`],
       ['POST', `/api/workspaces/${ws}/slack/link/send-dm`],
       ['DELETE', `/api/workspaces/${ws}/slack/me`],
+      ['POST', `/api/workspaces/${ws}/tasks/33333333-3333-3333-3333-333333333333/slack-notify`],
     ],
   );
 });
@@ -65,10 +67,16 @@ test('slackApi routes workspace admin actions and personal linking to expected e
 test('frontend Slack files do not import disallowed SDKs or reference secret env vars', async () => {
   const settingsSrc = await readFile(new URL('../src/pages/SlackSettings.tsx', import.meta.url), 'utf8');
   const cardSrc = await readFile(new URL('../src/components/slack/PersonalSlackLinkCard.tsx', import.meta.url), 'utf8');
-  const combined = `${source}\n${settingsSrc}\n${cardSrc}`;
+  const notifySrc = await readFile(new URL('../src/components/kanban/SlackNotifyButton.tsx', import.meta.url), 'utf8');
+  const detailsSrc = await readFile(new URL('../src/components/kanban/TaskDetailsDialog.tsx', import.meta.url), 'utf8');
+  const prereqSrc = await readFile(new URL('../src/components/kanban/TaskPrerequisitePanel.tsx', import.meta.url), 'utf8');
+  const combined = `${source}\n${settingsSrc}\n${cardSrc}\n${notifySrc}`;
 
   assert.doesNotMatch(combined, /@slack\/web-api|slack_sdk/);
   assert.doesNotMatch(combined, /import\.meta\.env\.[A-Z0-9_]*SLACK_|process\.env\.[A-Z0-9_]*SLACK_/);
+  assert.doesNotMatch(`${detailsSrc}\n${prereqSrc}`, /whatsapp|wa\.me/i);
+  assert.match(detailsSrc, /SlackNotifyButton/);
+  assert.match(prereqSrc, /SlackNotifyButton/);
   assert.match(cardSrc, /\/actionpulse link|startLink/);
   assert.match(cardSrc, /sessionStorage/);
   assert.match(cardSrc, /@ActionPulse link/);

@@ -129,6 +129,13 @@ export interface SlackDirectoryUser {
   is_email_confirmed: boolean;
 }
 
+export interface SlackTaskNotifyResult {
+  sent: boolean;
+  recipients_notified: number;
+  recipient_names: string[];
+  detail: string;
+}
+
 const base = (ws: string) => `/api/workspaces/${ws}/slack`;
 
 export const slackApi = {
@@ -171,4 +178,13 @@ export const slackApi = {
   retryMyEmailMatch: (ws: string) =>
     requestApi<{ matched: number; skipped: number }>(`${base(ws)}/me/auto-match`, { method: 'POST' }),
   unlinkMe: (ws: string) => requestApi<{ unlinked: boolean }>(`${base(ws)}/me`, { method: 'DELETE' }),
+  notifyTask: (
+    ws: string,
+    taskId: string,
+    payload: { target?: 'auto' | 'assignee' | 'owner'; message?: string } = {},
+  ) =>
+    requestApi<SlackTaskNotifyResult>(`/api/workspaces/${ws}/tasks/${taskId}/slack-notify`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
