@@ -532,6 +532,7 @@ class TestParserEdgeBranches:
     def test_parse_docx_skips_empty_paragraphs_and_rejects_nonzip(self):
         import io
         import zipfile
+
         from app.parsers.docx import parse_docx
 
         buf = io.BytesIO()
@@ -560,7 +561,12 @@ class TestParserEdgeBranches:
 
     def test_parse_srt_stops_block_on_blank_line_from_cleaned_output(self, monkeypatch):
         import app.parsers.srt as srt_mod
-        monkeypatch.setattr(srt_mod, "clean_text", lambda _d: "1\n00:00:01,000 --> 00:00:02,000\nAlice: Hi\n\n2\n00:00:03,000 --> 00:00:04,000\nBob: Yo")
+        monkeypatch.setattr(srt_mod, "clean_text",
+            lambda _d: (
+                "1\n00:00:01,000 --> 00:00:02,000\nAlice: Hi\n\n"
+                "2\n00:00:03,000 --> 00:00:04,000\nBob: Yo"
+            ),
+        )
         segs = srt_mod.parse_srt("ignored")
         assert [s.text for s in segs] == ["Hi", "Yo"]
 
