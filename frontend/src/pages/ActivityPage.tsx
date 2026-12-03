@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import {
   AlertCircle,
   CheckCheck,
@@ -21,6 +22,20 @@ import { isSupabaseConfigured } from '../lib/supabase';
 import { ActivityFeedItem } from '../components/activity/ActivityFeedItem';
 import { ActivityDetailPane } from '../components/activity/ActivityDetailPane';
 
+const ACTIVITY_LIST_WIDTH_STORAGE_KEY = 'actionpulse:activity-list-width';
+const DEFAULT_ACTIVITY_LIST_WIDTH = 400;
+const MIN_ACTIVITY_LIST_WIDTH = 280;
+const MAX_ACTIVITY_LIST_WIDTH = 720;
+const MIN_DETAIL_PANE_WIDTH = 320;
+
+function clampActivityListWidth(width: number, containerWidth?: number): number {
+  const maxAllowed =
+    containerWidth && containerWidth > 0
+      ? Math.max(MIN_ACTIVITY_LIST_WIDTH, Math.min(MAX_ACTIVITY_LIST_WIDTH, containerWidth - MIN_DETAIL_PANE_WIDTH))
+      : MAX_ACTIVITY_LIST_WIDTH;
+  return Math.min(maxAllowed, Math.max(MIN_ACTIVITY_LIST_WIDTH, Math.round(width)));
+}
+
 export default function ActivityPage() {
   const { currentWorkspace } = useWorkspace();
   const { user } = useAuth();
@@ -37,9 +52,106 @@ export default function ActivityPage() {
     return typeof window !== 'undefined' && window.location.search.includes('demo=1');
   });
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [feedWidth, setFeedWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return DEFAULT_ACTIVITY_LIST_WIDTH;
+    try {
+      const saved = window.localStorage.getItem(ACTIVITY_LIST_WIDTH_STORAGE_KEY);
+      if (saved) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed)) {
+          return clampActivityListWidth(parsed);
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return DEFAULT_ACTIVITY_LIST_WIDTH;
+  });
+  const [isResizing, setIsResizing] = useState(false);
+
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   // Active request counter to avoid race conditions when switching workspaces
   const activeRequestIdRef = useRef<number>(0);
+
+  const updateFeedWidth = useCallback((nextWidth: number) => {
+    const containerWidth = splitContainerRef.current?.getBoundingClientRect().width;
+    const clamped = clampActivityListWidth(nextWidth, containerWidth);
+    setFeedWidth(clamped);
+    try {
+      window.localStorage.setItem(ACTIVITY_LIST_WIDTH_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isResizing) return;
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!dragStateRef.current) return;
+      const deltaX = event.clientX - dragStateRef.current.startX;
+      updateFeedWidth(dragStateRef.current.startWidth + deltaX);
+    };
+
+    const stopResizing = () => {
+      dragStateRef.current = null;
+      setIsResizing(false);
+    };
+
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', stopResizing);
+    window.addEventListener('pointercancel', stopResizing);
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', stopResizing);
+      window.removeEventListener('pointercancel', stopResizing);
+    };
+  }, [isResizing, updateFeedWidth]);
+
+  useEffect(() => {
+    const handleWindowResize = () => {
+      const containerWidth = splitContainerRef.current?.getBoundingClientRect().width;
+      if (!containerWidth) return;
+      setFeedWidth((prev) => clampActivityListWidth(prev, containerWidth));
+    };
+
+    window.addEventListener('resize', handleWindowResize);
+    return () => window.removeEventListener('resize', handleWindowResize);
+  }, []);
+
+  const handleResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragStateRef.current = { startX: event.clientX, startWidth: feedWidth };
+    setIsResizing(true);
+  };
+
+  const handleResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 48 : 16;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      updateFeedWidth(feedWidth - step);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      updateFeedWidth(feedWidth + step);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      updateFeedWidth(MIN_ACTIVITY_LIST_WIDTH);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      updateFeedWidth(MAX_ACTIVITY_LIST_WIDTH);
+    }
+  };
 
   // Load activities on mount and whenever currentWorkspace or isDemoMode changes
   const loadActivities = async (refresh = false) => {
@@ -331,6 +443,7 @@ export default function ActivityPage() {
 
   return (
     <div
+      ref={splitContainerRef}
       className="flex h-[calc(100dvh-60px)] w-full overflow-hidden"
       style={{
         backgroundColor: 'var(--dashboard-canvas, #17151a)',
@@ -341,11 +454,13 @@ export default function ActivityPage() {
       <aside
         className={`${
           mobileDetailOpen ? 'hidden' : 'flex'
-        } w-full flex-col md:flex md:w-[380px] lg:w-[420px] shrink-0`}
-        style={{
-          backgroundColor: 'var(--dashboard-paper, #211e24)',
-          borderRight: '1px solid var(--dashboard-line, #3c333e)',
-        }}
+        } w-full flex-col md:flex md:w-[var(--activity-feed-width)] shrink-0`}
+        style={
+          {
+            '--activity-feed-width': `${feedWidth}px`,
+            backgroundColor: 'var(--dashboard-paper, #211e24)',
+          } as CSSProperties
+        }
       >
         {/* Demo banner indicator if in demo mode */}
         {isDemoMode && (
@@ -564,11 +679,42 @@ export default function ActivityPage() {
         </div>
       </aside>
 
+      {/* Resizable Divider */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize activity feed and detail panes"
+        aria-valuemin={MIN_ACTIVITY_LIST_WIDTH}
+        aria-valuemax={MAX_ACTIVITY_LIST_WIDTH}
+        aria-valuenow={feedWidth}
+        tabIndex={0}
+        onPointerDown={handleResizeStart}
+        onDoubleClick={() => updateFeedWidth(DEFAULT_ACTIVITY_LIST_WIDTH)}
+        onKeyDown={handleResizeKeyDown}
+        title="Drag to resize pane (double-click to reset)"
+        className="group relative hidden md:flex w-1.5 -mx-[2px] shrink-0 cursor-col-resize items-center justify-center z-20 focus:outline-none"
+      >
+        <div
+          className={`h-full w-px transition-colors ${
+            isResizing
+              ? 'bg-indigo-400'
+              : 'bg-[var(--dashboard-line,#3c333e)] group-hover:bg-indigo-400/70 group-focus-visible:bg-indigo-400'
+          }`}
+        />
+        <div
+          className={`pointer-events-none absolute h-8 w-1 rounded-full transition-opacity ${
+            isResizing
+              ? 'bg-indigo-400 opacity-100'
+              : 'bg-indigo-400/80 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+          }`}
+        />
+      </div>
+
       {/* Right Column: Activity Details / Preview Pane */}
       <main
         className={`${
           mobileDetailOpen ? 'flex' : 'hidden'
-        } flex-1 flex-col overflow-hidden md:flex`}
+        } flex-1 min-w-0 flex-col overflow-hidden md:flex`}
       >
         <ActivityDetailPane
           activity={selectedActivity}
