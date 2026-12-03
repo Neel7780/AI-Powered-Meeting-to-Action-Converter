@@ -1,5 +1,4 @@
 import io
-import sys
 from pathlib import Path
 
 import pytest
@@ -400,12 +399,6 @@ class TestDocxParser:
         segments = parse_docx(io.BytesIO(raw_bytes))
         assert len(segments) == 3
 
-    def test_parse_docx_with_standard_library_fallback(self, monkeypatch):
-        monkeypatch.setitem(sys.modules, "docx", None)
-        [first, second, third] = parse_docx((FIXTURES_DIR / "sample.docx").read_bytes())
-        assert [first.speaker_name, second.speaker_name, third.speaker_name] == ["Priya", "Rahul", "Aman"]
-        assert first.text == "Kickoff meeting notes."
-
     def test_parse_docx_invalid_type(self):
         with pytest.raises(TranscriptParseError, match="must be bytes or BytesIO"):
             parse_docx(12345)  # type: ignore
@@ -429,26 +422,24 @@ class TestDocxParser:
         with pytest.raises(TranscriptParseError, match="contains no paragraph text"):
             parse_docx(buf.getvalue())
 
-    def test_parse_docx_with_python_docx_mock(self, monkeypatch):
-        import sys
-        class MockParagraph:
-            def __init__(self, text):
-                self.text = text
+    def test_parse_docx_rejects_doctype(self):
+        import zipfile
 
-        class MockDocument:
-            def __init__(self, stream):
-                self.paragraphs = [
-                    MockParagraph("Aman: Test from mock python-docx."),
-                    MockParagraph("Priya: Verified.")
-                ]
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("word/document.xml", "<!DOCTYPE document><document/>")
+        with pytest.raises(TranscriptParseError, match="Could not parse DOCX"):
+            parse_docx(buf.getvalue())
 
-        class MockDocxModule:
-            Document = MockDocument
+    def test_parse_docx_rejects_oversized_expanded_xml(self, monkeypatch):
+        import zipfile
 
-        monkeypatch.setitem(sys.modules, "docx", MockDocxModule)
-        segments = parse_docx(b"dummy_bytes")
-        assert len(segments) == 2
-        assert segments[0].speaker_name == "Aman"
+        monkeypatch.setattr("app.parsers.docx.MAX_DOCUMENT_XML_BYTES", 8)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", "<document/>")
+        with pytest.raises(TranscriptParseError, match="exceeds the size limit"):
+            parse_docx(buf.getvalue())
 
     def test_corrupt_docx_raises_error(self):
         with pytest.raises(TranscriptParseError):

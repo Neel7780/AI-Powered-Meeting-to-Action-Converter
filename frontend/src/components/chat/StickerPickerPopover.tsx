@@ -34,7 +34,7 @@ export default function StickerPickerPopover({
   return (
     <div
       ref={popoverRef}
-      className="absolute bottom-14 right-16 z-50 w-72 rounded-xl border border-white/12 bg-[#0d0d11] p-3 text-white shadow-2xl"
+      className="chat-popover absolute bottom-14 right-16 z-50 w-72 rounded-xl border p-3 text-white shadow-2xl"
     >
       <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
         <span className="eyebrow">Work Stickers</span>

@@ -1,5 +1,10 @@
 """Tests for Calendar Integration API and Service."""
 
+import asyncio
+import base64
+import hashlib
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -13,6 +18,8 @@ from app.services.calendar import (
     decrypt_token,
     encrypt_token,
     generate_oauth_state,
+    get_valid_access_token,
+    read_calendar_refresh_token,
     verify_oauth_state,
 )
 from main import app
@@ -38,6 +45,39 @@ def test_token_encryption_decryption():
         decrypt_token("legacy-token")
     with pytest.raises(ValueError, match="reconnect"):
         decrypt_token(encrypted[:4] + "." + encrypted[5:])
+
+
+def test_calendar_can_use_existing_google_configuration(monkeypatch):
+    monkeypatch.setattr(settings, "CALENDAR_TOKEN_ENCRYPTION_KEY", "")
+    monkeypatch.setattr(settings, "CALENDAR_OAUTH_STATE_SECRET", "")
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", "test-configured-google-secret-value")
+    user_id, workspace_id = uuid4(), uuid4()
+    assert decrypt_token(encrypt_token("token")) == "token"
+    assert verify_oauth_state(generate_oauth_state(user_id, workspace_id)) == (user_id, workspace_id)
+
+
+def test_legacy_connection_is_upgraded_after_successful_refresh(monkeypatch):
+    legacy_secret = "previous-calendar-secret"
+    monkeypatch.setattr(settings, "CALENDAR_ENCRYPTION_SECRET", legacy_secret)
+    key = hashlib.sha256(legacy_secret.encode("utf-8")).digest()
+    refresh_token = b"example-google-refresh-token"
+    legacy_token = base64.urlsafe_b64encode(
+        bytes(value ^ key[index % len(key)] for index, value in enumerate(refresh_token))
+    ).decode("ascii")
+    conn = {"id": str(uuid4()), "encrypted_refresh_token": legacy_token}
+    client_db = MagicMock()
+    expires = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert read_calendar_refresh_token(legacy_token) == refresh_token.decode("utf-8")
+    with (
+        patch("app.services.calendar.get_supabase_client", return_value=client_db),
+        patch("app.services.calendar.refresh_google_access_token", new_callable=AsyncMock,
+              return_value=("new-access", expires)) as refresh,
+    ):
+        assert asyncio.run(get_valid_access_token(conn)) == "new-access"
+    refresh.assert_awaited_once_with(legacy_token)
+    updates = client_db.table.return_value.update.call_args.args[0]
+    assert decrypt_token(updates["encrypted_refresh_token"]) == refresh_token.decode("utf-8")
+    assert decrypt_token(updates["access_token"]) == "new-access"
 
 
 def test_state_generation_and_tampering():

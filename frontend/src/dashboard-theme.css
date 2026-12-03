@@ -24,6 +24,25 @@
   --dashboard-danger: #f2adb9;
   --ring: 314 38% 71%;
   --border: 290 9% 23%;
+  --chat-stage: #050507;
+  --chat-sidebar: #070709;
+  --chat-header: #09090c;
+  --chat-surface: #0b0b0e;
+  --chat-toolbar: #08080a;
+  --chat-card: #0c0c10;
+  --chat-elevated: #111115;
+  --chat-hover: #141418;
+  --chat-inset: #060608;
+  --chat-popover: #0d0d11;
+  --chat-line: rgb(255 255 255 / 0.08);
+  --chat-line-strong: rgb(255 255 255 / 0.15);
+  --chat-active-bg: rgb(255 255 255 / 0.09);
+  --chat-active-border: rgb(255 255 255 / 0.16);
+  --chat-hover-subtle: rgb(255 255 255 / 0.05);
+  --chat-chip-bg: rgb(255 255 255 / 0.04);
+  --chat-btn-bg: #ffffff;
+  --chat-btn-ink: #09090b;
+  --chat-btn-hover: #e5e5e5;
   color: var(--dashboard-ink);
   color-scheme: dark;
 }
@@ -52,6 +71,36 @@
   --dashboard-danger: #8d3b50;
   --ring: 318 20% 49%;
   --border: 313 15% 88%;
+  --background: 40 20% 97%;
+  --foreground: 285 14% 11%;
+  --card: 0 0% 100%;
+  --card-foreground: 285 14% 11%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 285 14% 11%;
+  --muted: 315 16% 94%;
+  --muted-foreground: 295 9% 35%;
+  --accent: 314 31% 92%;
+  --accent-foreground: 324 29% 36%;
+  --input: 313 15% 88%;
+  --chat-stage: var(--dashboard-canvas);
+  --chat-sidebar: var(--dashboard-sidebar);
+  --chat-header: var(--dashboard-paper);
+  --chat-surface: var(--dashboard-paper);
+  --chat-toolbar: var(--dashboard-inset);
+  --chat-card: var(--dashboard-paper);
+  --chat-elevated: var(--dashboard-subtle);
+  --chat-hover: var(--dashboard-hover);
+  --chat-inset: var(--dashboard-paper);
+  --chat-popover: var(--dashboard-paper);
+  --chat-line: var(--dashboard-line);
+  --chat-line-strong: #cfc0cb;
+  --chat-active-bg: var(--dashboard-accent-soft);
+  --chat-active-border: #c5a3ba;
+  --chat-hover-subtle: var(--dashboard-hover);
+  --chat-chip-bg: var(--dashboard-subtle);
+  --chat-btn-bg: var(--dashboard-action);
+  --chat-btn-ink: var(--dashboard-action-ink);
+  --chat-btn-hover: var(--dashboard-action-hover);
   color-scheme: light;
   color: var(--dashboard-ink);
 }
@@ -184,9 +233,9 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
 
 /* Keep small labels legible on their tinted backgrounds. */
 [data-dashboard-theme="light"] :is(.text-indigo-200, .text-indigo-300, .text-indigo-400) { color: var(--dashboard-accent); }
-[data-dashboard-theme="light"] :is(.text-amber-200, .text-amber-300, .text-amber-400, [class~="text-amber-400/90"]) { color: #824806; }
+[data-dashboard-theme="light"] :is(.text-amber-200, .text-amber-300, .text-amber-400, [class~="text-amber-300/90"], [class~="text-amber-400/90"]) { color: #824806; }
 [data-dashboard-theme="light"] :is(.text-emerald-200, .text-emerald-300, .text-emerald-400) { color: #08644a; }
-[data-dashboard-theme="light"] :is(.text-red-300, .text-red-400, .text-rose-200, .text-rose-300, .text-rose-400) { color: #a92642; }
+[data-dashboard-theme="light"] :is(.text-red-300, .text-red-400, .text-rose-200, .text-rose-300, .text-rose-400, [class~="text-red-200/80"], [class~="text-red-300/90"]) { color: #a92642; }
 [data-dashboard-theme="light"] :is(.text-sky-200, .text-sky-300, .text-sky-400, .text-cyan-100, .text-cyan-200, .text-cyan-300, .text-cyan-400) { color: #075778; }
 [data-dashboard-theme="light"] :is(.text-blue-300, .text-blue-400) { color: #244ba1; }
 [data-dashboard-theme="light"] :is(.text-teal-200, .text-teal-300, .text-teal-400) { color: #095c57; }
@@ -199,12 +248,23 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
   color: var(--dashboard-action-ink);
 }
 
+[data-dashboard-theme] :is(button, a).bg-white.text-black:disabled {
+  background-color: var(--chat-chip-bg);
+  border-color: var(--chat-line);
+  color: var(--dashboard-muted);
+  opacity: 0.65;
+}
+
 [data-dashboard-theme] :is(.bg-indigo-500, .bg-indigo-600).text-white:hover,
-[data-dashboard-theme] :is(button, a).bg-white.text-black:hover {
+[data-dashboard-theme] :is(button, a).bg-white.text-black:not(:disabled):hover {
   background-color: var(--dashboard-action-hover);
 }
 [data-dashboard-theme="light"] .bg-cyan-600.text-white { background-color: #07627a; color: #fff; }
 [data-dashboard-theme="light"] .bg-amber-600.text-white { background-color: #8a4a12; color: #fff; }
+[data-dashboard-theme="light"] :is(.bg-red-500, .bg-red-600, [class~="bg-red-500/80"]).text-white {
+  background-color: #b42343;
+  color: #fff;
+}
 [data-dashboard-theme] .dashboard-on-accent { color: #fff; }
 
 
@@ -213,8 +273,11 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
   [class~="border-white/[0.04]"],
   [class~="border-white/[0.05]"],
   [class~="border-white/[0.06]"],
+  [class~="border-white/[0.07]"],
   [class~="border-white/[0.08]"],
   [class~="border-white/10"],
+  [class~="border-white/12"],
+  [class~="border-white/[0.12]"],
   [class~="border-white/15"],
   [class~="border-white/20"],
   [class~="border-white/25"],
@@ -351,4 +414,211 @@ html:has(.app-canvas[data-dashboard-theme="dark"]) {
 [data-dashboard-theme="light"] ::selection {
   color: var(--dashboard-ink);
   background: var(--dashboard-accent-soft);
+}
+
+/* Semantic Workspace Chat theme tokens & utilities (Dark + Light) */
+[data-dashboard-theme] .chat-stage {
+  background-color: var(--chat-stage);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-sidebar {
+  background-color: var(--chat-sidebar);
+  border-color: var(--chat-line);
+  color: var(--dashboard-copy);
+}
+
+[data-dashboard-theme] .chat-header {
+  background-color: var(--chat-header);
+  border-color: var(--chat-line);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-surface {
+  background-color: var(--chat-surface);
+  border-color: var(--chat-line);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-toolbar {
+  background-color: var(--chat-toolbar);
+  border-color: var(--chat-line);
+}
+
+[data-dashboard-theme] .chat-card {
+  background-color: var(--chat-card);
+  border-color: var(--chat-line);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-card-hover:hover {
+  background-color: var(--chat-hover);
+  border-color: var(--chat-line-strong);
+}
+
+[data-dashboard-theme] .chat-drawer {
+  background-color: var(--chat-header);
+  border-color: var(--chat-line);
+  color: var(--dashboard-copy);
+}
+
+[data-dashboard-theme] .chat-popover {
+  background-color: var(--chat-popover);
+  border-color: var(--chat-line-strong);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-composer {
+  background-color: var(--chat-toolbar);
+  border-color: var(--chat-line);
+}
+
+[data-dashboard-theme] .chat-input-shell {
+  background-color: var(--chat-inset);
+  border-color: var(--chat-line-strong);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-input-shell:focus-within {
+  border-color: var(--dashboard-focus);
+}
+
+[data-dashboard-theme] .chat-icon-box {
+  background-color: var(--chat-chip-bg);
+  border-color: var(--chat-line-strong);
+  color: var(--dashboard-copy);
+}
+
+[data-dashboard-theme] .chat-icon-btn {
+  border-color: var(--chat-line-strong);
+  color: var(--dashboard-muted);
+  background-color: transparent;
+}
+
+[data-dashboard-theme] .chat-icon-btn:hover {
+  background-color: var(--chat-hover);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-secondary-btn {
+  background-color: var(--chat-chip-bg);
+  border-color: var(--chat-line-strong);
+  color: var(--dashboard-copy);
+}
+
+[data-dashboard-theme] .chat-secondary-btn:hover {
+  background-color: var(--chat-hover);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-pill {
+  background-color: var(--chat-chip-bg);
+  border-color: var(--chat-line-strong);
+  color: var(--dashboard-copy);
+}
+
+[data-dashboard-theme] .chat-row-active {
+  background-color: var(--chat-active-bg);
+  border-color: var(--chat-active-border);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-row-idle {
+  border-color: transparent;
+}
+
+[data-dashboard-theme] .chat-row-idle:hover {
+  background-color: var(--chat-hover-subtle);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-avatar-fallback {
+  background-color: var(--chat-elevated);
+  border-color: var(--chat-line-strong);
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme] .chat-badge-solid {
+  background-color: var(--chat-btn-bg);
+  color: var(--chat-btn-ink);
+}
+
+[data-dashboard-theme] .chat-tab-active {
+  border-bottom: 2px solid var(--dashboard-accent);
+  background-color: var(--chat-chip-bg);
+  color: var(--dashboard-ink);
+  font-weight: 600;
+}
+
+[data-dashboard-theme="light"] .app-grid {
+  background-image:
+    linear-gradient(to right, rgb(29 24 32 / 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(29 24 32 / 0.04) 1px, transparent 1px);
+}
+
+[data-dashboard-theme="light"] :is(
+  [class~="bg-white/[0.06]"],
+  [class~="bg-white/[0.07]"],
+  [class~="bg-white/[0.08]"],
+  [class~="bg-white/[0.09]"],
+  [class~="bg-white/[0.12]"],
+  [class~="bg-white/20"]
+) {
+  background-color: var(--dashboard-subtle);
+}
+
+[data-dashboard-theme="light"] :is(
+  [class~="hover:bg-white/[0.025]"]:hover,
+  [class~="hover:bg-white/[0.05]"]:hover,
+  [class~="hover:bg-white/[0.06]"]:hover,
+  [class~="hover:bg-white/[0.08]"]:hover,
+  [class~="hover:bg-white/[0.09]"]:hover,
+  [class~="hover:bg-white/[0.1]"]:hover,
+  [class~="hover:bg-white/[0.12]"]:hover
+) {
+  background-color: var(--dashboard-hover);
+}
+
+[data-dashboard-theme="light"] :is(
+  [class~="border-white/30"],
+  [class~="hover:border-white/10"]:hover,
+  [class~="hover:border-white/15"]:hover,
+  [class~="hover:border-white/20"]:hover,
+  [class~="hover:border-white/25"]:hover,
+  [class~="hover:border-white/30"]:hover,
+  [class~="focus-within:border-white/25"]:focus-within,
+  [class~="focus-within:border-white/30"]:focus-within
+) {
+  border-color: var(--chat-line-strong);
+}
+
+[data-dashboard-theme="light"] :is(
+  [class~="divide-white/[0.05]"]
+) > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--dashboard-line);
+}
+
+[data-dashboard-theme="light"] [class~="hover:bg-white"]:hover {
+  background-color: var(--dashboard-action);
+  color: var(--dashboard-action-ink);
+}
+
+[data-dashboard-theme="light"] [class~="decoration-white/30"] {
+  text-decoration-color: currentColor;
+}
+
+[data-dashboard-theme="light"] :is(.text-red-200, .text-amber-100) {
+  color: var(--dashboard-ink);
+}
+
+[data-dashboard-theme="light"] .chat-mention-peer {
+  background-color: var(--dashboard-accent-soft);
+  border-color: #c5a3ba;
+  color: var(--dashboard-accent);
+}
+
+[data-dashboard-theme="light"] .chat-mention-me {
+  background-color: #fef3c7;
+  border-color: #d97706;
+  color: #78350f;
 }

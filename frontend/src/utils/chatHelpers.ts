@@ -344,6 +344,7 @@ export function createWorkspaceLoadController(
   let hasInitialized = false;
   let activeKey = '';
   let currentGen = 0;
+  let membersGen = 0;
 
   const toKey = (wsId?: string | null, userId?: string | null) =>
     wsId && userId ? `${wsId}:${userId}` : '';
@@ -356,12 +357,52 @@ export function createWorkspaceLoadController(
     hasInitialized = true;
     activeKey = nextKey;
     currentGen += 1;
+    membersGen += 1;
     sink.resetWorkspaceState();
     return true;
   };
 
   const invalidatePending = () => {
     currentGen += 1;
+    membersGen += 1;
+  };
+
+  const refreshMembers = async (wsId?: string | null, userId?: string | null): Promise<void> => {
+    const nextKey = toKey(wsId, userId);
+    if (!hasInitialized || nextKey !== activeKey) {
+      syncWorkspace(wsId, userId);
+    }
+
+    const requestMembersGen = ++membersGen;
+    const isMembersStale = () => membersGen !== requestMembersGen || activeKey !== nextKey;
+
+    if (!wsId || !userId) {
+      sink.setWorkspaceMembers([]);
+      sink.setMembersError?.(null);
+      sink.setLoadingMembers?.(false);
+      return;
+    }
+
+    sink.setLoadingMembers?.(true);
+    sink.setMembersError?.(null);
+
+    try {
+      const members = await adapters.fetchWorkspaceMembers(wsId);
+      if (isMembersStale()) return;
+      sink.setWorkspaceMembers(members);
+      sink.setMembersError?.(null);
+    } catch (memberErr) {
+      if (isMembersStale()) return;
+      sink.setWorkspaceMembers([]);
+      sink.setMembersError?.(
+        extractErrorMessage(memberErr, 'Failed to load workspace members.')
+      );
+      sink.onMembersError?.(memberErr);
+    } finally {
+      if (!isMembersStale()) {
+        sink.setLoadingMembers?.(false);
+      }
+    }
   };
 
   const load = async (wsId?: string | null, userId?: string | null): Promise<void> => {
@@ -381,28 +422,10 @@ export function createWorkspaceLoadController(
 
     sink.setLoadingConversations(true);
     sink.setConversationsError(null);
-    sink.setLoadingMembers?.(true);
-    sink.setMembersError?.(null);
 
     // Fetch workspace members independently so a member-fetch failure or slow response
     // never blocks conversations and never retains members from a previous workspace.
-    void adapters.fetchWorkspaceMembers(wsId).then(
-      (members) => {
-        if (isStale()) return;
-        sink.setWorkspaceMembers(members);
-        sink.setMembersError?.(null);
-        sink.setLoadingMembers?.(false);
-      },
-      (memberErr) => {
-        if (isStale()) return;
-        sink.setWorkspaceMembers([]);
-        sink.setMembersError?.(
-          extractErrorMessage(memberErr, 'Failed to load workspace members.')
-        );
-        sink.setLoadingMembers?.(false);
-        sink.onMembersError?.(memberErr);
-      }
-    );
+    void refreshMembers(wsId, userId);
 
     try {
       const convList = await adapters.fetchWorkspaceConversations(wsId, userId);
@@ -452,6 +475,7 @@ export function createWorkspaceLoadController(
   return {
     syncWorkspace,
     invalidatePending,
+    refreshMembers,
     load,
   };
 }

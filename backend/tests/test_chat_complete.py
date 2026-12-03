@@ -135,6 +135,49 @@ class _MockSupabaseDb:
             self.tables[name] = _InMemoryTable(name, [])
         return self.tables[name]
 
+    def rpc(self, name: str, params: dict):
+        import hashlib
+
+        if name != "service_get_or_create_group_dm_conversation":
+            raise RuntimeError(f"Unsupported mock RPC: {name}")
+
+        ws_id = str(params["p_workspace_id"])
+        creator_id = str(params["p_creator_id"]).lower()
+        sorted_ids = sorted({creator_id} | {str(uid).lower() for uid in (params.get("p_participant_ids") or [])})
+        participant_key = "gdm:" + ":".join(sorted_ids)
+        custom_name = (params.get("p_custom_name") or "").strip() or None
+
+        convs_table = self.table("conversations")
+        members_table = self.table("conversation_members")
+        for existing in convs_table.rows:
+            if (
+                str(existing.get("workspace_id")) == ws_id
+                and existing.get("type") == "dm"
+                and existing.get("participant_key") == participant_key
+            ):
+                res = MagicMock()
+                res.data = {**existing, "participant_ids": sorted_ids}
+                return MagicMock(execute=lambda r=res: r)
+
+        conv_row = {
+            "id": str(uuid4()),
+            "workspace_id": ws_id,
+            "type": "dm",
+            "name": "gdm:" + hashlib.md5(participant_key.encode()).hexdigest()[:16],
+            "topic": custom_name,
+            "is_private": True,
+            "created_by": creator_id,
+            "created_at": "2026-12-02T00:00:00Z",
+            "participant_key": participant_key,
+        }
+        convs_table.rows.append(conv_row)
+        for uid in sorted_ids:
+            members_table.rows.append({"conversation_id": conv_row["id"], "user_id": uid})
+
+        res = MagicMock()
+        res.data = {**conv_row, "participant_ids": sorted_ids}
+        return MagicMock(execute=lambda r=res: r)
+
 
 @pytest.fixture
 def test_env():

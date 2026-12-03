@@ -22,11 +22,12 @@ from pydantic import BaseModel, Field
 from app.core.config import settings
 from app.core.deps import ORGANISER_ROLES, CurrentUser, get_current_user, require_meeting_role
 from app.core.supabase import get_supabase_client
+from app.core.upload_limits import AUDIO_UPLOAD_BYTES, MeetingUploadRoute
 from app.services import diarization
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=MeetingUploadRoute)
 
 AUDIO_MIME_TYPES = {
     ".webm": "audio/webm",
@@ -37,7 +38,6 @@ AUDIO_MIME_TYPES = {
     ".mp4": "audio/mp4",
     ".wav": "audio/wav",
 }
-MAX_AUDIO_BYTES = 50 * 1024 * 1024  # Supabase free-tier per-file limit
 SAMPLES_PER_SPEAKER = 3
 
 
@@ -137,10 +137,10 @@ def upload_audio(
     if ext not in AUDIO_MIME_TYPES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"Unsupported audio format '{ext}'. Allowed: {', '.join(sorted(AUDIO_MIME_TYPES))}")
-    audio = file.file.read(MAX_AUDIO_BYTES + 1)
+    audio = file.file.read(AUDIO_UPLOAD_BYTES + 1)
     if not audio:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Audio file is empty")
-    if len(audio) > MAX_AUDIO_BYTES:
+    if len(audio) > AUDIO_UPLOAD_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Audio exceeds the 50 MB limit")
 
     db = get_supabase_client()

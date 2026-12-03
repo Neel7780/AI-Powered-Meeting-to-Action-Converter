@@ -25,6 +25,7 @@ from app.core.deps import (
     require_role,
 )
 from app.core.supabase import get_supabase_client
+from app.core.upload_limits import TRANSCRIPT_UPLOAD_BYTES, MeetingUploadRoute
 from app.parsers import TranscriptParseError, parse_transcript, to_canonical_text
 from datetime import UTC, datetime
 from app.schemas.meetings import (
@@ -67,10 +68,9 @@ from app.utils.dates import is_valid_timezone
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=MeetingUploadRoute)
 
 ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx", ".pdf"}
-MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB per spec
 MAX_WORD_COUNT = 15000
 
 
@@ -515,7 +515,7 @@ def submit_transcript(
             )
 
         try:
-            file_content = file.file.read()
+            file_content = file.file.read(TRANSCRIPT_UPLOAD_BYTES + 1)
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -523,7 +523,7 @@ def submit_transcript(
             ) from exc
 
         file_size_bytes = len(file_content)
-        if file_size_bytes > MAX_FILE_SIZE_BYTES:
+        if file_size_bytes > TRANSCRIPT_UPLOAD_BYTES:
             raise HTTPException(
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 detail=f"File size exceeds maximum 10MB limit ({file_size_bytes} bytes)"
@@ -549,6 +549,8 @@ def submit_transcript(
     else:
         source_type = "paste"
         raw_bytes = text.strip() if text else ""
+        if len(raw_bytes.encode("utf-8")) > TRANSCRIPT_UPLOAD_BYTES:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Transcript exceeds the 10 MB limit")
 
     # 4. Parse segments
     try:

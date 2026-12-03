@@ -26,7 +26,7 @@ from app.schemas.calendar import (
 )
 from app.services.calendar import (
     CalendarConfigurationError,
-    decrypt_token,
+    read_calendar_refresh_token,
     encrypt_token,
     exchange_google_code,
     fetch_calendar_events,
@@ -123,7 +123,7 @@ async def oauth_callback(
         )
         encrypted_refresh_token = (existing.data or [{}])[0].get("encrypted_refresh_token") or ""
         try:
-            decrypt_token(encrypted_refresh_token)
+            encrypted_refresh_token = encrypt_token(read_calendar_refresh_token(encrypted_refresh_token))
         except ValueError as exc:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,

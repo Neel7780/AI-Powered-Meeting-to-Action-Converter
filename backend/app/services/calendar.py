@@ -43,15 +43,28 @@ class CalendarConfigurationError(ValueError):
     """Calendar credentials or OAuth state signing are unavailable."""
 
 
+def _derive_calendar_key(purpose: bytes) -> bytes:
+    secret = settings.GOOGLE_CLIENT_SECRET.strip().encode("utf-8")
+    if len(secret) < 24:
+        raise CalendarConfigurationError("Calendar credentials require a configured Google OAuth client secret.")
+    return hmac.digest(secret, b"actionpulse/google-calendar/v1/" + purpose, "sha256")
+
+
 def _token_cipher() -> Fernet:
+    configured = settings.CALENDAR_TOKEN_ENCRYPTION_KEY.strip()
     try:
-        return Fernet(settings.CALENDAR_TOKEN_ENCRYPTION_KEY.strip().encode("ascii"))
+        key = configured.encode("ascii") if configured else base64.urlsafe_b64encode(_derive_calendar_key(b"tokens"))
+        return Fernet(key)
+    except CalendarConfigurationError:
+        raise
     except ValueError as exc:
         raise CalendarConfigurationError("Calendar token encryption requires a valid Fernet key.") from exc
 
 
 def _state_key() -> bytes:
     key = settings.CALENDAR_OAUTH_STATE_SECRET.strip().encode("utf-8")
+    if not key:
+        return _derive_calendar_key(b"oauth-state")
     if len(key) < 32 or key == settings.CALENDAR_TOKEN_ENCRYPTION_KEY.strip().encode("utf-8"):
         raise CalendarConfigurationError("Calendar OAuth state requires a separate secret of at least 32 bytes.")
     return key
@@ -167,9 +180,24 @@ async def get_google_user_email(access_token: str) -> str:
         return data.get("email", "").lower()
 
 
+def read_calendar_refresh_token(stored_token: str) -> str:
+    """Read old refresh tokens during rollout. All new writes use Fernet."""
+    if stored_token.startswith(TOKEN_PREFIX):
+        return decrypt_token(stored_token)
+    legacy_secret = settings.CALENDAR_ENCRYPTION_SECRET or settings.SUPABASE_SERVICE_ROLE_KEY
+    if not stored_token or not legacy_secret:
+        raise ValueError("Please reconnect your calendar.")
+    try:
+        key = hashlib.sha256(legacy_secret.encode("utf-8")).digest()
+        raw = base64.b64decode(stored_token.encode("ascii"), altchars=b"-_", validate=True)
+        return bytes(value ^ key[index % len(key)] for index, value in enumerate(raw)).decode("utf-8")
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("Please reconnect your calendar.") from exc
+
+
 async def refresh_google_access_token(encrypted_refresh_token: str) -> tuple[str, datetime]:
     """Use the refresh token to get a new access token."""
-    refresh_token = decrypt_token(encrypted_refresh_token)
+    refresh_token = read_calendar_refresh_token(encrypted_refresh_token)
     data = {
         "client_id": settings.GOOGLE_CLIENT_ID,
         "client_secret": settings.GOOGLE_CLIENT_SECRET,
@@ -211,17 +239,21 @@ async def get_valid_access_token(conn_row: dict[str, Any]) -> str:
         except ValueError:
             pass  # Retry with the refresh token when a cached token cannot be read.
 
-    # Perform refresh
-    new_token, expires_at = await refresh_google_access_token(conn_row["encrypted_refresh_token"])
-    
-    # Update Supabase cached token
-    client = get_supabase_client()
-    client.table("calendar_connections").update({
+    previous_refresh = conn_row["encrypted_refresh_token"]
+    new_token, expires_at = await refresh_google_access_token(previous_refresh)
+    updates = {
         "access_token": encrypt_token(new_token),
         "token_expires_at": expires_at.isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
-    }).eq("id", conn_row["id"]).eq("encrypted_refresh_token", conn_row["encrypted_refresh_token"]).execute()
-    
+    }
+    if not previous_refresh.startswith(TOKEN_PREFIX):
+        updates["encrypted_refresh_token"] = encrypt_token(read_calendar_refresh_token(previous_refresh))
+
+    client = get_supabase_client()
+    client.table("calendar_connections").update(updates).eq("id", conn_row["id"]).eq(
+        "encrypted_refresh_token", previous_refresh
+    ).execute()
+
     return new_token
 
 
