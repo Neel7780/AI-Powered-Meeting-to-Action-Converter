@@ -23,7 +23,11 @@ import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { getSignedAttachmentUrl, sanitizeAttachmentUrl } from '../../services/chatService';
-import { extractFirstUrl } from '../../utils/chatHelpers';
+import {
+  extractFirstUrl,
+  isUserMentionedInContent,
+  tokenizeInlineMessage,
+} from '../../utils/chatHelpers';
 import { STICKER_LIST } from './stickers';
 import EmojiPickerPopover from './EmojiPickerPopover';
 import LinkPreviewCard from './LinkPreviewCard';
@@ -32,6 +36,7 @@ import ForwardMessageModal from './ForwardMessageModal';
 interface MessageItemProps {
   message: WorkspaceMessage;
   isGrouped: boolean;
+  isHighlighted?: boolean;
   onReply: (message: WorkspaceMessage) => void;
 }
 
@@ -40,11 +45,14 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '🚀', '👀'];
 export default function MessageItem({
   message,
   isGrouped,
+  isHighlighted = false,
   onReply,
 }: MessageItemProps) {
   const { user } = useAuth();
   const { currentRole } = useWorkspace();
   const {
+    activeConversation,
+    workspaceMembers,
     editMessage,
     deleteMessage,
     toggleReaction,
@@ -53,6 +61,11 @@ export default function MessageItem({
     unpinMessage,
     retrySendMessage,
   } = useChat();
+  const isChannelOrGroupDm = Boolean(
+    activeConversation &&
+      (activeConversation.type === 'channel' ||
+        (activeConversation.other_users && activeConversation.other_users.length > 1))
+  );
 
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(message.content);
@@ -185,30 +198,27 @@ export default function MessageItem({
   };
 
   const renderInlineTokens = (content: string) => {
-    const tokenRegex = /(https?:\/\/[^\s]+|@[a-zA-Z0-9_\-\s]{1,30}\b)/g;
-    const parts = content.split(tokenRegex);
-    const myName = user?.user_metadata?.display_name || user?.email?.split('@')[0] || '';
+    const segments = tokenizeInlineMessage(content, workspaceMembers);
 
-    return parts.map((part, i) => {
-      if (/^https?:\/\//.test(part)) {
+    return segments.map((seg, i) => {
+      if (seg.type === 'link') {
         return (
           <a
             key={i}
-            href={part}
+            href={seg.value}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-medium text-neutral-100 underline decoration-white/30 underline-offset-2 transition-colors hover:text-white hover:decoration-white"
           >
-            {part}
+            {seg.value}
             <ExternalLink className="inline size-3 text-neutral-400" />
           </a>
         );
       }
-      if (part.startsWith('@')) {
-        const mentionTarget = part.slice(1).trim().toLowerCase();
-        const isMe =
-          Boolean(myName && mentionTarget === myName.toLowerCase()) ||
-          Boolean(user?.email && mentionTarget === user.email.toLowerCase());
+      if (seg.type === 'mention') {
+        const isMe = isUserMentionedInContent(seg.value, user, {
+          allowMassMention: isChannelOrGroupDm,
+        });
         return (
           <span
             key={i}
@@ -216,11 +226,11 @@ export default function MessageItem({
               isMe ? 'chat-mention-me' : 'chat-mention-peer'
             }`}
           >
-            {part}
+            {seg.value}
           </span>
         );
       }
-      return part;
+      return seg.value;
     });
   };
 
@@ -265,9 +275,12 @@ export default function MessageItem({
 
   return (
     <div
-      className={`group relative flex gap-3 rounded-lg px-3 py-1.5 transition-colors hover:bg-white/[0.025] ${
+      id={`msg-${message.id}`}
+      className={`group relative flex gap-3 rounded-lg px-3 py-1.5 transition-all hover:bg-white/[0.025] ${
         isGrouped ? 'pt-0.5' : 'mt-2.5 pt-1.5'
-      } ${isPinned && !isDeleted ? 'border-l-2 border-amber-400/50 bg-amber-500/[0.03]' : ''}`}
+      } ${isPinned && !isDeleted ? 'border-l-2 border-amber-400/50 bg-amber-500/[0.03]' : ''} ${
+        isHighlighted ? 'bg-amber-500/[0.1] ring-1 ring-amber-400/50' : ''
+      }`}
     >
       {/* Sender Avatar */}
       {!isGrouped ? (

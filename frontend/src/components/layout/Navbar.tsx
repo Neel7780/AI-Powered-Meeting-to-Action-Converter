@@ -5,6 +5,7 @@ import { Button } from "../ui/button";
 import Brand from "./Brand";
 import { workspaceGradient } from "../../lib/workspaceGradient";
 import { canOrganise } from "../../lib/workspaceRoles";
+import MentionNotificationsBell from "../notifications/MentionNotificationsBell";
 
 interface NavbarProps {
   onMenuClick?: () => void;
@@ -68,6 +69,7 @@ export default function Navbar({ onMenuClick, dashboardTheme }: NavbarProps) {
         </div>
 
         <div className="flex items-center gap-2">
+          <MentionNotificationsBell />
           {dashboardTheme && (
             <Button type="button" size="icon" variant="ghost"
               onClick={dashboardTheme.toggle}

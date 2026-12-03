@@ -1,6 +1,7 @@
 import type {
   Conversation,
   LinkPreviewData,
+  PersistentMentionNotification,
   UserProfile,
   WorkspaceMessage,
 } from '../types/workspaceChat';
@@ -724,3 +725,257 @@ export function enrichWorkspaceConversations(
     resolveDmConversationDisplay(conv, currentUserId, membersById)
   );
 }
+
+const EMAIL_STRIP_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export interface MentionCandidateUser {
+  id?: string | null;
+  email?: string | null;
+  display_name?: string | null;
+  user_metadata?: {
+    display_name?: string | null;
+    full_name?: string | null;
+  } | null;
+}
+
+const MASS_MENTION_RE = /(?:^|[^a-zA-Z0-9._+-])@(?:everyone|all)(?:$|[^a-zA-Z0-9_.-])/i;
+
+/**
+ * Boundary-safe check determining whether `content` explicitly @mentions `targetUser`.
+ * Supports `<@uuid>`, `@[Full Name]`, `@Full Name`, `@FirstName`, `@email_local`,
+ * and `@everyone` / `@all` when `options.allowMassMention` is enabled (default true).
+ * Ignores email addresses (e.g. `user@manali.com`) and substring false positives.
+ */
+export function isUserMentionedInContent(
+  content?: string | null,
+  targetUser?: MentionCandidateUser | null,
+  options?: { allowMassMention?: boolean }
+): boolean {
+  if (!content || !targetUser || !content.includes('@')) return false;
+
+  const sanitized = content.replace(EMAIL_STRIP_RE, ' ');
+  if (options?.allowMassMention !== false && MASS_MENTION_RE.test(sanitized)) {
+    return true;
+  }
+  const uid = targetUser.id?.trim();
+  if (uid && new RegExp(`<@${escapeRegexLiteral(uid)}>`, 'i').test(sanitized)) {
+    return true;
+  }
+
+  const rawAliases: string[] = [];
+  const candidates = [
+    targetUser.display_name,
+    targetUser.user_metadata?.display_name,
+    targetUser.user_metadata?.full_name,
+  ];
+  for (const name of candidates) {
+    const trimmed = name?.trim() || '';
+    if (trimmed.length >= 2) {
+      rawAliases.push(trimmed);
+      const firstWord = trimmed.split(/\s+/)[0]?.trim() || '';
+      if (firstWord.length >= 2 && firstWord.toLowerCase() !== trimmed.toLowerCase()) {
+        rawAliases.push(firstWord);
+      }
+    }
+  }
+  const email = targetUser.email?.trim() || '';
+  if (email.includes('@')) {
+    const local = email.split('@')[0]?.trim() || '';
+    if (local.length >= 2) rawAliases.push(local);
+  }
+
+  const uniqueAliases = Array.from(new Set(rawAliases.map((a) => a.toLowerCase()))).sort(
+    (a, b) => b.length - a.length
+  );
+
+  for (const alias of uniqueAliases) {
+    const escaped = escapeRegexLiteral(alias);
+    const pattern = new RegExp(
+      `(?:^|[^a-zA-Z0-9._+-])@(?:\\[${escaped}\\]|${escaped})(?:$|[^a-zA-Z0-9_.-])`,
+      'i'
+    );
+    if (pattern.test(sanitized)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export type MentionPickerOption =
+  | { kind: 'mass'; id: '__everyone__' | '__all__'; handle: '@everyone' | '@all'; label: string }
+  | { kind: 'member'; id: string; member: UserProfile };
+
+/**
+ * Computes mention autocomplete choices for the composer `@` picker so both
+ * `MentionPicker` and `MessageComposer` share identical visibility & Enter-key rules.
+ */
+export function buildMentionPickerOptions(
+  query: string,
+  members: UserProfile[],
+  allowEveryone: boolean
+): MentionPickerOption[] {
+  const options: MentionPickerOption[] = [];
+  const trimmed = query.trim().toLowerCase();
+  const hasWhitespace = /\s/.test(query);
+
+  if (allowEveryone && !hasWhitespace) {
+    const showEveryone = !trimmed || 'everyone'.includes(trimmed);
+    const showAllAlias = trimmed.length > 0 && 'all'.includes(trimmed);
+    if (showEveryone) {
+      options.push({
+        kind: 'mass',
+        id: '__everyone__',
+        handle: '@everyone',
+        label: 'Notify everyone in this conversation',
+      });
+    }
+    if (showAllAlias) {
+      options.push({
+        kind: 'mass',
+        id: '__all__',
+        handle: '@all',
+        label: 'Alias for @everyone (notify everyone)',
+      });
+    }
+  }
+
+  const filteredMembers = (!trimmed
+    ? members
+    : members.filter((m) => {
+        const name = (m.display_name || '').toLowerCase();
+        const email = (m.email || '').toLowerCase();
+        return name.includes(trimmed) || email.includes(trimmed);
+      })
+  ).slice(0, 8);
+
+  for (const member of filteredMembers) {
+    options.push({ kind: 'member', id: member.id, member });
+  }
+
+  return options;
+}
+
+export type InlineMessageSegment =
+  | { type: 'text'; value: string }
+  | { type: 'link'; value: string }
+  | { type: 'mention'; value: string };
+
+/**
+ * Splits a message into text, URL, and boundary-safe `@mention` segments without
+ * swallowing prose words after `@everyone`/`@all` or splitting email addresses.
+ */
+export function tokenizeInlineMessage(
+  content: string,
+  members: UserProfile[] = []
+): InlineMessageSegment[] {
+  if (!content) return [];
+
+  const displayNames = Array.from(
+    new Set(
+      members
+        .map((m) => m.display_name?.trim() || '')
+        .filter((name) => name.length >= 2)
+    )
+  ).sort((a, b) => b.length - a.length);
+
+  const memberPatterns = displayNames.map((n) => `@${escapeRegexLiteral(n)}(?=$|[^a-zA-Z0-9_.-])`);
+  const tokenParts = [
+    'https?:\\/\\/[^\\s]+',
+    '<@[0-9a-fA-F-]{8,}>',
+    '@\\[[^\\]]{1,40}\\]',
+    '@(?:everyone|all)(?=$|[^a-zA-Z0-9_.-])',
+    ...memberPatterns,
+    '@[a-zA-Z0-9._-]+',
+  ];
+  const tokenRe = new RegExp(tokenParts.join('|'), 'gi');
+
+  const segments: InlineMessageSegment[] = [];
+  let cursor = 0;
+
+  for (let match = tokenRe.exec(content); match !== null; match = tokenRe.exec(content)) {
+    const token = match[0];
+    const start = match.index;
+
+    if (token.startsWith('@') && start > 0 && /[a-zA-Z0-9._+-]/.test(content[start - 1])) {
+      continue;
+    }
+
+    if (start > cursor) {
+      segments.push({ type: 'text', value: content.slice(cursor, start) });
+    }
+
+    segments.push({
+      type: /^https?:\/\//i.test(token) ? 'link' : 'mention',
+      value: token,
+    });
+    cursor = start + token.length;
+  }
+
+  if (cursor < content.length) {
+    segments.push({ type: 'text', value: content.slice(cursor) });
+  }
+
+  return segments;
+}
+
+/**
+ * Builds the human-readable mention notification headline (e.g. "Krishna mentioned you in #general").
+ */
+export function buildMentionNotificationTitle(
+  senderName: string,
+  conversationName?: string | null,
+  conversationType: 'channel' | 'dm' = 'channel'
+): string {
+  const safeSender = senderName.trim() || 'Teammate';
+  const cleanConv = sanitizeConversationLabel(
+    conversationName,
+    conversationType,
+    conversationType === 'channel' ? 'channel' : 'group conversation'
+  );
+  const location = conversationType === 'channel' ? `#${cleanConv}` : cleanConv;
+  return `${safeSender} mentioned you in ${location}`;
+}
+
+/**
+ * Merges a persistent/realtime mention notification while deduplicating by both `id` and `message_id`.
+ */
+export function mergeUniqueMentionNotification(
+  existing: PersistentMentionNotification[],
+  incoming: PersistentMentionNotification
+): PersistentMentionNotification[] {
+  const bySameIdentity = existing.findIndex(
+    (item) =>
+      item.id === incoming.id ||
+      (Boolean(incoming.message_id) && item.message_id === incoming.message_id)
+  );
+  if (bySameIdentity === -1) {
+    return [incoming, ...existing];
+  }
+  const current = existing[bySameIdentity];
+  // Prefer authoritative persistent UUID over synthetic realtime `rt-` ID
+  const isIncomingSynthetic = incoming.id.startsWith('rt-');
+  const isCurrentSynthetic = current.id.startsWith('rt-');
+  const merged: PersistentMentionNotification =
+    !isIncomingSynthetic && isCurrentSynthetic
+      ? {
+          ...incoming,
+          is_read: current.is_read || incoming.is_read,
+          read_at: current.read_at || incoming.read_at || null,
+        }
+      : {
+          ...current,
+          ...incoming,
+          id: isCurrentSynthetic ? incoming.id : current.id,
+          is_read: current.is_read || incoming.is_read,
+          read_at: current.read_at || incoming.read_at || null,
+        };
+  const next = [...existing];
+  next[bySameIdentity] = merged;
+  return next;
+}
+

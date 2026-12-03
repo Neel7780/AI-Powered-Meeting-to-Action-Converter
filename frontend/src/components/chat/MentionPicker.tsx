@@ -1,10 +1,14 @@
 import { useEffect, useState, useMemo } from 'react';
+import { Users } from 'lucide-react';
 import type { UserProfile } from '../../types/workspaceChat';
+import { buildMentionPickerOptions } from '../../utils/chatHelpers';
 
 interface MentionPickerProps {
   query: string;
   members: UserProfile[];
   onSelect: (member: UserProfile) => void;
+  allowEveryone?: boolean;
+  onSelectMassMention?: (token: 'everyone' | 'all') => void;
   onClose: () => void;
 }
 
@@ -12,40 +16,45 @@ export default function MentionPicker({
   query,
   members,
   onSelect,
+  allowEveryone = false,
+  onSelectMassMention,
   onClose,
 }: MentionPickerProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
 
-  const filteredMembers = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return members.slice(0, 8);
-    return members
-      .filter((m) => {
-        const name = (m.display_name || '').toLowerCase();
-        const email = (m.email || '').toLowerCase();
-        return name.includes(q) || email.includes(q);
-      })
-      .slice(0, 8);
-  }, [members, query]);
+  const options = useMemo(
+    () =>
+      buildMentionPickerOptions(
+        query,
+        members,
+        Boolean(allowEveryone && onSelectMassMention)
+      ),
+    [query, members, allowEveryone, onSelectMassMention]
+  );
 
   useEffect(() => {
     setSelectedIndex(0);
-  }, [filteredMembers]);
+  }, [options]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (filteredMembers.length === 0) return;
+      if (options.length === 0) return;
 
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedIndex((prev) => (prev + 1) % filteredMembers.length);
+        setSelectedIndex((prev) => (prev + 1) % options.length);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSelectedIndex((prev) => (prev - 1 + filteredMembers.length) % filteredMembers.length);
+        setSelectedIndex((prev) => (prev - 1 + options.length) % options.length);
       } else if (e.key === 'Enter' || e.key === 'Tab') {
-        if (filteredMembers[selectedIndex]) {
+        const choice = options[selectedIndex];
+        if (choice) {
           e.preventDefault();
-          onSelect(filteredMembers[selectedIndex]);
+          if (choice.kind === 'mass') {
+            onSelectMassMention?.(choice.handle === '@all' ? 'all' : 'everyone');
+          } else {
+            onSelect(choice.member);
+          }
         }
       } else if (e.key === 'Escape') {
         e.preventDefault();
@@ -55,9 +64,9 @@ export default function MentionPicker({
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [filteredMembers, selectedIndex, onSelect, onClose]);
+  }, [options, selectedIndex, onSelect, onSelectMassMention, onClose]);
 
-  if (filteredMembers.length === 0) {
+  if (options.length === 0) {
     return null;
   }
 
@@ -65,26 +74,57 @@ export default function MentionPicker({
     <div
       role="listbox"
       aria-label="Mention members"
-      className="chat-popover absolute bottom-full left-4 z-50 mb-2 max-h-56 w-64 overflow-y-auto rounded-lg border p-1.5 text-white shadow-2xl"
+      className="chat-popover absolute bottom-full left-4 z-50 mb-2 max-h-60 w-72 overflow-y-auto rounded-lg border p-1.5 text-white shadow-2xl"
     >
       <div className="eyebrow px-2 py-1">Mention Member</div>
-      {filteredMembers.map((member, index) => {
+      {options.map((opt, index) => {
         const isSelected = index === selectedIndex;
+
+        if (opt.kind === 'mass') {
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="option"
+              aria-selected={isSelected}
+              onClick={() => onSelectMassMention?.(opt.handle === '@all' ? 'all' : 'everyone')}
+              onMouseEnter={() => setSelectedIndex(index)}
+              className={`mb-0.5 flex w-full items-center gap-2.5 rounded-md border px-2.5 py-2 text-left text-xs transition-colors ${
+                isSelected ? 'chat-row-active font-medium' : 'chat-row-idle text-neutral-300'
+              }`}
+            >
+              <div className="chat-mention-me flex size-6 shrink-0 items-center justify-center rounded-md border">
+                <Users className="size-3.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <p className="truncate font-semibold text-white">{opt.handle}</p>
+                  <span className="chat-pill rounded border px-1 py-0.2 font-mono text-[9px]">
+                    {opt.handle === '@everyone' ? '@all' : '@everyone'}
+                  </span>
+                </div>
+                <p className="truncate text-[10px] text-neutral-500">
+                  {opt.label}
+                </p>
+              </div>
+            </button>
+          );
+        }
+
+        const member = opt.member;
         const displayName = member.display_name || member.email?.split('@')[0] || 'Member';
         const initial = displayName.charAt(0).toUpperCase();
 
         return (
           <button
-            key={member.id}
+            key={opt.id}
             type="button"
             role="option"
             aria-selected={isSelected}
             onClick={() => onSelect(member)}
             onMouseEnter={() => setSelectedIndex(index)}
             className={`flex w-full items-center gap-2.5 rounded-md border px-2.5 py-2 text-left text-xs transition-colors ${
-              isSelected
-                ? 'border-white/15 bg-white/[0.08] font-medium text-white'
-                : 'border-transparent text-neutral-300 hover:bg-white/[0.04]'
+              isSelected ? 'chat-row-active font-medium' : 'chat-row-idle text-neutral-300'
             }`}
           >
             {member.avatar_url ? (

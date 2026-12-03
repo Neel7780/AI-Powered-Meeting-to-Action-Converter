@@ -132,11 +132,33 @@ export interface PinnedMessageItem {
 
 export interface ChatNotificationItem {
   id: string;
+  notification_id?: string | null;
   conversation_id: string;
   conversation_name: string;
+  message_id?: string | null;
   sender_name: string;
+  title?: string;
   content: string;
   is_mention?: boolean;
+  created_at: string;
+}
+
+export interface PersistentMentionNotification {
+  id: string;
+  user_id: string;
+  workspace_id?: string | null;
+  conversation_id?: string | null;
+  conversation_name?: string | null;
+  conversation_type?: ConversationType | null;
+  message_id?: string | null;
+  sender_id?: string | null;
+  sender_name?: string | null;
+  sender_avatar?: string | null;
+  event_type: string;
+  title: string;
+  body?: string | null;
+  is_read: boolean;
+  read_at?: string | null;
   created_at: string;
 }
 

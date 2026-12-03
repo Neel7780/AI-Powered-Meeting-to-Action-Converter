@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Loader2, MessageSquare } from 'lucide-react';
 import '@fontsource-variable/dm-sans';
 import '@fontsource-variable/manrope';
@@ -27,6 +27,7 @@ export type DetailsDrawerTab = 'about' | 'members' | 'files' | 'pinned';
 
 function WorkspaceChatInner() {
   const { conversationId } = useParams<{ conversationId?: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { currentWorkspace, loading: workspaceLoading } = useWorkspace();
   const {
@@ -34,6 +35,7 @@ function WorkspaceChatInner() {
     loadingConversations,
     activeConversation,
     setActiveConversationId,
+    jumpToMessage,
   } = useChat();
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -70,15 +72,32 @@ function WorkspaceChatInner() {
       return;
     }
 
+    const targetMessageId = searchParams.get('messageId');
     const isAccessible = conversations.some((c) => c.id === conversationId);
     if (isAccessible) {
-      setActiveConversationId(conversationId);
+      if (targetMessageId) {
+        jumpToMessage(conversationId, targetMessageId);
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('messageId');
+        setSearchParams(nextParams, { replace: true });
+      } else {
+        setActiveConversationId(conversationId);
+      }
     } else {
       // Invalid, nonexistent, cross-workspace, or inaccessible conversation ID:
       // never query/subscribe to it; cleanly fall back to /workspace-chat.
       navigate('/workspace-chat', { replace: true });
     }
-  }, [conversationId, conversations, loadingConversations, setActiveConversationId, navigate]);
+  }, [
+    conversationId,
+    conversations,
+    loadingConversations,
+    setActiveConversationId,
+    jumpToMessage,
+    searchParams,
+    setSearchParams,
+    navigate,
+  ]);
 
   const handleReply = (message: WorkspaceMessage) => {
     setReplyingTo({
@@ -263,13 +282,12 @@ function WorkspaceChatInner() {
         </>
       )}
 
-      {/* Search Modal */}
+      {/* Modals (portaled to document.body via ChatModalShell) */}
       <ChatSearchModal
         isOpen={isSearchOpen}
         onClose={() => setIsSearchOpen(false)}
       />
 
-      {/* In-app Toast Notification Container */}
       <CreateChannelModal
         isOpen={showCreateChannelModal}
         onClose={() => setShowCreateChannelModal(false)}
@@ -280,6 +298,7 @@ function WorkspaceChatInner() {
         onClose={() => setShowNewDmModal(false)}
       />
 
+      {/* In-app Toast Notification Container */}
       <ChatNotificationToast />
     </div>
   );
