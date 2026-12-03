@@ -89,7 +89,7 @@ export default function CreateChannelModal({
 
           <div>
             <label className="field-label">Channel Name</label>
-            <div className="flex items-center rounded-md border border-white/10 bg-[#060608] px-3 py-2 transition-colors focus-within:border-white/30 focus-within:ring-1 focus-within:ring-white/15">
+            <div className="chat-input-shell flex items-center rounded-md border px-3 py-2 transition-colors">
               <span className="text-sm font-semibold text-neutral-500">#</span>
               <input
                 type="text"
@@ -128,7 +128,7 @@ export default function CreateChannelModal({
           </div>
 
           {/* Visibility toggle */}
-          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-white/[0.08] bg-[#08080a] p-3 transition-colors hover:border-white/15">
+          <label className="chat-card chat-card-hover flex cursor-pointer items-start justify-between gap-3 rounded-lg border p-3 transition-colors">
             <div>
               <p className="text-xs font-semibold text-white">
                 {isPrivate ? 'Private Channel' : 'Public Channel'}
@@ -143,7 +143,7 @@ export default function CreateChannelModal({
               type="checkbox"
               checked={isPrivate}
               onChange={(e) => setIsPrivate(e.target.checked)}
-              className="mt-0.5 size-4 rounded border-white/20 bg-[#060608] accent-white"
+              className="mt-0.5 size-4 rounded border-white/20 accent-white"
             />
           </label>
 

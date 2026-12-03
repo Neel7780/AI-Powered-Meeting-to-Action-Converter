@@ -127,8 +127,8 @@ export default function ForwardMessageModal({
                   onClick={() => setSelectedConvId(conv.id)}
                   className={`flex w-full items-center justify-between rounded-md border px-3 py-2 text-left text-xs transition-colors ${
                     isSelected
-                      ? 'border-white/20 bg-white/[0.08] font-medium text-white'
-                      : 'border-transparent text-neutral-300 hover:bg-white/[0.04]'
+                      ? 'chat-row-active font-medium'
+                      : 'chat-row-idle text-neutral-300'
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2">

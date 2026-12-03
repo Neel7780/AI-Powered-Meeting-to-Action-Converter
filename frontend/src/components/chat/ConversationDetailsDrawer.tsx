@@ -185,7 +185,7 @@ export default function ConversationDetailsDrawer({
   );
 
   return (
-    <div className="flex h-full w-72 flex-col border-l border-white/[0.07] bg-[#09090c] text-neutral-200 lg:w-80">
+    <div className="chat-drawer flex h-full w-72 flex-col border-l text-neutral-200 lg:w-80">
       {/* Header */}
       <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.06] px-4">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
@@ -202,7 +202,7 @@ export default function ConversationDetailsDrawer({
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-white/[0.06] bg-[#070709] text-xs font-medium">
+      <div className="chat-toolbar flex border-b text-xs font-medium">
         <button
           type="button"
           onClick={() => setActiveTab('about')}
@@ -255,7 +255,7 @@ export default function ConversationDetailsDrawer({
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
         {activeTab === 'about' && (
           <div className="space-y-4 text-xs">
-            <div className="rounded-lg border border-white/[0.08] bg-[#0c0c10] p-3">
+            <div className="chat-card rounded-lg border p-3">
               <p className="eyebrow">
                 {isChannel ? 'Channel' : isGroupDm ? 'Group Conversation' : 'Direct Message'}
               </p>
@@ -297,11 +297,11 @@ export default function ConversationDetailsDrawer({
                         className="flex items-center gap-2 rounded-md border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5"
                       >
                         <div className="relative shrink-0">
-                          <div className="flex size-6 items-center justify-center rounded border border-white/10 bg-[#141418] text-[10px] font-semibold text-white">
+                          <div className="chat-avatar-fallback flex size-6 items-center justify-center rounded border text-[10px] font-semibold">
                             {pName.charAt(0).toUpperCase()}
                           </div>
                           {pOnline && (
-                            <span className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full border border-[#09090c] bg-emerald-400" />
+                            <span className="dashboard-avatar-dot absolute -bottom-0.5 -right-0.5 size-2 rounded-full border border-[#09090c] bg-emerald-400" />
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
@@ -357,7 +357,7 @@ export default function ConversationDetailsDrawer({
                   onClick={() => toggleMuteConversation(activeConversation.id)}
                   className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border border-white/10 transition-colors ${
                     isConversationMuted(activeConversation.id)
-                      ? 'bg-white'
+                      ? 'chat-badge-solid'
                       : 'bg-white/10'
                   }`}
                   role="switch"
@@ -367,7 +367,7 @@ export default function ConversationDetailsDrawer({
                   <span
                     className={`pointer-events-none inline-block size-4 translate-y-[1px] transform rounded-full shadow-sm transition ${
                       isConversationMuted(activeConversation.id)
-                        ? 'translate-x-4 bg-black'
+                        ? 'translate-x-4 bg-current opacity-90'
                         : 'translate-x-0.5 bg-neutral-300'
                     }`}
                   />
@@ -509,11 +509,11 @@ export default function ConversationDetailsDrawer({
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
                         <div className="relative shrink-0">
-                          <div className="flex size-8 items-center justify-center rounded-md border border-white/10 bg-[#141418] text-xs font-semibold text-white">
+                          <div className="chat-avatar-fallback flex size-8 items-center justify-center rounded-md border text-xs font-semibold">
                             {m.profile?.display_name?.charAt(0).toUpperCase() || 'U'}
                           </div>
                           {isOnline && (
-                            <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border border-[#09090c] bg-emerald-400" />
+                            <span className="dashboard-avatar-dot absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border border-[#09090c] bg-emerald-400" />
                           )}
                         </div>
 
@@ -581,11 +581,11 @@ export default function ConversationDetailsDrawer({
                 {pinnedMessages.map((pin) => (
                   <div
                     key={pin.id}
-                    className="rounded-lg border border-white/[0.08] bg-[#0c0c10] p-3 text-xs transition-colors hover:border-white/15"
+                    className="chat-card chat-card-hover rounded-lg border p-3 text-xs transition-colors"
                   >
                     <div className="mb-1.5 flex items-center justify-between gap-1">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <div className="flex size-5 shrink-0 items-center justify-center rounded border border-white/10 bg-[#16161c] text-[10px] font-semibold text-white">
+                        <div className="chat-avatar-fallback flex size-5 shrink-0 items-center justify-center rounded border text-[10px] font-semibold">
                           {pin.message_sender_name?.charAt(0).toUpperCase() || 'U'}
                         </div>
                         <span className="truncate text-[11px] font-medium text-white">
@@ -602,7 +602,7 @@ export default function ConversationDetailsDrawer({
                         <Pin className="size-3.5 text-amber-400" />
                       </button>
                     </div>
-                    <p className="line-clamp-4 break-words rounded border border-white/[0.06] bg-[#070709] p-2 text-[11px] leading-relaxed text-neutral-300">
+                    <p className="chat-toolbar line-clamp-4 break-words rounded border p-2 text-[11px] leading-relaxed text-neutral-300">
                       {pin.message_content || '(No text content)'}
                     </p>
                     <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-neutral-500">
@@ -645,7 +645,7 @@ export default function ConversationDetailsDrawer({
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => void handleOpenFile(e, att)}
-                      className="flex items-center gap-2.5 rounded-lg border border-white/[0.08] bg-[#0c0c10] p-2 text-xs transition-colors hover:border-white/20 hover:bg-[#121217]"
+                      className="chat-card chat-card-hover flex items-center gap-2.5 rounded-lg border p-2 text-xs transition-colors"
                     >
                       {isImg ? (
                         <img

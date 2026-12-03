@@ -106,9 +106,9 @@ export default function ChatSidebar({
     'Member';
 
   return (
-    <aside className="flex h-full w-full flex-col border-r border-white/[0.07] bg-[#070709] text-neutral-300 lg:w-64">
+    <aside className="chat-sidebar flex h-full w-full flex-col border-r lg:w-64">
       {/* Workspace Chat Header */}
-      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] bg-[#09090c] px-3.5">
+      <div className="chat-header flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="truncate text-[13px] font-semibold tracking-tight text-white">
@@ -133,18 +133,18 @@ export default function ChatSidebar({
       </div>
 
       {/* Quick Search, Actions & Filter */}
-      <div className="space-y-2 border-b border-white/[0.05] p-3">
+      <div className="chat-toolbar space-y-2 border-b p-3">
         {onOpenSearch && (
           <button
             type="button"
             onClick={onOpenSearch}
-            className="flex w-full items-center justify-between rounded-md border border-white/10 bg-[#0b0b0e] px-2.5 py-1.5 text-xs text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.05] hover:text-white"
+            className="chat-secondary-btn flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-xs transition-colors"
           >
             <span className="flex items-center gap-2">
               <Search className="size-3.5 shrink-0 text-neutral-400" />
               <span>Search messages</span>
             </span>
-            <kbd className="hidden rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-neutral-500 sm:inline-block">
+            <kbd className="chat-pill hidden rounded border px-1.5 py-0.5 font-mono text-[10px] text-neutral-500 sm:inline-block">
               Ctrl K
             </kbd>
           </button>
@@ -154,7 +154,7 @@ export default function ChatSidebar({
           <button
             type="button"
             onClick={openBrowseChannels}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-white/10 bg-[#0b0b0e] px-2 py-1.5 text-[11px] font-medium text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.05] hover:text-white"
+            className="chat-secondary-btn inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors"
           >
             <Compass className="size-3.5 shrink-0 text-neutral-400" />
             <span className="truncate">Browse</span>
@@ -162,14 +162,14 @@ export default function ChatSidebar({
           <button
             type="button"
             onClick={openCreateChannel}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-white/10 bg-[#0b0b0e] px-2 py-1.5 text-[11px] font-medium text-neutral-300 transition-colors hover:border-white/25 hover:bg-white/[0.05] hover:text-white"
+            className="chat-secondary-btn inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors"
           >
             <Plus className="size-3.5 shrink-0 text-neutral-400" />
             <span className="truncate">New Channel</span>
           </button>
         </div>
 
-        <div className="flex items-center rounded-md border border-white/[0.08] bg-[#0a0a0c] px-2.5 py-1.5 transition-colors focus-within:border-white/25 focus-within:ring-1 focus-within:ring-white/15">
+        <div className="chat-input-shell flex items-center rounded-md border px-2.5 py-1.5 transition-colors">
           <Search className="size-3.5 shrink-0 text-neutral-500" />
           <input
             type="text"
@@ -270,10 +270,10 @@ export default function ChatSidebar({
                           type="button"
                           onClick={() => handleSelect(channel.id)}
                           className={`group flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-[13px] transition-colors ${isActive
-                              ? 'border-white/[0.12] bg-white/[0.09] font-medium text-white'
+                              ? 'chat-row-active font-medium'
                               : unread > 0
-                                ? 'border-transparent font-medium text-white hover:bg-white/[0.04]'
-                                : 'border-transparent text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-100'
+                                ? 'chat-row-idle font-medium text-white'
+                                : 'chat-row-idle text-neutral-400 hover:text-neutral-100'
                             }`}
                         >
                           <span className="flex min-w-0 items-center gap-2">
@@ -300,7 +300,7 @@ export default function ChatSidebar({
                               <BellOff className="size-3 text-neutral-500" aria-label="Muted" />
                             )}
                             {unread > 0 && !isActive && (
-                              <span className="rounded-full bg-white px-1.5 py-0.2 font-mono text-[10px] font-semibold text-black">
+                              <span className="chat-badge-solid rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold">
                                 {unread}
                               </span>
                             )}
@@ -380,10 +380,10 @@ export default function ChatSidebar({
                           type="button"
                           onClick={() => handleSelect(dm.id)}
                           className={`group flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-[13px] transition-colors ${isActive
-                              ? 'border-white/[0.12] bg-white/[0.09] font-medium text-white'
+                              ? 'chat-row-active font-medium'
                               : unread > 0
-                                ? 'border-transparent font-medium text-white hover:bg-white/[0.04]'
-                                : 'border-transparent text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-100'
+                                ? 'chat-row-idle font-medium text-white'
+                                : 'chat-row-idle text-neutral-400 hover:text-neutral-100'
                             }`}
                         >
                           <span className="flex min-w-0 items-center gap-2">
@@ -400,8 +400,8 @@ export default function ChatSidebar({
                               ) : (
                                 <span
                                   className={`flex size-5 items-center justify-center rounded border text-[10px] font-semibold ${isActive
-                                      ? 'border-white/25 bg-white text-black'
-                                      : 'border-white/10 bg-[#141418] text-neutral-200'
+                                      ? 'chat-badge-solid border-white/25'
+                                      : 'chat-avatar-fallback'
                                     }`}
                                 >
                                   {isGroupDm ? (
@@ -413,7 +413,7 @@ export default function ChatSidebar({
                               )}
                               {isOnline && (
                                 <span
-                                  className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full border border-[#070709] bg-emerald-400"
+                                  className="dashboard-avatar-dot absolute -bottom-0.5 -right-0.5 size-2 rounded-full border border-[#070709] bg-emerald-400"
                                   title="Online"
                                 />
                               )}
@@ -431,7 +431,7 @@ export default function ChatSidebar({
                               <BellOff className="size-3 text-neutral-500" aria-label="Muted" />
                             )}
                             {unread > 0 && !isActive && (
-                              <span className="rounded-full bg-white px-1.5 py-0.2 font-mono text-[10px] font-semibold text-black">
+                              <span className="chat-badge-solid rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold">
                                 {unread}
                               </span>
                             )}
@@ -457,12 +457,12 @@ export default function ChatSidebar({
       </div>
 
       {/* Compact User Presence Footer */}
-      <div className="flex items-center gap-2.5 border-t border-white/[0.06] bg-[#060608] px-3.5 py-2.5">
+      <div className="chat-toolbar flex items-center gap-2.5 border-t px-3.5 py-2.5">
         <div className="relative shrink-0">
-          <div className="flex size-7 items-center justify-center rounded-md border border-white/10 bg-[#141418] text-xs font-semibold text-white">
+          <div className="chat-avatar-fallback flex size-7 items-center justify-center rounded-md border text-xs font-semibold">
             {currentUserName.charAt(0).toUpperCase()}
           </div>
-          <span className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full border border-[#060608] bg-emerald-400" />
+          <span className="dashboard-avatar-dot absolute -bottom-0.5 -right-0.5 size-2 rounded-full border border-[#060608] bg-emerald-400" />
         </div>
         <div className="min-w-0 flex-1">
           <p className="truncate text-xs font-medium text-white">{currentUserName}</p>

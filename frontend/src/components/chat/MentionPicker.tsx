@@ -65,7 +65,7 @@ export default function MentionPicker({
     <div
       role="listbox"
       aria-label="Mention members"
-      className="absolute bottom-full left-4 z-50 mb-2 max-h-56 w-64 overflow-y-auto rounded-lg border border-white/12 bg-[#0d0d11] p-1.5 text-white shadow-2xl"
+      className="chat-popover absolute bottom-full left-4 z-50 mb-2 max-h-56 w-64 overflow-y-auto rounded-lg border p-1.5 text-white shadow-2xl"
     >
       <div className="eyebrow px-2 py-1">Mention Member</div>
       {filteredMembers.map((member, index) => {
@@ -94,7 +94,7 @@ export default function MentionPicker({
                 className="size-6 rounded-full border border-white/10 object-cover"
               />
             ) : (
-              <div className="flex size-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#15151b] text-[10px] font-semibold text-white">
+              <div className="chat-avatar-fallback flex size-6 shrink-0 items-center justify-center rounded-md border text-[10px] font-semibold">
                 {initial}
               </div>
             )}

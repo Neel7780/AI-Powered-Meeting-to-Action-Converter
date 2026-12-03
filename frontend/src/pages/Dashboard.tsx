@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, Building2, KeyRound, LoaderCircle } from "lucide-react";
 
@@ -10,7 +10,7 @@ import JoinWorkspaceModal from "../components/workspace/JoinWorkspaceModal";
 import FloatingChatWidget from "../components/chat/FloatingChatWidget";
 import Overview from "../components/dashboard/Overview";
 import { Button } from "../components/ui/button";
-import { DashboardLightContext } from "../context/DashboardThemeContext";
+import { DashboardLightContext, useDashboardTheme } from "../context/DashboardThemeContext";
 import "@fontsource-variable/dm-sans";
 import "@fontsource-variable/manrope";
 import "../dashboard-theme.css";
@@ -35,40 +35,10 @@ import KanbanBoard from "./KanbanBoard";
 import ActivityPage from "./ActivityPage";
 import { FollowUpModal } from "../components/meetings/FollowUpModal";
 
-const DASHBOARD_THEME_KEY = "actionpulse.dashboard-theme";
-
-function readDashboardLight() {
-  try {
-    return localStorage.getItem(DASHBOARD_THEME_KEY) === "light";
-  } catch {
-    return false;
-  }
-}
-
 export default function Dashboard() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [light, setLight] = useState(readDashboardLight);
-
-  // The document starts dark for public pages. Let Tailwind's existing dark
-  // variants switch off inside the light dashboard and restore them on exit.
-  useLayoutEffect(() => {
-    if (!light) return;
-    const root = document.documentElement;
-    const wasDark = root.classList.contains("dark");
-    root.classList.remove("dark");
-    return () => { root.classList.toggle("dark", wasDark); };
-  }, [light]);
-
-  const toggleTheme = () => {
-    const next = !light;
-    setLight(next);
-    try {
-      localStorage.setItem(DASHBOARD_THEME_KEY, next ? "light" : "dark");
-    } catch {
-      // The toggle still works for the current session when storage is unavailable.
-    }
-  };
+  const { light, toggleTheme } = useDashboardTheme();
 
   const {
     workspaces,

@@ -1088,3 +1088,508 @@ def test_delete_chat_message_partial_subset_storage_failure_retries_only_remaini
             ]
     finally:
         app.dependency_overrides.clear()
+
+
+class _DmTestQuery:
+    def __init__(self, rows: list[dict]):
+        self._rows = rows
+        self._eq_filters: list[tuple[str, object]] = []
+        self._in_filters: list[tuple[str, set[str]]] = []
+        self._is_filters: list[tuple[str, object]] = []
+        self._ilike_filters: list[tuple[str, str]] = []
+        self._insert_payload = None
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def insert(self, payload):
+        self._insert_payload = payload
+        return self
+
+    def eq(self, col: str, val: object):
+        self._eq_filters.append((col, val))
+        return self
+
+    def in_(self, col: str, vals):
+        self._in_filters.append((col, {str(v) for v in vals}))
+        return self
+
+    def is_(self, col: str, val: object):
+        self._is_filters.append((col, val))
+        return self
+
+    def ilike(self, col: str, pattern: str):
+        self._ilike_filters.append((col, pattern.strip("%").lower()))
+        return self
+
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        if self._insert_payload is not None:
+            items = self._insert_payload if isinstance(self._insert_payload, list) else [self._insert_payload]
+            inserted = []
+            for item in items:
+                row = dict(item)
+                row.setdefault("id", str(uuid4()))
+                row.setdefault("created_at", "2026-12-02T00:00:00Z")
+                self._rows.append(row)
+                inserted.append(row)
+            return MagicMock(data=inserted)
+
+        matched = []
+        for row in self._rows:
+            if any(str(row.get(c)) != str(v) for c, v in self._eq_filters):
+                continue
+            if any(str(row.get(c)) not in vals for c, vals in self._in_filters):
+                continue
+            if any((row.get(c) is not None if v == "null" else row.get(c) != v) for c, v in self._is_filters):
+                continue
+            if any(needle not in str(row.get(c) or "").lower() for c, needle in self._ilike_filters):
+                continue
+            matched.append(row)
+        return MagicMock(data=matched)
+
+
+class _DmTestDB:
+    def __init__(
+        self,
+        tables: dict[str, list[dict]],
+        *,
+        fail_on_member_user_id: str | None = None,
+        rpc_barrier=None,
+    ):
+        import threading
+
+        self.tables = tables
+        self._lock = threading.Lock()
+        self.fail_on_member_user_id = fail_on_member_user_id
+        self.rpc_barrier = rpc_barrier
+        self.rpc_calls: list[tuple[str, dict]] = []
+
+    def table(self, name: str):
+        return _DmTestQuery(self.tables.setdefault(name, []))
+
+    def rpc(self, name: str, params: dict):
+        return _DmTestRpc(self, name, params)
+
+
+class _DmTestRpc:
+    def __init__(self, db: _DmTestDB, name: str, params: dict):
+        self._db = db
+        self._name = name
+        self._params = params
+
+    def execute(self):
+        import hashlib
+
+        if self._name != "service_get_or_create_group_dm_conversation":
+            raise RuntimeError(f"Unexpected RPC {self._name}")
+
+        if self._db.rpc_barrier is not None:
+            self._db.rpc_barrier.wait(timeout=5)
+
+        with self._db._lock:
+            self._db.rpc_calls.append((self._name, dict(self._params)))
+            ws_id = str(self._params["p_workspace_id"])
+            creator_id = str(self._params["p_creator_id"]).lower()
+            raw_ids = list(self._params.get("p_participant_ids") or [])
+            sorted_ids = sorted({creator_id} | {str(uid).strip().lower() for uid in raw_ids if str(uid).strip()})
+            if len(sorted_ids) < 3:
+                raise RuntimeError("A group conversation requires at least 2 other workspace members (3 members total)")
+
+            participant_key = "gdm:" + ":".join(sorted_ids)
+            custom_name = (self._params.get("p_custom_name") or "").strip() or None
+
+            convs = self._db.tables.setdefault("conversations", [])
+            members = self._db.tables.setdefault("conversation_members", [])
+
+            # Check existing canonical participant_key or legacy exact member set match
+            existing = None
+            target_set = set(sorted_ids)
+            for conv in convs:
+                if str(conv.get("workspace_id")) != ws_id or conv.get("type") != "dm":
+                    continue
+                if conv.get("participant_key") == participant_key:
+                    existing = conv
+                    break
+                if conv.get("participant_key") is None:
+                    cid = str(conv["id"])
+                    conv_member_ids = {
+                        str(m["user_id"]).lower() for m in members if str(m["conversation_id"]) == cid
+                    }
+                    if conv_member_ids == target_set:
+                        conv["participant_key"] = participant_key
+                        existing = conv
+                        break
+
+            if existing is not None:
+                return MagicMock(
+                    data={
+                        "id": existing["id"],
+                        "workspace_id": existing["workspace_id"],
+                        "type": existing["type"],
+                        "name": existing["name"],
+                        "topic": existing.get("topic"),
+                        "is_private": existing.get("is_private", True),
+                        "created_by": existing.get("created_by"),
+                        "created_at": existing["created_at"],
+                        "participant_key": existing.get("participant_key", participant_key),
+                        "participant_ids": sorted_ids,
+                        "deduplicated": True,
+                    }
+                )
+
+            # Enforce unique index (workspace_id, participant_key) atomically with full rollback on member error
+            conv_snapshot = [dict(r) for r in convs]
+            member_snapshot = [dict(r) for r in members]
+            try:
+                for conv in convs:
+                    if (
+                        str(conv.get("workspace_id")) == ws_id
+                        and conv.get("type") == "dm"
+                        and conv.get("participant_key") == participant_key
+                    ):
+                        raise RuntimeError("duplicate key value violates unique constraint")
+
+                new_conv_id = str(uuid4())
+                new_conv = {
+                    "id": new_conv_id,
+                    "workspace_id": ws_id,
+                    "type": "dm",
+                    "name": "gdm:" + hashlib.md5(participant_key.encode()).hexdigest()[:16],
+                    "topic": custom_name,
+                    "is_private": True,
+                    "created_by": creator_id,
+                    "created_at": "2026-12-02T12:00:00Z",
+                    "participant_key": participant_key,
+                }
+                convs.append(new_conv)
+
+                for uid in sorted_ids:
+                    if self._db.fail_on_member_user_id and uid == str(self._db.fail_on_member_user_id).lower():
+                        raise RuntimeError(f"Simulated FK failure inserting member {uid}")
+                    members.append({"conversation_id": new_conv_id, "user_id": uid})
+            except Exception:
+                # PostgreSQL transaction rollback semantics: no partial conversation or member rows remain
+                self._db.tables["conversations"][:] = conv_snapshot
+                self._db.tables["conversation_members"][:] = member_snapshot
+                raise
+
+            return MagicMock(
+                data={
+                    **new_conv,
+                    "participant_ids": sorted_ids,
+                    "deduplicated": False,
+                }
+            )
+
+
+def test_group_dm_dedup_and_search_never_expose_raw_dm_or_gdm_ids():
+    """Verify group creation deduplicates identical participant sets and resolves readable labels in search/group APIs."""
+    ws_id = str(uuid4())
+    me_id = str(uuid4())
+    alice_id = str(uuid4())
+    bob_id = str(uuid4())
+    existing_gdm_id = str(uuid4())
+    one_to_one_id = str(uuid4())
+
+    db = _DmTestDB(
+        {
+            "workspace_members": [
+                {"workspace_id": ws_id, "user_id": me_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": alice_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": bob_id, "role": "member"},
+            ],
+            "profiles": [
+                {"id": me_id, "display_name": "Krish", "email": "krish@example.com", "avatar_url": None},
+                {"id": alice_id, "display_name": "Alice", "email": "alice@example.com", "avatar_url": None},
+                {"id": bob_id, "display_name": "Bob", "email": "bob@example.com", "avatar_url": None},
+            ],
+            "conversations": [
+                {
+                    "id": one_to_one_id,
+                    "workspace_id": ws_id,
+                    "type": "dm",
+                    "name": f"dm:{me_id}:{alice_id}",
+                    "topic": None,
+                    "is_private": True,
+                    "created_by": me_id,
+                    "created_at": "2026-12-01T00:00:00Z",
+                },
+                {
+                    "id": existing_gdm_id,
+                    "workspace_id": ws_id,
+                    "type": "dm",
+                    "name": "gdm:1234567890abcdef",
+                    "topic": None,
+                    "is_private": True,
+                    "created_by": me_id,
+                    "created_at": "2026-12-01T01:00:00Z",
+                },
+            ],
+            "conversation_members": [
+                {"conversation_id": one_to_one_id, "user_id": me_id},
+                {"conversation_id": one_to_one_id, "user_id": alice_id},
+                {"conversation_id": existing_gdm_id, "user_id": me_id},
+                {"conversation_id": existing_gdm_id, "user_id": alice_id},
+                {"conversation_id": existing_gdm_id, "user_id": bob_id},
+            ],
+            "messages": [
+                {
+                    "id": str(uuid4()),
+                    "conversation_id": one_to_one_id,
+                    "workspace_id": ws_id,
+                    "sender_id": alice_id,
+                    "content": "Syncing on sprint demo",
+                    "created_at": "2026-12-02T10:00:00Z",
+                    "is_sticker": False,
+                    "deleted_at": None,
+                },
+                {
+                    "id": str(uuid4()),
+                    "conversation_id": existing_gdm_id,
+                    "workspace_id": ws_id,
+                    "sender_id": bob_id,
+                    "content": "Group sprint update",
+                    "created_at": "2026-12-02T10:05:00Z",
+                    "is_sticker": False,
+                    "deleted_at": None,
+                },
+            ],
+        }
+    )
+
+    mock_user = CurrentUser(id=me_id, email="krish@example.com")
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    try:
+        with patch("app.api.chat.get_supabase_client", return_value=db), patch(
+            "app.api.chat.require_role", return_value="member"
+        ):
+            res_dup = client.post(
+                f"/api/chat/workspaces/{ws_id}/group-conversations",
+                json={"participant_ids": [bob_id, alice_id]},
+            )
+            assert res_dup.status_code == 201
+            dup_body = res_dup.json()
+            assert dup_body["id"] == existing_gdm_id
+            assert "gdm:" not in dup_body["name"]
+            assert "Alice" in dup_body["name"] and "Bob" in dup_body["name"]
+            # Verify legacy group was stamped with canonical sorted participant_key
+            existing_row = next(c for c in db.tables["conversations"] if c["id"] == existing_gdm_id)
+            assert existing_row["participant_key"] == "gdm:" + ":".join(sorted([me_id, alice_id, bob_id]))
+
+            res_search = client.get(f"/api/chat/workspaces/{ws_id}/search?q=sprint")
+            assert res_search.status_code == 200
+            search_names = {r["conversation_id"]: r["conversation_name"] for r in res_search.json()}
+            assert search_names[one_to_one_id] == "Alice"
+            assert "gdm:" not in search_names[existing_gdm_id]
+            assert "Alice" in search_names[existing_gdm_id]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_group_dm_concurrent_creation_resolves_single_unique_group():
+    """Simultaneous requests for the same participant set resolve to one unique group DM via atomic DB RPC."""
+    import concurrent.futures
+    import threading
+    from uuid import UUID
+    from app.api.chat import _canonical_group_participant_key, create_group_conversation
+    from app.schemas.chat import CreateGroupConversationRequest
+
+    ws_id = uuid4()
+    me_id = str(uuid4())
+    alice_id = str(uuid4())
+    bob_id = str(uuid4())
+    barrier = threading.Barrier(6)
+
+    db = _DmTestDB(
+        {
+            "workspace_members": [
+                {"workspace_id": str(ws_id), "user_id": me_id, "role": "member"},
+                {"workspace_id": str(ws_id), "user_id": alice_id, "role": "member"},
+                {"workspace_id": str(ws_id), "user_id": bob_id, "role": "member"},
+            ],
+            "profiles": [
+                {"id": me_id, "display_name": "Krish", "email": "krish@example.com"},
+                {"id": alice_id, "display_name": "Alice", "email": "alice@example.com"},
+                {"id": bob_id, "display_name": "Bob", "email": "bob@example.com"},
+            ],
+            "conversations": [],
+            "conversation_members": [],
+        },
+        rpc_barrier=barrier,
+    )
+
+    mock_user = CurrentUser(id=me_id, email="krish@example.com")
+    payloads = [
+        CreateGroupConversationRequest(participant_ids=[UUID(alice_id), UUID(bob_id)], name="Sync Alpha"),
+        CreateGroupConversationRequest(participant_ids=[UUID(bob_id), UUID(alice_id)], name="Sync Beta"),
+        CreateGroupConversationRequest(participant_ids=[UUID(alice_id), UUID(bob_id)], name=None),
+        CreateGroupConversationRequest(participant_ids=[UUID(bob_id), UUID(alice_id)], name="Sync Gamma"),
+        CreateGroupConversationRequest(participant_ids=[UUID(alice_id), UUID(bob_id), UUID(alice_id)], name="Sync Delta"),
+        CreateGroupConversationRequest(participant_ids=[UUID(bob_id), UUID(alice_id), UUID(me_id)], name="Sync Epsilon"),
+    ]
+
+    with patch("app.api.chat.get_supabase_client", return_value=db), patch(
+        "app.api.chat.require_role", return_value="member"
+    ):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+            futures = [
+                executor.submit(create_group_conversation, ws_id, p, mock_user)
+                for p in payloads
+            ]
+            results = [f.result(timeout=10) for f in futures]
+
+    returned_ids = {str(r.id) for r in results}
+    assert len(returned_ids) == 1
+    assert len(db.tables["conversations"]) == 1
+    expected_key = _canonical_group_participant_key([me_id, alice_id, bob_id])
+    assert db.tables["conversations"][0]["participant_key"] == expected_key
+    assert len(db.tables["conversation_members"]) == 3
+
+
+def test_group_dm_membership_failure_rolls_back_atomically():
+    """If inserting any participant into conversation_members fails, no partial conversation or member row remains."""
+    ws_id = str(uuid4())
+    me_id = str(uuid4())
+    alice_id = str(uuid4())
+    bob_id = str(uuid4())
+
+    db = _DmTestDB(
+        {
+            "workspace_members": [
+                {"workspace_id": ws_id, "user_id": me_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": alice_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": bob_id, "role": "member"},
+            ],
+            "profiles": [
+                {"id": me_id, "display_name": "Krish", "email": "krish@example.com"},
+                {"id": alice_id, "display_name": "Alice", "email": "alice@example.com"},
+                {"id": bob_id, "display_name": "Bob", "email": "bob@example.com"},
+            ],
+            "conversations": [],
+            "conversation_members": [],
+        },
+        fail_on_member_user_id=bob_id,
+    )
+
+    mock_user = CurrentUser(id=me_id, email="krish@example.com")
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    try:
+        with patch("app.api.chat.get_supabase_client", return_value=db), patch(
+            "app.api.chat.require_role", return_value="member"
+        ):
+            res = client.post(
+                f"/api/chat/workspaces/{ws_id}/group-conversations",
+                json={"participant_ids": [alice_id, bob_id], "name": "Rollback Check"},
+            )
+            assert res.status_code == 500
+            assert db.tables["conversations"] == []
+            assert db.tables["conversation_members"] == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_group_dm_custom_names_do_not_affect_participant_set_deduplication():
+    """Custom display name is stored on topic cleanly and never determines participant-set deduplication identity."""
+    ws_id = str(uuid4())
+    me_id = str(uuid4())
+    alice_id = str(uuid4())
+    bob_id = str(uuid4())
+
+    db = _DmTestDB(
+        {
+            "workspace_members": [
+                {"workspace_id": ws_id, "user_id": me_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": alice_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": bob_id, "role": "member"},
+            ],
+            "profiles": [
+                {"id": me_id, "display_name": "Krish", "email": "krish@example.com"},
+                {"id": alice_id, "display_name": "Alice", "email": "alice@example.com"},
+                {"id": bob_id, "display_name": "Bob", "email": "bob@example.com"},
+            ],
+            "conversations": [],
+            "conversation_members": [],
+        }
+    )
+
+    mock_user = CurrentUser(id=me_id, email="krish@example.com")
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    try:
+        with patch("app.api.chat.get_supabase_client", return_value=db), patch(
+            "app.api.chat.require_role", return_value="member"
+        ):
+            r1 = client.post(
+                f"/api/chat/workspaces/{ws_id}/group-conversations",
+                json={"participant_ids": [alice_id, bob_id], "name": "Sprint Planning"},
+            )
+            assert r1.status_code == 201
+            b1 = r1.json()
+            assert b1["name"] == "Sprint Planning"
+
+            # Reordered participants + different custom name -> still returns the exact same group DM
+            r2 = client.post(
+                f"/api/chat/workspaces/{ws_id}/group-conversations",
+                json={"participant_ids": [bob_id, alice_id], "name": "Completely Different Title"},
+            )
+            assert r2.status_code == 201
+            b2 = r2.json()
+            assert b2["id"] == b1["id"]
+            assert b2["name"] == "Sprint Planning"
+
+            # Empty/None custom name -> still deduplicates cleanly to the same group
+            r3 = client.post(
+                f"/api/chat/workspaces/{ws_id}/group-conversations",
+                json={"participant_ids": [bob_id, alice_id]},
+            )
+            assert r3.status_code == 201
+            assert r3.json()["id"] == b1["id"]
+            assert len(db.tables["conversations"]) == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_group_dm_missing_migration_returns_503():
+    """If the DB RPC migration is missing, return 503 instead of falling back to non-atomic writes."""
+    ws_id = str(uuid4())
+    me_id = str(uuid4())
+    alice_id = str(uuid4())
+    bob_id = str(uuid4())
+
+    db = _DmTestDB(
+        {
+            "workspace_members": [
+                {"workspace_id": ws_id, "user_id": me_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": alice_id, "role": "member"},
+                {"workspace_id": ws_id, "user_id": bob_id, "role": "member"},
+            ],
+            "conversations": [],
+            "conversation_members": [],
+        }
+    )
+
+    def _missing_rpc(name, _params):
+        raise RuntimeError(f"Could not find the function public.{name} (PGRST202)")
+
+    db.rpc = _missing_rpc  # type: ignore[method-assign]
+
+    mock_user = CurrentUser(id=me_id, email="krish@example.com")
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    try:
+        with patch("app.api.chat.get_supabase_client", return_value=db), patch(
+            "app.api.chat.require_role", return_value="member"
+        ):
+            res = client.post(
+                f"/api/chat/workspaces/{ws_id}/group-conversations",
+                json={"participant_ids": [alice_id, bob_id], "name": "Test"},
+            )
+            assert res.status_code == 503
+            assert db.tables["conversations"] == []
+            assert db.tables["conversation_members"] == []
+    finally:
+        app.dependency_overrides.clear()

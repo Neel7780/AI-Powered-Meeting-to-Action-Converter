@@ -38,7 +38,7 @@ export default function NewDmModal({ isOpen, onClose }: NewDmModalProps) {
     openDM,
     createGroupConversation,
     setActiveConversationId,
-    refreshConversations,
+    refreshMembers,
   } = useChat();
 
   const [query, setQuery] = useState('');
@@ -48,15 +48,19 @@ export default function NewDmModal({ isOpen, onClose }: NewDmModalProps) {
   const [error, setError] = useState('');
   const [failedAvatars, setFailedAvatars] = useState<Record<string, boolean>>({});
 
-  // Reset picker selections whenever modal closes or the active workspace changes
-  // so member selections never leak across workspaces.
+  // Reset picker selections and fetch authoritative workspace members whenever modal opens
+  // or the active workspace changes so member search never relies on stale data.
   useEffect(() => {
     setQuery('');
     setSelectedUserIds([]);
     setGroupName('');
     setError('');
     setIsSubmitting(false);
-  }, [isOpen, currentWorkspace?.id]);
+    setFailedAvatars({});
+    if (isOpen && currentWorkspace?.id) {
+      void refreshMembers();
+    }
+  }, [isOpen, currentWorkspace?.id, refreshMembers]);
 
   const eligibleMembers = useMemo(
     () => filterWorkspaceMembersForDm(workspaceMembers, user?.id, ''),
@@ -101,7 +105,7 @@ export default function NewDmModal({ isOpen, onClose }: NewDmModalProps) {
     if (selectedUserIds.length === 0) return;
 
     // Avoid creating duplicate group conversations if an exact-participant group DM exists
-    if (isGroup && existingGroupDm && !groupName.trim()) {
+    if (isGroup && existingGroupDm) {
       handleOpenExisting(existingGroupDm.id);
       return;
     }
@@ -131,7 +135,7 @@ export default function NewDmModal({ isOpen, onClose }: NewDmModalProps) {
   };
 
   const primaryActionLabel = isGroup
-    ? existingGroupDm && !groupName.trim()
+    ? existingGroupDm
       ? 'Open Existing Group'
       : `Create Group (${selectedUserIds.length})`
     : existingSingleDm
@@ -184,7 +188,7 @@ export default function NewDmModal({ isOpen, onClose }: NewDmModalProps) {
             {membersError && !error && (
               <button
                 type="button"
-                onClick={() => void refreshConversations()}
+                onClick={() => void refreshMembers()}
                 className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-black transition-colors hover:bg-neutral-200"
               >
                 <RefreshCw className="size-3" />
@@ -256,7 +260,7 @@ export default function NewDmModal({ isOpen, onClose }: NewDmModalProps) {
       )}
 
       {/* Member Search */}
-      <div className="mt-3 flex items-center rounded-md border border-white/10 bg-[#060608] px-3 py-2 transition-colors focus-within:border-white/30 focus-within:ring-1 focus-within:ring-white/15">
+      <div className="chat-input-shell mt-3 flex items-center rounded-md border px-3 py-2 transition-colors">
         <Search className="size-4 shrink-0 text-neutral-500" />
         <input
           type="text"
@@ -328,8 +332,8 @@ export default function NewDmModal({ isOpen, onClose }: NewDmModalProps) {
                 onClick={() => toggleSelectUser(member.id)}
                 className={`flex w-full items-center justify-between gap-3 rounded-lg border p-2.5 text-left transition-colors ${
                   isSelected
-                    ? 'border-white/20 bg-white/[0.08] text-white'
-                    : 'border-transparent text-neutral-300 hover:border-white/[0.08] hover:bg-white/[0.04]'
+                    ? 'chat-row-active'
+                    : 'chat-row-idle text-neutral-300'
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-3">
@@ -344,13 +348,13 @@ export default function NewDmModal({ isOpen, onClose }: NewDmModalProps) {
                         }
                       />
                     ) : (
-                      <div className="flex size-9 items-center justify-center rounded-lg border border-white/10 bg-[#14141a] text-xs font-semibold text-white">
+                      <div className="chat-avatar-fallback flex size-9 items-center justify-center rounded-lg border text-xs font-semibold">
                         {member.display_name?.charAt(0).toUpperCase() || 'U'}
                       </div>
                     )}
                     {isOnline && (
                       <span
-                        className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border border-[#0b0b0e] bg-emerald-400"
+                        className="dashboard-avatar-dot absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border border-[#0b0b0e] bg-emerald-400"
                         title="Online"
                       />
                     )}
