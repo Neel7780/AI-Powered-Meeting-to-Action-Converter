@@ -13,7 +13,6 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from postgrest.exceptions import APIError
 
-from app.api.meetings import _check_private_meeting_access
 from app.core.deps import (
     ORGANISER_ROLES,
     CurrentUser,
@@ -60,7 +59,6 @@ def approve_items(
     workspace_id = meeting["workspace_id"]
 
     client = get_supabase_client()
-    _check_private_meeting_access(client, meeting, user)
     requested_ids = [str(item.id) for item in payload.items]
     if len(set(requested_ids)) != len(requested_ids):
         raise HTTPException(422, "Each action can only be approved once per request.")
@@ -171,8 +169,7 @@ def approve_items(
             )
             for row in rows:
                 if row["meeting_id"] != str(meeting_id):
-                    other_meeting = require_meeting_role(UUID(row["meeting_id"]), ORGANISER_ROLES, user)
-                    _check_private_meeting_access(client, other_meeting, user)
+                    require_meeting_role(UUID(row["meeting_id"]), ORGANISER_ROLES, user)
                 prerequisite_tasks[row[field]] = row["id"]
         if any(ref not in prerequisite_tasks for ref in external_ids):
             raise HTTPException(409, "Approve the prerequisite action first or include it in this approval.")

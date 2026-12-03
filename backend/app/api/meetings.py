@@ -19,6 +19,7 @@ from app.core.deps import (
     ORGANISER_ROLES,
     WORKSPACE_ROLES,
     CurrentUser,
+    check_private_meeting_access as _check_private_meeting_access,
     get_current_user,
     require_meeting_role,
     require_role,
@@ -213,24 +214,6 @@ def _create_meeting(
         ) from exc
 
     return MeetingResponse(**created_meeting)
-
-
-def _check_private_meeting_access(db, meeting: dict, user: CurrentUser) -> None:
-    """Match the meeting SELECT policy for service-role reads."""
-    uid = str(user.id)
-    if meeting.get("visibility") != "private" or meeting.get("organiser_id") == uid:
-        return
-    if db is None:
-        db = get_supabase_client()
-    mid = str(meeting["id"])
-    participants = db.table("meeting_participants").select("id").eq("meeting_id", mid) \
-        .eq("user_id", uid).limit(1).execute()
-    if participants.data:
-        return
-    assignments = db.table("task_assignees").select("task_id, tasks!inner(meeting_id)") \
-        .eq("user_id", uid).eq("tasks.meeting_id", mid).limit(1).execute()
-    if not assignments.data:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found")
 
 
 @router.post(
@@ -771,7 +754,6 @@ def get_meeting_summary(
     meeting = require_meeting_role(meeting_id, WORKSPACE_ROLES, user)
     mid = str(meeting_id)
     client = get_supabase_client()
-    _check_private_meeting_access(client, meeting, user)
 
     if not meeting.get("ai_processing", True):
         raise HTTPException(
@@ -816,7 +798,6 @@ def get_meeting_chapters(
     meeting = require_meeting_role(meeting_id, WORKSPACE_ROLES, user)
     mid = str(meeting_id)
     client = get_supabase_client()
-    _check_private_meeting_access(client, meeting, user)
 
     if not meeting.get("ai_processing", True):
         raise HTTPException(
@@ -1185,7 +1166,6 @@ def create_manual_task(
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
     workspace_id = meeting["workspace_id"]
     client = get_supabase_client()
-    _check_private_meeting_access(client, meeting, user)
 
     is_agent = payload.execution_type == "agent"
     if is_agent and not meeting.get("ai_processing"):
@@ -1473,7 +1453,6 @@ def delete_meeting_task(
     """Delete a manual task associated with this meeting. Organiser or admin only."""
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
     client = get_supabase_client()
-    _check_private_meeting_access(client, meeting, user)
 
     # 1. Fetch task to verify existence, meeting scoping, and manual origin
     t_resp = (

@@ -134,3 +134,11 @@ When setting up a new Supabase project for this backend, you must manually confi
 
 Setup, migration, access-control behavior, local development and verification are documented in
 [the GitHub integration guide](../doc/github_integration.md).
+
+### Deployment dependencies
+
+Render installs the packages in `requirements.txt` with the Linux x86_64 Python 3.11
+constraints in `requirements-linux-py311.lock`. Update those constraints when changing a
+deployment dependency and run the dependency audit in CI. The diarization worker uses its
+own constraints for the CPU deployment. The audit checks the upstream versions of the
+PyTorch CPU wheels because their local version suffixes are specific to the wheel index.

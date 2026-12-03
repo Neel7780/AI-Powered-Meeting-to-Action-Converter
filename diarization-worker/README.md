@@ -37,7 +37,7 @@ single biggest accuracy boost for diarization. The worker outputs anonymous labe
    ```bash
    git clone https://huggingface.co/spaces/<you>/<space>
    cd <space> && git rm -q index.html style.css
-   cp ../diarization-worker/{README.md,app.py,requirements.txt,packages.txt} .
+   cp ../diarization-worker/{README.md,app.py,requirements.txt,requirements-linux-py311.lock,packages.txt} .
    git add . && git commit -m "ActionPulse diarization worker" && git push
    ```
    When git asks for a password, use a Hugging Face token with **write** access.
