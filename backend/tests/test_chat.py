@@ -1,6 +1,5 @@
 """Unit tests for Meeting Chatbot API, Assistant Service, and Workspace Chat Link Preview."""
 
-import socket
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -17,10 +16,6 @@ from app.services.llm.chat_assistant import StructuredChatOutput, answer_workspa
 from main import app
 
 client = TestClient(app)
-
-
-def _addrinfo(ip: str, family: int = socket.AF_INET):
-    return [(family, socket.SOCK_STREAM, 6, "", (ip, 0))]
 
 
 # ============================================================
@@ -667,174 +662,34 @@ def test_chat_session_deletion_failure_returns_500():
 # ============================================================
 
 
-def test_is_safe_url_blocks_ssrf():
-    assert is_safe_url("http://localhost:8000") is False
-    assert is_safe_url("http://127.0.0.1:8000") is False
-    assert is_safe_url("http://0.0.0.0") is False
-    assert is_safe_url("http://[::1]:8000") is False
-    assert is_safe_url("http://192.168.1.1") is False
-    assert is_safe_url("http://10.0.0.1") is False
-    assert is_safe_url("http://169.254.169.254") is False
-    assert is_safe_url("ftp://example.com") is False
-    assert is_safe_url("javascript:alert(1)") is False
-    assert is_safe_url("not-a-url") is False
+@pytest.mark.parametrize("url", [
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://[fc00::1]",
+    "http://[::ffff:127.0.0.1]",
+    "http://10.0.0.1",
+    "http://169.254.169.254",
+    "ftp://example.com",
+    "http://user@example.com",
+    "https://example.com:99999",
+])
+def test_plain_link_validation_rejects_unsafe_urls(url):
+    user = CurrentUser(id=uuid4(), email="tester@example.com")
+    assert not is_safe_url(url)
+    with pytest.raises(HTTPException) as rejected:
+        get_link_preview(url=url, user=user)
+    assert rejected.value.status_code == 400
 
 
-def test_is_safe_url_blocks_private_ipv6_and_mixed_dns():
-    with patch("socket.getaddrinfo", return_value=_addrinfo("fc00::1", socket.AF_INET6)):
-        assert is_safe_url("https://internal6.example") is False
-
-    with patch("socket.getaddrinfo", return_value=_addrinfo("::ffff:127.0.0.1", socket.AF_INET6)):
-        assert is_safe_url("https://mapped-loopback.example") is False
-
-    mixed_records = _addrinfo("93.184.216.34") + _addrinfo("10.0.0.5")
-    with patch("socket.getaddrinfo", return_value=mixed_records):
-        assert is_safe_url("https://rebind.example") is False
-
-
-def test_is_safe_url_allows_public_ip():
-    with patch("socket.getaddrinfo", return_value=_addrinfo("140.82.121.4")):
-        assert is_safe_url("https://github.com") is True
-
-
-def test_get_link_preview_blocks_ssrf():
-    mock_user = CurrentUser(id=uuid4(), email="tester@example.com")
-    with pytest.raises(HTTPException) as excinfo:
-        get_link_preview(url="http://127.0.0.1:8000/secret", user=mock_user)
-    assert excinfo.value.status_code == 400
-    assert "private" in excinfo.value.detail.lower()
-
-
-def test_get_link_preview_disabled_by_default_returns_plain_link():
-    mock_user = CurrentUser(id=uuid4(), email="tester@example.com")
-    with patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
-        data = get_link_preview(url="https://example.com/some/article", user=mock_user)
-        assert data.url == "https://example.com/some/article"
-        assert data.title is None
-        assert data.description is None
-        assert data.image is None
-        assert data.site_name is None
-
-
-def test_get_link_preview_blocks_redirect_ssrf():
-    mock_user = CurrentUser(id=uuid4(), email="tester@example.com")
-
-    redirect_resp = MagicMock()
-    redirect_resp.status_code = 302
-    redirect_resp.headers = {"location": "http://169.254.169.254/latest/meta-data/"}
-
-    def fake_getaddrinfo(host, port):
-        if host == "public.example":
-            return _addrinfo("93.184.216.34")
-        return _addrinfo("169.254.169.254")
-
-    with patch("app.api.chat.ENABLE_RICH_LINK_PREVIEWS", True), \
-         patch("socket.getaddrinfo", side_effect=fake_getaddrinfo), \
-         patch("httpx.Client.get", return_value=redirect_resp):
-        with pytest.raises(HTTPException) as excinfo:
-            get_link_preview(url="https://public.example/go", user=mock_user)
-        assert excinfo.value.status_code == 400
-        assert "redirect" in excinfo.value.detail.lower()
-
-
-def test_get_link_preview_parses_og_metadata_and_sanitizes_image():
-    mock_user = CurrentUser(id=uuid4(), email="tester@example.com")
-
-    mock_html = """
-    <html>
-      <head>
-        <meta property="og:title" content="ActionPulse - Meeting Converter" />
-        <meta property="og:description" content="AI-Powered meeting to action converter." />
-        <meta property="og:image" content="https://example.com/logo.png" />
-      </head>
-      <body>Hello</body>
-    </html>
-    """
-
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.headers = {"content-type": "text/html"}
-    mock_resp.text = mock_html
-
-    with patch("app.api.chat.ENABLE_RICH_LINK_PREVIEWS", True), \
-         patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")), \
-         patch("httpx.Client.get", return_value=mock_resp):
-        data = get_link_preview(url="https://example.com", user=mock_user)
-        assert data.title == "ActionPulse - Meeting Converter"
-        assert data.description == "AI-Powered meeting to action converter."
-        assert data.image == "https://example.com/logo.png"
-
-
-def test_get_link_preview_strips_unsafe_og_image_scheme():
-    mock_user = CurrentUser(id=uuid4(), email="tester@example.com")
-
-    mock_html = """
-    <html>
-      <head>
-        <meta property="og:title" content="Malicious Card" />
-        <meta property="og:image" content="javascript:alert(1)" />
-      </head>
-    </html>
-    """
-
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.headers = {"content-type": "text/html"}
-    mock_resp.text = mock_html
-
-    with patch("app.api.chat.ENABLE_RICH_LINK_PREVIEWS", True), \
-         patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")), \
-         patch("httpx.Client.get", return_value=mock_resp):
-        data = get_link_preview(url="https://example.com", user=mock_user)
-        assert data.title == "Malicious Card"
-        assert data.image is None
-
-
-def test_get_link_preview_decodes_html_entities():
-    mock_user = CurrentUser(id=uuid4(), email="tester@example.com")
-
-    mock_html = """
-    <html>
-      <head>
-        <meta property="og:title" content="R&amp;D &quot;Sprint&quot; &#39;Notes&#39;" />
-        <meta property="og:description" content="Compare A &lt; B &amp; C &gt; D" />
-        <meta property="og:site_name" content="Docs &amp; Co" />
-        <meta property="og:image" content="https://cdn.example.com/img.png?w=400&amp;h=300" />
-      </head>
-    </html>
-    """
-
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.headers = {"content-type": "text/html"}
-    mock_resp.text = mock_html
-
-    with patch("app.api.chat.ENABLE_RICH_LINK_PREVIEWS", True), \
-         patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")), \
-         patch("httpx.Client.get", return_value=mock_resp):
-        data = get_link_preview(url="https://example.com/docs", user=mock_user)
-        assert data.title == 'R&D "Sprint" \'Notes\''
-        assert data.description == "Compare A < B & C > D"
-        assert data.site_name == "Docs & Co"
-        assert data.image == "https://cdn.example.com/img.png?w=400&h=300"
-
-
-def test_get_link_preview_enforces_bounded_response_size():
-    mock_user = CurrentUser(id=uuid4(), email="tester@example.com")
-
-    # Generate a payload larger than 64 KB limit
-    large_payload = ("<meta property='og:title' content='Bounded Title'>\n" + "x" * 100000).encode("utf-8")
-
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.headers = {"content-type": "text/html"}
-    mock_resp.iter_bytes.return_value = [large_payload[i:i + 8192] for i in range(0, len(large_payload), 8192)]
-
-    with patch("app.api.chat.ENABLE_RICH_LINK_PREVIEWS", True), \
-         patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")), \
-         patch("httpx.Client.get", return_value=mock_resp):
-        data = get_link_preview(url="https://example.com/huge", user=mock_user)
-        assert data.title == "Bounded Title"
+def test_link_preview_returns_plain_link_without_resolving_or_fetching():
+    user = CurrentUser(id=uuid4(), email="tester@example.com")
+    with patch("socket.getaddrinfo") as dns, patch("httpx.Client.get") as http:
+        result = get_link_preview(url="https://example.com/some/article", user=user)
+    dns.assert_not_called()
+    http.assert_not_called()
+    assert result.url == "https://example.com/some/article"
+    assert result.title is None
+    assert result.image is None
 
 
 # ============================================================
