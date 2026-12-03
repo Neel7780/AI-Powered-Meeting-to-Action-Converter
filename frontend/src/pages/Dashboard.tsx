@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, Building2, KeyRound, LoaderCircle } from "lucide-react";
 
 import Navbar from "../components/layout/Navbar";
-import Sidebar from "../components/layout/Sidebar";
+import Sidebar, { useSidebarCollapsed } from "../components/layout/Sidebar";
 import AddMemberModal from "../components/workspace/AddMemberModal";
 import CreateWorkspaceModal from "../components/workspace/CreateWorkspaceModal";
 import JoinWorkspaceModal from "../components/workspace/JoinWorkspaceModal";
@@ -96,6 +96,7 @@ export default function Dashboard() {
   const [showCreateWorkspace, setShowCreateWorkspace] = useState(false);
   const [showJoinWorkspace, setShowJoinWorkspace] = useState(false);
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
+  const { collapsed: sidebarCollapsed, toggleCollapsed: toggleSidebar } = useSidebarCollapsed();
   const [latestMeeting, setLatestMeeting] = useState<{ id: string; title: string } | null>(null);
 
   const isAdmin = canAdministerWorkspace(currentRole);
@@ -139,8 +140,12 @@ export default function Dashboard() {
   const content = (
     <div className="app-canvas flex min-h-screen text-white" data-dashboard-theme={light ? "light" : "dark"}>
       {/* Desktop Sidebar */}
-      <aside className="sticky top-0 hidden h-dvh w-[236px] shrink-0 border-r border-white/[0.06] lg:block">
-        <Sidebar />
+      <aside
+        className={`sticky top-0 hidden h-dvh shrink-0 border-r border-white/[0.06] transition-[width] duration-200 lg:block ${
+          sidebarCollapsed ? "w-[68px]" : "w-[236px]"
+        }`}
+      >
+        <Sidebar collapsed={sidebarCollapsed} onToggleCollapse={toggleSidebar} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">

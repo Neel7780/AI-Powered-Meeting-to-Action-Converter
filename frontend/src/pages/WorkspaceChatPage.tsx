@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Loader2, MessageSquare } from 'lucide-react';
 import Navbar from '../components/layout/Navbar';
-import Sidebar from '../components/layout/Sidebar';
+import Sidebar, { useSidebarCollapsed } from '../components/layout/Sidebar';
 import { ChatProvider, useChat } from '../context/ChatContext';
 import { useAuth } from '../context/AuthContext';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -263,12 +263,17 @@ export default function WorkspaceChatPage() {
   const { currentWorkspace } = useWorkspace();
   const chatScope = `${user?.id ?? ''}/${currentWorkspace?.id ?? ''}`;
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
+  const { collapsed: sidebarCollapsed, toggleCollapsed: toggleSidebar } = useSidebarCollapsed();
 
   return (
     <div className="app-canvas flex h-screen overflow-hidden text-white">
       {/* Main App Desktop Sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r border-white/[0.06] lg:block">
-        <Sidebar />
+      <aside
+        className={`sticky top-0 hidden h-screen shrink-0 border-r border-white/[0.06] transition-[width] duration-200 lg:block ${
+          sidebarCollapsed ? 'w-[68px]' : 'w-64'
+        }`}
+      >
+        <Sidebar collapsed={sidebarCollapsed} onToggleCollapse={toggleSidebar} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
