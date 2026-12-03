@@ -240,6 +240,8 @@ begin
 end;
 $$;
 
+revoke execute on function private.handle_chat_message_mentions() from public, anon, authenticated;
+
 drop trigger if exists messages_create_mention_notifications on public.messages;
 create trigger messages_create_mention_notifications
   after insert on public.messages
