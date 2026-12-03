@@ -141,6 +141,7 @@ def run_refinement(meeting_id: UUID | str, feedback: str) -> int:
         roster_names=roster_names,
         timezone=meeting["timezone"],
         meeting_starts_at=starts_at,
+        allow_owner_override=True,
     )
 
     # Atomic update: drop only needs_review items, leave approved and rejected intact

@@ -27,6 +27,15 @@ globalThis.runActionPulseMeeting = (provider) => {
     return [...document.querySelectorAll(selector)].find((node) => node.getClientRects().length > 0);
   }
 
+  function visibleCaptions() {
+    const selectors = Array.isArray(provider.captions) ? provider.captions : [provider.captions];
+    for (const selector of selectors) {
+      const captions = visible(selector);
+      if (captions) return captions;
+    }
+    return null;
+  }
+
   async function getPanel() {
     if (!panel) {
       const host = document.createElement("div");
@@ -163,7 +172,7 @@ globalThis.runActionPulseMeeting = (provider) => {
       const confirm = button("Start capture", async () => {
         const workspace = select ? offer.workspaces.find((item) => item.id === select.value) : offer.workspaces[0];
         if (!workspace || !checkbox.checked) return;
-        preCaptureContainer = visible(provider.captions);
+        preCaptureContainer = visibleCaptions();
         confirm.disabled = true;
         checkbox.disabled = true;
         if (select) select.disabled = true;
@@ -230,10 +239,16 @@ globalThis.runActionPulseMeeting = (provider) => {
       const speaker = String(entry.speaker || "Speaker").replace(/\s+/g, " ").trim();
       const text = String(entry.text || "").replace(/\s+/g, " ").trim();
       if (text.length < 2 || provider.ignore?.(text, speaker)) continue;
-      const key = speaker + "\n" + text;
-      if (captionSnapshots.get(entry.element) === key) continue;
-      captionSnapshots.set(entry.element, key);
-      if (!prime) pendingCues.push({ id: state.id, speaker, text });
+      const previous = captionSnapshots.get(entry.element);
+      if (previous?.speaker === speaker && previous.text === text) continue;
+      const cueId = previous?.cueId || crypto.randomUUID();
+      captionSnapshots.set(entry.element, { cueId, speaker, text });
+      // A speaker label can render after the words. Don't send a pre-consent line on a label-only update.
+      if (!prime && !(previous?.primed && previous.text === text)) {
+        pendingCues.push({ id: state.id, cueId: provider.trackCaptionTurns ? cueId : undefined, speaker, text });
+      } else {
+        captionSnapshots.get(entry.element).primed = true;
+      }
     }
     void flushCues();
   }
@@ -246,7 +261,7 @@ globalThis.runActionPulseMeeting = (provider) => {
 
   function watchCaptions() {
     if (state?.phase !== "capturing") return;
-    const captions = visible(provider.captions);
+    const captions = visibleCaptions();
     if (captions === container) return;
     const firstAttachment = captionSnapshots === null;
     stopCaptions();
@@ -254,7 +269,10 @@ globalThis.runActionPulseMeeting = (provider) => {
     container = captions;
     captionSnapshots ||= new WeakMap();
     observer = new MutationObserver(() => collectCaptions());
-    observer.observe(container, { childList: true, subtree: true, characterData: true });
+    observer.observe(container, {
+      childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ["data-sender-name"],
+    });
     // Captions that are already on screen when consent is given belong to the prior conversation.
     collectCaptions(firstAttachment && !state.cueCount && captions === preCaptureContainer);
   }
@@ -297,7 +315,7 @@ globalThis.runActionPulseMeeting = (provider) => {
       missingSince = 0;
       if (state?.phase === "capturing") watchCaptions();
       else {
-        preCaptureContainer = visible(provider.captions);
+        preCaptureContainer = visibleCaptions();
       }
     }
   }

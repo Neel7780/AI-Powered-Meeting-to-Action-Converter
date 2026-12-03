@@ -97,7 +97,8 @@ export function MeetingTranscript({ meeting, canManage, timestamp, excerpt, onBa
   const chapters = chapterResource.data?.chapters;
   const canUpload = canManage && ['draft', 'failed'].includes(meeting.status) && !transcriptId;
   const canExtract = canManage && meeting.ai_processing && !!transcriptId && !meeting.needsSpeakers
-    && ['draft', 'failed'].includes(meeting.status);
+    && (['draft', 'failed'].includes(meeting.status)
+      || (meeting.status === 'ready' && !meeting.extracted_items.some((item) => item.type === 'action')));
 
   useEffect(() => {
     if (!transcriptId) return;

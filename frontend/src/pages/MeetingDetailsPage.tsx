@@ -37,7 +37,7 @@ function MeetingWorkspace({ data, reload, userId }: { data: MeetingData; reload:
   const returnTo = typeof state?.meetingsReturnTo === 'string' && state.meetingsReturnTo.startsWith('/meetings?')
     ? state.meetingsReturnTo : '/meetings';
   const [initialTab] = useState<Tab>(
-    role === 'organiser' && (
+    canReview && (
       (!meeting.ai_processing) ||
       (meeting.pending && meeting.ai_processing && !meeting.needsSpeakers)
     ) ? 'review' : 'overview'
@@ -200,6 +200,12 @@ function MeetingWorkspace({ data, reload, userId }: { data: MeetingData; reload:
       )}
       {(tab === 'review' || reviewOpened) && canReview && !processing && (
         <div hidden={tab !== 'review'}>
+          {transcriptId && meeting.status === 'failed' && meeting.ai_processing && (
+            <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/25 p-4 text-sm">
+              Action extraction could not finish.
+              <Button variant="outline" size="sm" onClick={() => setTab('transcript')}>Open transcript to retry</Button>
+            </div>
+          )}
           <MeetingReview meetingId={meeting.id} workspaceId={meeting.workspace_id} aiProcessing={meeting.ai_processing} onChanged={reload}
             onOpenSource={(itemId) => setSearchParams({ tab: 'transcript', suggestion: itemId }, { state })} />
         </div>
