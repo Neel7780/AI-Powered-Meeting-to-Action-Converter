@@ -48,7 +48,7 @@ export async function postApi(path: string, body: unknown): Promise<any> {
   } else if (typeof data.message === 'string') {
     detailMsg = data.message;
   }
-  if (!res.ok) throw new Error(detailMsg);
+  if (!res.ok) throw Object.assign(new Error(detailMsg), { status: res.status });
   return data;
 }
 
@@ -537,7 +537,8 @@ export const reviewApi = {
                 transcript_id: seg.transcript_id,
                 meeting_id: meetingId,
                 segment_index: seg.segment_index,
-                speaker_name: seg.speaker_name || 'Speaker',
+                speaker_name: !seg.speaker_name?.trim() || /^speaker$/i.test(seg.speaker_name.trim())
+                  ? 'Unknown speaker' : seg.speaker_name.trim(),
                 speaker_color: 'indigo',
                 start_ms: seg.start_ms,
                 end_ms: seg.end_ms,

@@ -113,6 +113,21 @@ function mergeOrAppendCue(cues, incomingCue) {
   const incomingTs = incomingCue?.timestamp || new Date().toISOString();
   const incomingMs = Date.parse(incomingTs);
   const cueId = incomingCue?.cueId;
+  let resolvedName = false;
+  if (cueId && speaker !== "Speaker" && incomingCue.nameResolved) {
+    const sameTurn = cues.filter((cue) => cue.cueId === cueId);
+    if (sameTurn.every((cue) => cue.speaker === "Speaker" || cue.speaker === speaker)) {
+      for (const cue of sameTurn) {
+        if (cue.speaker === "Speaker") {
+          cue.speaker = speaker;
+          resolvedName = true;
+        }
+      }
+    }
+    if (incomingCue.identityOnly && sameTurn.length) {
+      return resolvedName ? "updated_revision" : "duplicate_ignored";
+    }
+  }
 
   // A name can arrive after several other turns. Match label updates by turn and
   // unchanged text so the saved caption keeps its original timestamp.
@@ -123,7 +138,9 @@ function mergeOrAppendCue(cues, incomingCue) {
         saved.speaker = speaker;
         return "updated_revision";
       }
-      if (saved.speaker === speaker || speaker === "Speaker") return "duplicate_ignored";
+      if (saved.speaker === speaker || speaker === "Speaker") {
+        return resolvedName ? "updated_revision" : "duplicate_ignored";
+      }
     }
   }
 
@@ -161,13 +178,13 @@ function mergeOrAppendCue(cues, incomingCue) {
         targetCue.timestamp = incomingTs;
         return "updated_revision";
       }
-      return nameChanged ? "updated_revision" : "duplicate_ignored";
+      return nameChanged || resolvedName ? "updated_revision" : "duplicate_ignored";
     }
 
     // 2. Truncated stale prefix of what we already captured
     if (lcp === newWords.length && newWords.length < prevWords.length) {
       targetCue.speaker = speaker;
-      return nameChanged ? "updated_revision" : "duplicate_ignored";
+      return nameChanged || resolvedName ? "updated_revision" : "duplicate_ignored";
     }
 
     // 3. Progressive expansion or minor STT edit on the same ongoing utterance
@@ -191,7 +208,7 @@ function mergeOrAppendCue(cues, incomingCue) {
       if (k === 2 && overlapSlice.length < 10) continue;
       if (overlapSlice === newWords.slice(0, k).join(" ")) {
         const remainder = stripLeadingWords(text, k);
-        if (!remainder || remainder.length < 2) return "duplicate_ignored";
+        if (!remainder || remainder.length < 2) return resolvedName ? "updated_revision" : "duplicate_ignored";
         cues.push({ speaker, text: remainder, timestamp: incomingTs, cueId });
         return "stored_trimmed";
       }

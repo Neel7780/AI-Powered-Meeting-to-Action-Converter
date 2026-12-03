@@ -171,6 +171,10 @@ def test_extension_upload_meeting_success(mock_auth_user):
         "meetings": {"select": MagicMock(data=[{"status": "ready"}])},
         "extracted_items": {"select": MagicMock(data=[{"id": "i1"}], count=1)},
     })
+    route_table = mock_db.table.side_effect
+    transcript_segments = route_table("transcript_segments")
+    mock_db.table.side_effect = lambda name: transcript_segments if name == "transcript_segments" else route_table(name)
+    opening_cue = uuid4()
 
     payload = ExtensionMeetingUploadRequest(
         workspace_id=workspace_id,
@@ -180,6 +184,13 @@ def test_extension_upload_meeting_success(mock_auth_user):
         duration_minutes=20,
         segments=[
             ExtensionSegment(
+                cue_id=opening_cue,
+                text="Welcome to the client requirements",
+                start_ms=0,
+                end_ms=3500,
+            ),
+            ExtensionSegment(
+                cue_id=opening_cue,
                 speaker="Neel Khatri",
                 text="Welcome to the client requirements sync.",
                 start_ms=0,
@@ -213,6 +224,11 @@ def test_extension_upload_meeting_success(mock_auth_user):
         assert res.extracted_items_count == 1
         assert "review" in res.review_url
         assert mock_run.call_count == 1
+        [opening, self_caption, closing] = transcript_segments.insert.call_args.args[0]
+        assert opening["speaker_name"] == "Neel Khatri"
+        assert opening["text"] == "Welcome to the client requirements sync."
+        assert self_caption["speaker_name"] == "Madhav Chauhan"
+        assert closing["speaker_name"] == "Bharat Odedara"
 
 
 def test_extension_upload_empty_transcript_returns_422(mock_auth_user):

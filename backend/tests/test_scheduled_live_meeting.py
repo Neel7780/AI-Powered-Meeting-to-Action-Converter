@@ -135,12 +135,15 @@ def test_extension_capture_creates_once_and_uploads_to_the_reserved_meeting(worl
         return LLMExtraction(items=[
             LLMItem(
                 type="action", task="Review the launch checklist",
-                owner_name="Priya Nair", owner_confidence=0.95,
                 source_excerpt="I'll review the launch checklist.", confidence=0.99,
             ),
             LLMItem(
                 type="action", task="Publish the Q&A",
                 source_excerpt="Someone should publish the Q&A.", confidence=0.85,
+            ),
+            LLMItem(
+                type="action", task="Test the demo",
+                source_excerpt="I will test the demo.", confidence=0.94,
             ),
         ]), [LLMCall(100, 30, 15, "hash")]
 
@@ -152,7 +155,8 @@ def test_extension_capture_creates_once_and_uploads_to_the_reserved_meeting(worl
             {"speaker": "You", "text": "I'll review", "start_ms": 0, "end_ms": 2000},
             {"speaker": "Priya Nair", "text": "the launch checklist", "start_ms": 2000, "end_ms": 3000},
             {"speaker": "Aman Shah", "text": "Someone should publish the Q&A", "start_ms": 3500, "end_ms": 6500},
-            {"speaker": "Speaker", "text": "We can send it tomorrow.", "start_ms": 7000, "end_ms": 8500},
+            {"speaker": "Speaker", "text": "I will send it tomorrow.", "start_ms": 7000, "end_ms": 8500},
+            {"speaker": "Rahul", "text": "I will test the demo.", "start_ms": 9000, "end_ms": 10500},
         ],
     }
     for _ in range(2):
@@ -164,12 +168,25 @@ def test_extension_capture_creates_once_and_uploads_to_the_reserved_meeting(worl
     assert "Priya Nair: I'll review\nPriya Nair: the launch checklist" in transcript["canonical_text"]
     assert "Aman Shah: Someone should publish the Q&A" in transcript["canonical_text"]
     assert "Speaker:" in transcript["canonical_text"]
-    review, unassigned = sorted(world.db.rows("extracted_items", meeting_id=mid), key=lambda r: r["source_start_ms"])
+    review, unassigned, demo = sorted(
+        world.db.rows("extracted_items", meeting_id=mid), key=lambda row: row["source_start_ms"],
+    )
     assert review["source_excerpt"] == "I'll review the launch checklist"
     assert review["source_end_ms"] == 3000 and review["owner_user_id"] == world.priya
     assert unassigned["owner_user_id"] is None and unassigned["uncertainty_flag"]
-    assert all(item["review_status"] == "needs_review" for item in (review, unassigned))
+    assert demo["owner_user_id"] == world.rahul
+    assert all(item["review_status"] == "needs_review" for item in (review, unassigned, demo))
     assert not world.db.rows("tasks", meeting_id=mid)
+
+    # Publishing uses the saved owner without a manager choosing a member again.
+    response = world.post(f"/meetings/{mid}/approve", world.priya, json={
+        "items": [{"id": review["id"]}, {"id": demo["id"]}],
+    })
+    assert response.status_code == 200, response.text
+    tasks = {task["extracted_item_id"]: task["id"] for task in world.db.rows("tasks", meeting_id=mid)}
+    assignees = {row["task_id"]: row["user_id"] for row in world.db.rows("task_assignees")}
+    assert assignees == {tasks[review["id"]]: world.priya, tasks[demo["id"]]: world.rahul}
+
     progress = world.client.get(
         f"/api/meetings/automation/extension-capture/{mid}",
         headers={"Authorization": f"Bearer {world.priya}"},
