@@ -142,3 +142,25 @@ constraints in `requirements-linux-py311.lock`. Update those constraints when ch
 deployment dependency and run the dependency audit in CI. The diarization worker uses its
 own constraints for the CPU deployment. The audit checks the upstream versions of the
 PyTorch CPU wheels because their local version suffixes are specific to the wheel index.
+
+### Google Calendar credential cutover
+
+Configure `CALENDAR_TOKEN_ENCRYPTION_KEY` with a Fernet key and
+`CALENDAR_OAUTH_STATE_SECRET` with a separate random secret of at least 32 bytes
+in the Render service. The old backend reads `CALENDAR_ENCRYPTION_SECRET`.
+Leave its value in place while the old backend is running. The new variable can
+be provisioned independently.
+
+Before production rollout, verify the Google OAuth client ID, client secret,
+and authorized redirect URI against the target frontend. In staging, run the
+updated backend with both new secrets and apply the calendar credential
+migration. Reconnect a previously linked test account and verify it can fetch
+events.
+
+Schedule a maintenance window for the production cutover. Supabase migrations
+and Render deploys run independently after a merge. The migration disables
+legacy calendar connections while preserving their metadata. When the migration
+runs first, the database rejects writes in the old token format until the
+updated backend is running. Verify both deployments before asking users to
+reconnect. Check connection status and fetch events with a previously connected
+account before ending the window.

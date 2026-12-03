@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 import httpx
+from cryptography.fernet import Fernet, InvalidToken
 
 from app.core.config import settings
 from app.core.supabase import get_supabase_client
@@ -35,29 +36,43 @@ SCOPES = [
 ]
 
 
-def _get_encryption_key() -> bytes:
-    secret = (
-        settings.CALENDAR_ENCRYPTION_SECRET
-        or settings.SUPABASE_SERVICE_ROLE_KEY
-        or "actionpulse-zero-budget-secret"
-    )
-    return hashlib.sha256(secret.encode("utf-8")).digest()
+TOKEN_PREFIX = "v1:"
+
+
+class CalendarConfigurationError(ValueError):
+    """Calendar credentials or OAuth state signing are unavailable."""
+
+
+def _token_cipher() -> Fernet:
+    try:
+        return Fernet(settings.CALENDAR_TOKEN_ENCRYPTION_KEY.strip().encode("ascii"))
+    except ValueError as exc:
+        raise CalendarConfigurationError("Calendar token encryption requires a valid Fernet key.") from exc
+
+
+def _state_key() -> bytes:
+    key = settings.CALENDAR_OAUTH_STATE_SECRET.strip().encode("utf-8")
+    if len(key) < 32 or key == settings.CALENDAR_TOKEN_ENCRYPTION_KEY.strip().encode("utf-8"):
+        raise CalendarConfigurationError("Calendar OAuth state requires a separate secret of at least 32 bytes.")
+    return key
+
+
+def require_calendar_credentials() -> None:
+    _token_cipher()
+    _state_key()
 
 
 def encrypt_token(plain_token: str) -> str:
-    """Reversibly encrypt token using a derived SHA-256 key and XOR streaming."""
-    key = _get_encryption_key()
-    raw = plain_token.encode("utf-8")
-    encrypted = bytes([b ^ key[i % len(key)] for i, b in enumerate(raw)])
-    return base64.urlsafe_b64encode(encrypted).decode("ascii")
+    return TOKEN_PREFIX + _token_cipher().encrypt(plain_token.encode("utf-8")).decode("ascii")
 
 
 def decrypt_token(cipher_token: str) -> str:
-    """Decrypt a token previously encrypted with encrypt_token."""
-    key = _get_encryption_key()
-    encrypted = base64.urlsafe_b64decode(cipher_token.encode("ascii"))
-    decrypted = bytes([b ^ key[i % len(key)] for i, b in enumerate(encrypted)])
-    return decrypted.decode("utf-8")
+    if not cipher_token.startswith(TOKEN_PREFIX):
+        raise ValueError("Please reconnect your calendar.")
+    try:
+        return _token_cipher().decrypt(cipher_token[len(TOKEN_PREFIX):].encode("ascii")).decode("utf-8")
+    except (InvalidToken, UnicodeError) as exc:
+        raise ValueError("Please reconnect your calendar.") from exc
 
 
 def generate_oauth_state(user_id: UUID, workspace_id: UUID) -> str:
@@ -70,7 +85,7 @@ def generate_oauth_state(user_id: UUID, workspace_id: UUID) -> str:
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     encoded_payload = base64.urlsafe_b64encode(raw).decode("ascii")
     
-    key = _get_encryption_key()
+    key = _state_key()
     signature = hmac.new(key, encoded_payload.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{encoded_payload}.{signature}"
 
@@ -86,7 +101,7 @@ def verify_oauth_state(state: str, max_age_seconds: int = 900) -> tuple[UUID, UU
             raise ValueError("Malformed state parameter")
         
         encoded_payload, signature = parts
-        key = _get_encryption_key()
+        key = _state_key()
         expected_sig = hmac.new(key, encoded_payload.encode("ascii"), hashlib.sha256).hexdigest()
         
         if not hmac.compare_digest(signature, expected_sig):
@@ -95,13 +110,14 @@ def verify_oauth_state(state: str, max_age_seconds: int = 900) -> tuple[UUID, UU
         payload_bytes = base64.urlsafe_b64decode(encoded_payload.encode("ascii"))
         payload = json.loads(payload_bytes.decode("utf-8"))
         
-        if time.time() - payload.get("ts", 0) > max_age_seconds:
+        if not 0 <= time.time() - payload["ts"] <= max_age_seconds:
             raise ValueError("OAuth state expired (over 15 minutes old)")
         
         return UUID(payload["uid"]), UUID(payload["wid"])
-    except Exception as e:
-        logger.warning(f"Failed to verify OAuth state: {e}")
-        raise ValueError(f"Invalid state parameter: {e}") from e
+    except CalendarConfigurationError:
+        raise
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid or expired OAuth state.") from exc
 
 
 def get_google_auth_url(user_id: UUID, workspace_id: UUID, redirect_uri: Optional[str] = None) -> str:
@@ -134,7 +150,7 @@ async def exchange_google_code(code: str, redirect_uri: Optional[str] = None) ->
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(GOOGLE_TOKEN_URL, data=data)
         if resp.status_code != 200:
-            logger.error(f"Google token exchange failed ({resp.status_code}): {resp.text}")
+            logger.error("Google token exchange failed (%s)", resp.status_code)
             raise ValueError("Failed to exchange authorization code with Google")
         return resp.json()
 
@@ -163,7 +179,7 @@ async def refresh_google_access_token(encrypted_refresh_token: str) -> tuple[str
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(GOOGLE_TOKEN_URL, data=data)
         if resp.status_code != 200:
-            logger.error(f"Google token refresh failed: {resp.text}")
+            logger.error("Google token refresh failed (%s)", resp.status_code)
             raise ValueError("Unable to refresh Google access token. Please reconnect your calendar.")
         res = resp.json()
         access_token = res["access_token"]
@@ -188,7 +204,12 @@ async def get_valid_access_token(conn_row: dict[str, Any]) -> str:
             needs_refresh = True
 
     if not needs_refresh and access_token:
-        return access_token
+        try:
+            return decrypt_token(access_token)
+        except CalendarConfigurationError:
+            raise
+        except ValueError:
+            pass  # Retry with the refresh token when a cached token cannot be read.
 
     # Perform refresh
     new_token, expires_at = await refresh_google_access_token(conn_row["encrypted_refresh_token"])
@@ -196,10 +217,10 @@ async def get_valid_access_token(conn_row: dict[str, Any]) -> str:
     # Update Supabase cached token
     client = get_supabase_client()
     client.table("calendar_connections").update({
-        "access_token": new_token,
+        "access_token": encrypt_token(new_token),
         "token_expires_at": expires_at.isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
-    }).eq("id", conn_row["id"]).execute()
+    }).eq("id", conn_row["id"]).eq("encrypted_refresh_token", conn_row["encrypted_refresh_token"]).execute()
     
     return new_token
 
