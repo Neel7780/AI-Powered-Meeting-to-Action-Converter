@@ -12,11 +12,13 @@ from fastapi import HTTPException, status
 
 from app.core.supabase import get_supabase_client
 from app.services.slack.client import (
+    SlackApiError,
     SlackNotConnectedError,
     get_installation,
     get_installation_by_team,
     get_user_info,
     list_workspace_users,
+    send_dm,
 )
 from app.services.slack.crypto import hash_secret
 
@@ -427,6 +429,67 @@ def suggest_member_mapping(
         },
     )
     return saved
+
+
+def send_suggested_link_dm(workspace_id: UUID | str, user_id: UUID | str) -> dict[str, Any]:
+    """Send a one-click Block Kit confirmation DM to a member's admin-suggested Slack account."""
+    ws_id = str(workspace_id)
+    uid = str(user_id)
+    mapping = get_member_mapping(ws_id, uid)
+    if not mapping or mapping.get("status") != "suggested" or not mapping.get("slack_user_id"):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "No admin-suggested Slack account is pending confirmation for your profile.",
+        )
+
+    db = get_supabase_client()
+    prof_rows = db.table("profiles").select("display_name, email").eq("id", uid).limit(1).execute().data or []
+    ws_rows = db.table("workspaces").select("name").eq("id", ws_id).limit(1).execute().data or []
+    prof = prof_rows[0] if prof_rows else {}
+    ws_name = ws_rows[0]["name"] if ws_rows else "ActionPulse"
+    requester = prof.get("display_name") or prof.get("email") or "A workspace member"
+    requester_email = f" ({prof['email']})" if prof.get("email") else ""
+
+    draft = start_manual_link(ws_id, uid)
+    s_uid = str(mapping["slack_user_id"])
+    fallback = f"Confirm linking your Slack account to {requester} in ActionPulse ({ws_name})."
+    kit = [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    f":link: *{requester}*{requester_email} requested to link your Slack account "
+                    f"(<@{s_uid}>) in ActionPulse workspace *{ws_name}*.\n"
+                    "If you initiated this request, click *Confirm Link* below (valid for 10 minutes). "
+                    "Otherwise, ignore this message."
+                ),
+            },
+        },
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": "Confirm Link"},
+                    "style": "primary",
+                    "action_id": "confirm_personal_link",
+                    "value": draft["code"],
+                }
+            ],
+        },
+    ]
+    try:
+        send_dm(ws_id, s_uid, text=fallback, blocks=kit)
+    except SlackApiError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Could not send Slack DM ({exc.error}).") from None
+
+    return {
+        "sent": True,
+        "expires_at": draft["expires_at"],
+        "command": draft["command"],
+        "code": draft["code"],
+    }
 
 
 def get_member_mapping(workspace_id: UUID | str, user_id: UUID | str) -> dict[str, Any] | None:

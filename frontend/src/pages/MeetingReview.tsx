@@ -67,7 +67,7 @@ export function MeetingReview({
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDescription, setTaskDescription] = useState('');
   const [taskAssigneeId, setTaskAssigneeId] = useState('');
-  const [taskGitHubRepoId, setTaskGitHubRepoId] = useState<number | null>(null);
+  const [taskRepository, setTaskRepository] = useState('');
   const [taskPriority, setTaskPriority] = useState<'low' | 'normal' | 'high' | 'urgent'>('normal');
   const [taskDueDate, setTaskDueDate] = useState('');
   const [isAssigning, setIsAssigning] = useState(false);
@@ -75,6 +75,7 @@ export function MeetingReview({
   const allowsAgent = (aiProcessing ?? meeting?.ai_processing) === true;
   const isNoAiMode = (aiProcessing ?? meeting?.ai_processing) === false;
   const assigningAgent = allowsAgent && taskAssigneeId === 'ai_agent';
+  const readableRepositories = githubRepositories.filter((repo) => repo.actions.some(({ id }) => id === 'read_repository'));
 
   const loadReview = useCallback(async () => {
     setLoading(true);
@@ -163,7 +164,7 @@ export function MeetingReview({
         description: taskDescription.trim() || undefined,
         assignee_user_id: taskAssigneeId && taskAssigneeId !== 'ai_agent' ? taskAssigneeId : undefined,
         execution_type: assigningAgent ? 'agent' : 'human',
-        github_repository_id: assigningAgent ? taskGitHubRepoId : null,
+        github_repository_id: assigningAgent && taskRepository ? Number(taskRepository) : undefined,
         priority: taskPriority,
         deadline_utc: taskDueDate ? new Date(taskDueDate).toISOString() : undefined,
       });
@@ -173,7 +174,7 @@ export function MeetingReview({
       setTaskDueDate('');
       setShowAssignModal(false);
       setTaskAssigneeId('');
-      setTaskGitHubRepoId(null);
+      setTaskRepository('');
       setMessage({ text: assigningAgent ? 'Task assigned to the AI Agent.' : 'Task created.' });
       if (onChanged) void onChanged();
     } catch (err) {
@@ -530,7 +531,7 @@ export function MeetingReview({
                     onChange={(e) => {
                       const val = e.target.value;
                       setTaskAssigneeId(val);
-                      if (val !== 'ai_agent') setTaskGitHubRepoId(null);
+                      if (val !== 'ai_agent') setTaskRepository('');
                     }}
                   >
                     <option value="">Unassigned</option>
@@ -561,22 +562,14 @@ export function MeetingReview({
                 </div>
               </div>
 
-              {assigningAgent && githubRepositories.length > 0 && (
+              {assigningAgent && readableRepositories.length > 0 && (
                 <div>
-                  <label className="field-label" htmlFor="manual-task-repo">
-                    GitHub repository (optional)
-                  </label>
-                  <select
-                    id="manual-task-repo"
-                    className="field w-full text-sm"
-                    value={taskGitHubRepoId ?? ''}
-                    onChange={(e) => setTaskGitHubRepoId(e.target.value ? Number(e.target.value) : null)}
-                  >
+                  <label className="field-label" htmlFor="manual-task-repo">GitHub repository (optional)</label>
+                  <select id="manual-task-repo" className="field w-full text-sm" value={taskRepository}
+                    onChange={(event) => setTaskRepository(event.target.value)}>
                     <option value="">Let agent decide</option>
-                    {githubRepositories.map((repo) => (
-                      <option key={repo.repository_id} value={repo.repository_id}>
-                        {repo.full_name}
-                      </option>
+                    {readableRepositories.map((repo) => (
+                      <option key={repo.repository_id} value={repo.repository_id}>{repo.full_name}</option>
                     ))}
                   </select>
                 </div>

@@ -40,6 +40,7 @@ test('slackApi routes workspace admin actions and personal linking to expected e
   await slackApi.sendTest(ws, 'C123');
   await slackApi.myStatus(ws);
   await slackApi.startLink(ws);
+  await slackApi.sendLinkDm(ws);
   await slackApi.unlinkMe(ws);
 
   assert.deepEqual(
@@ -55,6 +56,7 @@ test('slackApi routes workspace admin actions and personal linking to expected e
       ['POST', `/api/workspaces/${ws}/slack/test`],
       ['GET', `/api/workspaces/${ws}/slack/me`],
       ['POST', `/api/workspaces/${ws}/slack/link/start`],
+      ['POST', `/api/workspaces/${ws}/slack/link/send-dm`],
       ['DELETE', `/api/workspaces/${ws}/slack/me`],
     ],
   );
@@ -68,5 +70,7 @@ test('frontend Slack files do not import disallowed SDKs or reference secret env
   assert.doesNotMatch(combined, /@slack\/web-api|slack_sdk/);
   assert.doesNotMatch(combined, /import\.meta\.env\.[A-Z0-9_]*SLACK_|process\.env\.[A-Z0-9_]*SLACK_/);
   assert.match(cardSrc, /\/actionpulse link|startLink/);
+  assert.match(cardSrc, /sessionStorage/);
+  assert.match(cardSrc, /@ActionPulse link/);
   assert.match(settingsSrc, /Connect Slack|Disconnect/);
 });

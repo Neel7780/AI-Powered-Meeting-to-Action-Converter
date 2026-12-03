@@ -129,6 +129,7 @@ def approve_items(
 
     now_utc_str = datetime.now(UTC).isoformat()
     new_task_ids: list[UUID] = []
+    agent_task_ids: list[UUID] = []
     candidate_to_task: dict[str, UUID] = {}
     pending_dependencies: dict[UUID, str] = {}
 
@@ -219,6 +220,8 @@ def approve_items(
                 task_record = t_resp.data[0]
                 task_id = UUID(str(task_record["id"]))
                 new_task_ids.append(task_id)
+                if is_agent:
+                    agent_task_ids.append(task_id)
                 candidate_to_task[str_id] = task_id
                 if raw_blocked:
                     pending_dependencies[task_id] = str(raw_blocked)
@@ -279,6 +282,15 @@ def approve_items(
                 }).eq("id", str(tid)).execute()
             except Exception as exc:
                 logger.warning("Failed to link resolved task dependency: %s", exc)
+
+    if agent_task_ids:
+        from app.api.task_agent import start_automatic_agent_task
+
+        client.table("tasks").update({"agent_run_status": "queued"}).eq(
+            "workspace_id", str(workspace_id),
+        ).in_("id", [str(task_id) for task_id in agent_task_ids]).eq("agent_run_status", "idle").execute()
+        for task_id in agent_task_ids:
+            background_tasks.add_task(start_automatic_agent_task, UUID(str(workspace_id)), task_id, user.id)
 
     # 5. Dispatch task assignment email and Slack meeting/task notifications in background
     if new_task_ids:
