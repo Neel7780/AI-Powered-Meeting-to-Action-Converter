@@ -836,3 +836,34 @@ def test_github_api_remaining_edge_branches(environment, monkeypatch):
     assert resp.status_code == 200
     assert resp.json() == {"ignored": True}
 
+
+@pytest.mark.parametrize(("status_code", "headers", "body", "expected_fragment"), [
+    (403, {"x-ratelimit-remaining": "0"}, {"message": "API rate limit exceeded for secret"}, "rate limit"),
+    (403, {}, {"message": "Repository was archived so is read-only."}, "archived"),
+    (410, {}, {"message": "Issues are disabled for this repo"}, "disabled"),
+    (422, {}, {"message": "Reference already exists"}, "already exists"),
+    (422, {}, {"message": "Repository rule violations found: secret-token"}, "repository rules"),
+    (422, {}, {"message": "Resource not accessible by integration"}, "write token"),
+])
+def test_github_errors_classify_safely_without_leaking_upstream_text(
+    monkeypatch, caplog, status_code, headers, body, expected_fragment
+):
+    response = httpx.Response(status_code, headers=headers, json=body)
+    client = AsyncMock()
+    client.request.return_value = response
+    factory = MagicMock()
+    factory.return_value.__aenter__ = AsyncMock(return_value=client)
+    factory.return_value.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(github.httpx, "AsyncClient", factory)
+
+    with caplog.at_level("WARNING", logger=github.logger.name), pytest.raises(HTTPException) as error:
+        asyncio.run(github.request("POST", "/repos/org/repo/git/refs?token=ignored", "secret-token"))
+
+    assert error.value.status_code == 409
+    assert expected_fragment in error.value.detail.lower()
+    assert "secret-token" not in error.value.detail
+    assert "secret" not in error.value.detail
+    assert any(
+        "/repos/org/repo/git/refs" in rec.message and "token=ignored" not in rec.message
+        for rec in caplog.records
+    )

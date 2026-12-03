@@ -47,15 +47,20 @@ function MemberAccess({ member, grant, actions, appPermissions, busy, onSave }: 
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           {actions.map((action) => {
             const granted = appPermissions[action.permission];
-            const available = action.implemented && level !== 'none'
-              && (action.mode === 'read' ? ['read', 'write'].includes(granted) : level === 'write' && granted === 'write');
+            const appAllowsAction = granted === 'write' || (granted === 'read' && action.mode === 'read');
+            const memberAllowsAction = level === 'write' || (level === 'read' && action.mode === 'read');
+            const available = action.implemented && appAllowsAction && memberAllowsAction;
+            const restriction = !action.implemented ? ' (unavailable)'
+              : !appAllowsAction ? ' (GitHub App permission required)'
+              : !memberAllowsAction ? ' (member grant required)'
+              : '';
             return (
               <label key={action.id} className="flex items-start gap-2 text-sm text-neutral-300">
                 <input type="checkbox" className="mt-1 size-4 accent-white" disabled={busy || !available}
                   checked={available && !denied.includes(action.id)} onChange={(event) => {
                     setDenied(event.target.checked ? denied.filter((id) => id !== action.id) : [...denied, action.id]);
                   }} />
-                <span>{action.label}{!action.implemented ? ' — unavailable' : !available ? ' — no access' : ''}</span>
+                <span>{action.label}{restriction}</span>
               </label>
             );
           })}
@@ -145,6 +150,14 @@ export default function GitHubSettings() {
                 <span className={account.status === 'active' ? 'text-emerald-300' : 'text-amber-300'}>{account.status}</span>
               </div>
               <p className="text-xs text-neutral-300">App permissions: {Object.entries(account.permissions).map(([name, value]) => `${name}: ${value}`).join(', ') || 'None'}</p>
+              {account.status === 'active' && (account.permissions.contents !== 'write' || account.permissions.pull_requests !== 'write') && (
+                <Notice tone="warning">
+                  To enable agent branches and pull requests, set <strong>Contents</strong> and{' '}
+                  <strong>Pull requests</strong> to <strong>Read and write</strong> in the GitHub App’s{' '}
+                  <strong>Permissions &amp; events</strong> settings. Have the installation owner approve the change
+                  on GitHub, then select <strong>Sync access</strong>.
+                </Notice>
+              )}
               <p className="text-xs text-neutral-300">Last checked {new Date(account.observed_at).toLocaleString()}</p>
               <div className="flex flex-wrap items-center gap-4 text-sm">
                 <Button variant="secondary" disabled={busy || !data.configured} onClick={() => void run(
@@ -202,7 +215,7 @@ export default function GitHubSettings() {
         <div>
           <h2 id="github-members" className="text-base font-medium">Member access</h2>
           <p className="mt-2 text-sm text-neutral-300">Everyone starts with No Access, including owners. Choose a repository, then save each member’s permissions.</p>
-          <p className="mt-3 text-sm text-neutral-300">The chat shows available actions based on each member’s grant, action restrictions, and GitHub App permissions. Issue creation and comments require confirmation.</p>
+          <p className="mt-3 text-sm text-neutral-300">Agent pull requests require Read &amp; Write access and the Create branches and Open pull requests actions. Members review and confirm proposed changes before publishing.</p>
         </div>
         <div className="space-y-4">
           <label className="block text-sm font-medium" htmlFor="github-repository">Repository</label>

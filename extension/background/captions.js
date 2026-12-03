@@ -112,13 +112,31 @@ function mergeOrAppendCue(cues, incomingCue) {
 
   const incomingTs = incomingCue?.timestamp || new Date().toISOString();
   const incomingMs = Date.parse(incomingTs);
+  const cueId = incomingCue?.cueId;
+
+  // A name can arrive after several other turns. Match label updates by turn and
+  // unchanged text so the saved caption keeps its original timestamp.
+  if (cueId) {
+    const saved = cues.findLast((candidate) => candidate.cueId === cueId && candidate.text === text);
+    if (saved) {
+      if (saved.speaker === "Speaker" && speaker !== "Speaker") {
+        saved.speaker = speaker;
+        return "updated_revision";
+      }
+      if (saved.speaker === speaker || speaker === "Speaker") return "duplicate_ignored";
+    }
+  }
 
   // Check only the most recent 2 cues to fix progressive STT edits without ever touching earlier distinct topics
   let targetCue = null;
   const searchFloor = Math.max(0, cues.length - 2);
   for (let i = cues.length - 1; i >= searchFloor; i--) {
     const candidate = cues[i];
-    if (candidate.speaker !== speaker) continue;
+    const sameTurn = cueId && candidate.cueId === cueId;
+    const lateName = sameTurn && candidate.speaker === "Speaker" && speaker !== "Speaker";
+    if (candidate.speaker !== speaker && !lateName) continue;
+    if (cueId && candidate.cueId && !sameTurn) continue;
+    if (cueId && speaker === "Speaker" && !sameTurn) continue;
     const candidateMs = Date.parse(candidate.timestamp || "");
     if (!Number.isFinite(incomingMs) || !Number.isFinite(candidateMs) || Math.abs(incomingMs - candidateMs) <= 30000) {
       targetCue = candidate;
@@ -133,20 +151,23 @@ function mergeOrAppendCue(cues, incomingCue) {
     if (newWords.length === 0) return "empty";
 
     const lcp = commonPrefixLength(prevWords, newWords);
+    const nameChanged = targetCue.speaker !== speaker;
 
     // 1. Identical words (punctuation/casing revision only)
     if (lcp === prevWords.length && prevWords.length === newWords.length) {
+      targetCue.speaker = speaker;
       if (text.length >= prevText.length) {
         targetCue.text = text;
         targetCue.timestamp = incomingTs;
         return "updated_revision";
       }
-      return "duplicate_ignored";
+      return nameChanged ? "updated_revision" : "duplicate_ignored";
     }
 
     // 2. Truncated stale prefix of what we already captured
     if (lcp === newWords.length && newWords.length < prevWords.length) {
-      return "duplicate_ignored";
+      targetCue.speaker = speaker;
+      return nameChanged ? "updated_revision" : "duplicate_ignored";
     }
 
     // 3. Progressive expansion or minor STT edit on the same ongoing utterance
@@ -157,6 +178,7 @@ function mergeOrAppendCue(cues, incomingCue) {
       (prevWords.length >= 6 && newWords.length >= prevWords.length - 2 && lcp + lcs >= prevWords.length - 2);
 
     if (isSameUtteranceRevision) {
+      targetCue.speaker = speaker;
       targetCue.text = text;
       targetCue.timestamp = incomingTs;
       return "updated_revision";
@@ -170,13 +192,13 @@ function mergeOrAppendCue(cues, incomingCue) {
       if (overlapSlice === newWords.slice(0, k).join(" ")) {
         const remainder = stripLeadingWords(text, k);
         if (!remainder || remainder.length < 2) return "duplicate_ignored";
-        cues.push({ speaker, text: remainder, timestamp: incomingTs });
+        cues.push({ speaker, text: remainder, timestamp: incomingTs, cueId });
         return "stored_trimmed";
       }
     }
   }
 
   // 5. Distinct utterance / new topic by the same or another speaker: keep intact
-  cues.push({ speaker, text, timestamp: incomingTs });
+  cues.push({ speaker, text, timestamp: incomingTs, cueId });
   return "stored";
 }

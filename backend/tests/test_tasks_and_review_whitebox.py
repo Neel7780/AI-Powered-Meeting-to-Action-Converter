@@ -533,7 +533,7 @@ class TestReviewApiWhiteBox:
                  patch("app.api.review.get_supabase_client", return_value=db):
                 assert client.post(f"/api/meetings/{mid}/approve", json={"items": [{"id": item_id}]}).status_code == 500
 
-            # 6. Full agent item + depends_on resolution (both batch candidate and DB lookup + swallowed errors) + Slack outbox
+            # 6. Full agent item + depends_on resolution (topological order + external prereq check) + Slack outbox
             id1, id2 = str(uuid4()), str(uuid4())
             tid1, tid2 = str(uuid4()), str(uuid4())
             ei_batch = _q([
@@ -545,8 +545,7 @@ class TestReviewApiWhiteBox:
                 getattr(t_batch, m).return_value = t_batch
             t_batch.execute.side_effect = [
                 MagicMock(data=[{"id": tid1}]),   # insert 1
-                MagicMock(data=[{"id": tid2}]),   # insert 2
-                RuntimeError("link fail"),        # dep update fails (swallowed)
+                MagicMock(data=[{"id": tid2}]),   # insert 2 (with blocked_by=tid1 inline)
                 MagicMock(data=[]),               # agent queued update
             ]
             db.table.side_effect = lambda n: ei_batch if n == "extracted_items" else t_batch
@@ -566,39 +565,44 @@ class TestReviewApiWhiteBox:
                 assert resp.status_code == 200
                 assert resp.json()["approved"] == 2
 
-            # External prereq lookup (both found, empty, and exception swallowed)
+            # External prereq lookup (found by id on first query, found by extracted_item_id on second, missing -> 409)
             ei_ext = _q([{"id": id1, "type": "action", "task": "T1", "review_status": "needs_review", "source_excerpt": "T1"}])
             t_ext = MagicMock()
             for m in ("select", "eq", "in_", "or_", "limit", "insert", "update"):
                 getattr(t_ext, m).return_value = t_ext
+            ext_task_id = str(uuid4())
             t_ext.execute.side_effect = [
-                MagicMock(data=[{"id": tid1}]),
-                MagicMock(data=[{"id": tid2}]),
-                MagicMock(data=[{"id": tid1}]),
+                MagicMock(data=[{"id": ext_task_id, "extracted_item_id": None, "meeting_id": str(mid), "status": "todo"}]),  # lookup by id
+                MagicMock(data=[]),  # lookup by extracted_item_id
+                MagicMock(data=[{"id": tid1}]),  # task insert
             ]
             db.table.side_effect = lambda n: ei_ext if n == "extracted_items" else t_ext
             with patch("app.api.review.require_meeting_role", return_value=meeting_ok), \
                  patch("app.api.review.get_supabase_client", return_value=db), \
                  patch("app.api.review.workspace_has_active_slack", return_value=False):
                 assert client.post(f"/api/meetings/{mid}/approve", json={
-                    "items": [{"id": id1, "blocked_by_id": str(uuid4())}]
+                    "items": [{"id": id1, "blocked_by_id": ext_task_id}]
                 }).status_code == 200
 
-            t_ext.execute.side_effect = [MagicMock(data=[{"id": tid1}]), MagicMock(data=[])]
+            ext_item_id = str(uuid4())
+            t_ext.execute.side_effect = [
+                MagicMock(data=[]),  # id lookup empty
+                MagicMock(data=[{"id": tid2, "extracted_item_id": ext_item_id, "meeting_id": str(mid), "status": "done"}]),
+                MagicMock(data=[{"id": tid1}]),
+            ]
             with patch("app.api.review.require_meeting_role", return_value=meeting_ok), \
                  patch("app.api.review.get_supabase_client", return_value=db), \
                  patch("app.api.review.workspace_has_active_slack", return_value=False):
                 assert client.post(f"/api/meetings/{mid}/approve", json={
-                    "items": [{"id": id1, "blocked_by_id": str(uuid4())}]
+                    "items": [{"id": id1, "blocked_by_id": ext_item_id}]
                 }).status_code == 200
 
-            t_ext.execute.side_effect = [MagicMock(data=[{"id": tid1}]), RuntimeError("lookup fail")]
+            t_ext.execute.side_effect = [MagicMock(data=[]), MagicMock(data=[])]
             with patch("app.api.review.require_meeting_role", return_value=meeting_ok), \
-                 patch("app.api.review.get_supabase_client", return_value=db), \
-                 patch("app.api.review.workspace_has_active_slack", return_value=False):
+                 patch("app.api.review.get_supabase_client", return_value=db):
                 assert client.post(f"/api/meetings/{mid}/approve", json={
                     "items": [{"id": id1, "blocked_by_id": str(uuid4())}]
-                }).status_code == 200
+                }).status_code == 409
         finally:
             app.dependency_overrides.clear()
 

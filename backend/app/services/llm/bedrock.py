@@ -8,6 +8,12 @@ from pydantic import BaseModel
 from app.core.config import settings
 
 
+class StructuredOutputError(ValueError):
+    def __init__(self, result: dict):
+        super().__init__("Structured response did not match the required schema")
+        self.result = result
+
+
 def bedrock_is_configured() -> bool:
     return bool(
         "bedrock" in settings.LLM_PROVIDER_ALLOWLIST
@@ -99,8 +105,9 @@ def _structured(model, schema: type[BaseModel], include_raw: bool, provider: str
         return structured
 
     def require_parsed(result):
+        result = {**result, "provider": provider, "model_version": model_id}
         if result.get("parsed") is None:
-            raise ValueError("Structured response did not match the required schema")
-        return {**result, "provider": provider, "model_version": model_id}
+            raise StructuredOutputError(result)
+        return result
 
     return structured | RunnableLambda(require_parsed)

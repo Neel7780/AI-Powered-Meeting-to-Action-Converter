@@ -327,15 +327,23 @@ class TestRefineAndValidateWhiteBox:
                 owner_name="copilot",
                 owner_ref=None,
                 deadline_date="2026-12-02",
-                source_excerpt="Alice will test the API tomorrow.",
+                source_excerpt="The AI copilot will automate docs tomorrow.",
                 confidence=0.9,
                 owner_confidence=0.9,
             ),
         ]
         rows = validate_items(
             items,
-            canonical_text="Bob: We will build the API tomorrow.\nAlice: Alice will test the API tomorrow.",
-            segments=[{"speaker_name": "Bob", "text": "We will build the API tomorrow.", "start_ms": 0, "end_ms": 1000}],
+            canonical_text=(
+                "Bob: We will build the API tomorrow.\n"
+                "Alice: Alice will test the API tomorrow.\n"
+                "Alice: The AI copilot will automate docs tomorrow."
+            ),
+            segments=[
+                {"speaker_name": "Bob", "text": "We will build the API tomorrow.", "start_ms": 0, "end_ms": 1000},
+                {"speaker_name": "Alice", "text": "Alice will test the API tomorrow.", "start_ms": 1000, "end_ms": 2000},
+                {"speaker_name": "Alice", "text": "The AI copilot will automate docs tomorrow.", "start_ms": 2000, "end_ms": 3000},
+            ],
             roster_refs={"M1": "uid-alice"},
             roster_names={"M1": "Alice"},
             timezone="UTC",

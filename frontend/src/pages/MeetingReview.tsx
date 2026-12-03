@@ -83,7 +83,7 @@ export function MeetingReview({
     try {
       const people = await reviewApi.fetchWorkspaceMembers(workspaceId).catch(() => []);
       const [items, details, tasks, ghAccess] = await Promise.all([
-        reviewApi.fetchActionItemCandidates(meetingId, people).catch(() => []),
+        reviewApi.fetchActionItemCandidates(meetingId, people),
         reviewApi.fetchMeetingDetails(meetingId).catch(() => null),
         reviewApi.fetchMeetingTasks(meetingId).catch(() => []),
         getGitHubChatAccess(workspaceId).catch(() => null),
@@ -196,7 +196,19 @@ export function MeetingReview({
   };
 
   const pending = candidates.filter((item) => item.status === 'pending');
-  const approvable = pending.filter((item) => (item.assignee_id || item.execution_type === 'agent') && !item.blocked_by_id);
+  const candidateById = new Map(candidates.map((item) => [item.id, item]));
+  const assigned = new Set(pending.filter((item) => item.assignee_id || item.execution_type === 'agent').map((item) => item.id));
+  const canApproveInBatch = (item: ActionItemCandidate) => {
+    const seen = new Set<string>();
+    let current: ActionItemCandidate | undefined = item;
+    while (current?.status === 'pending' && assigned.has(current.id) && !seen.has(current.id)) {
+      seen.add(current.id);
+      if (!current.blocked_by_id) return true;
+      current = candidateById.get(current.blocked_by_id);
+    }
+    return current?.status === 'approved';
+  };
+  const approvable = pending.filter(canApproveInBatch);
   const visible = candidates.filter((item) => {
     if (status !== item.status) return false;
     if (assignee === 'ai_agent' && item.execution_type !== 'agent') return false;
@@ -273,7 +285,7 @@ export function MeetingReview({
           </Button>
           {!isNoAiMode && approvable.length > 1 && (
             <Button size="sm" variant="outline" disabled={Boolean(operation)} onClick={() => approve(approvable)}>
-              <CheckCheck /> Approve {approvable.length} {hasFilters ? 'shown' : approvable.length < visible.length ? 'assigned' : 'actions'}
+              <CheckCheck /> Approve {approvable.length} actions
             </Button>
           )}
         </div>
@@ -316,7 +328,7 @@ export function MeetingReview({
                   {task.description && <p className="text-xs text-neutral-400">{task.description}</p>}
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-400">
                     <span>Assignee: <strong className="text-neutral-200">{task.execution_type === 'agent' ? 'AI Agent' : task.assignee?.full_name || 'Unassigned'}</strong></span>
-                    {task.deadline_utc && <span>Due: {new Date(task.deadline_utc).toLocaleDateString()}</span>}
+                    {task.deadline_utc && <span>Due: {new Date(task.deadline_utc).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>}
                   </div>
                 </div>
                 {task.execution_type === 'agent' ? (
@@ -434,6 +446,8 @@ export function MeetingReview({
                     item={item}
                     members={members}
                     githubRepositories={githubRepositories}
+                    prerequisite={item.blocked_by_id ? candidateById.get(item.blocked_by_id) : undefined}
+                    deadlineTimezone={meeting?.timezone}
                     disabled={Boolean(operation)}
                     busy={operation === item.id || (operation === 'batch' && approvable.includes(item))}
                     onApprove={() => approve([item])}
@@ -450,7 +464,7 @@ export function MeetingReview({
                 {hasFilters
                   ? 'No actions match these filters.'
                   : status === 'pending'
-                  ? 'All suggestions have been reviewed.'
+                  ? candidates.length ? 'All suggestions have been reviewed.' : 'No action suggestions are available. You can run extraction from the transcript.'
                   : `No ${status} actions.`}
               </p>
               {hasFilters && (
@@ -528,7 +542,11 @@ export function MeetingReview({
                     id="manual-task-assignee"
                     className="field w-full text-sm"
                     value={taskAssigneeId}
-                    onChange={(e) => setTaskAssigneeId(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTaskAssigneeId(val);
+                      if (val !== 'ai_agent') setTaskRepository('');
+                    }}
                   >
                     <option value="">Unassigned</option>
                     {allowsAgent && <option value="ai_agent">AI Agent</option>}
@@ -573,11 +591,11 @@ export function MeetingReview({
 
               <div>
                 <label className="field-label" htmlFor="manual-task-due">
-                  Deadline (Optional)
+                  Deadline (optional, your local time)
                 </label>
                 <input
                   id="manual-task-due"
-                  type="date"
+                  type="datetime-local"
                   className="field w-full text-sm"
                   value={taskDueDate}
                   onChange={(e) => setTaskDueDate(e.target.value)}

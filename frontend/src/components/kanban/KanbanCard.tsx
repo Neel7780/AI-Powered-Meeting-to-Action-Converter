@@ -119,7 +119,9 @@ export function KanbanCard({ task, canMove, onOpenDetails, isUpdating, submitted
           {deadline ? (
             <>
               {deadline.overdue && <span className="sr-only">Overdue </span>}
-              <time dateTime={deadline.date.toISOString()}>{deadline.date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</time>
+              <time dateTime={deadline.date.toISOString()}>
+                {deadline.date.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+              </time>
             </>
           ) : 'No deadline'}
         </span>

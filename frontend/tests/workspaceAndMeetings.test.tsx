@@ -582,7 +582,7 @@ test('CreateMeetingModal and ChatReply cover meeting validation, source modes, N
       });
       uploadInput.dispatchEvent(new window.Event('change', { bubbles: true }));
     });
-    assert.match(mLive.container.textContent || '', /\.txt, \.vtt, \.srt or \.docx/i);
+    assert.match(mLive.container.textContent || '', /\.txt, \.vtt, \.srt, \.docx or \.pdf/i);
 
     await act(async () => {
       Object.defineProperty(uploadInput, 'files', {

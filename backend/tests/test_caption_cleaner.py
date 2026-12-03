@@ -109,6 +109,17 @@ def test_caption_revision_updates_only_the_latest_matching_turn():
     ]
 
 
+def test_separate_meet_turns_keep_similarly_worded_commitments():
+    segments = deduplicate_caption_segments([
+        {"cue_id": "first", "speaker": "Alice", "text": "I will test login before the release"},
+        {"cue_id": "second", "speaker": "Alice", "text": "I will test signup before the release"},
+    ])
+    assert [segment["text"] for segment in segments] == [
+        "I will test login before the release",
+        "I will test signup before the release",
+    ]
+
+
 @pytest.mark.parametrize("prefix", ["Alice: ", ""])
 def test_prepare_keeps_speaker_label_only_if_originally_present_after_trimming(prefix):
     transcript = f"{prefix}Today we share plan\n{prefix}share plan Go"

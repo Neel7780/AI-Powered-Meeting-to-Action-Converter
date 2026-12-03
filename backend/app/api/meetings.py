@@ -68,7 +68,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx"}
+ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx", ".pdf"}
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB per spec
 MAX_WORD_COUNT = 15000
 
@@ -487,7 +487,7 @@ def submit_transcript(
     file: UploadFile | None = File(None),
     user: CurrentUser = Depends(get_current_user)
 ) -> TranscriptUploadResponse:
-    """Submit meeting transcript via pasted text or file upload (.txt, .vtt, .srt, .docx).
+    """Submit meeting transcript via pasted text or file upload (.txt, .vtt, .srt, .docx, .pdf).
     
     Allowed roles: admin, organiser.
     Allowed meeting status: draft or failed only.
@@ -561,6 +561,8 @@ def submit_transcript(
             mime_type = "application/x-subrip"
         elif ext == ".docx":
             mime_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif ext == ".pdf":
+            mime_type = "application/pdf"
     else:
         source_type = "paste"
         raw_bytes = text.strip() if text else ""
@@ -1188,7 +1190,6 @@ def create_manual_task(
         raise HTTPException(409, "AI processing is disabled for this meeting.")
     if is_agent and payload.assignee_user_id:
         raise HTTPException(422, "Choose either the AI Agent or a workspace member.")
-
     if payload.github_repository_id is not None:
         if not is_agent:
             raise HTTPException(422, "Only AI Agent tasks can select a repository.")
@@ -1317,6 +1318,7 @@ def create_manual_task(
         assignee_name=assignee_name,
         assignee_email=assignee_email,
         execution_type=payload.execution_type,
+        github_repository_id=created_task.get("github_repository_id"),
         created_at=created_task["created_at"],
 
     )
@@ -1449,6 +1451,7 @@ def get_meeting_tasks(
             assignee_name=prof.get("display_name"),
             assignee_email=prof.get("email"),
             execution_type=t.get("execution_type", "human"),
+            github_repository_id=t.get("github_repository_id"),
             created_at=t["created_at"],
         ))
 

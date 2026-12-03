@@ -165,7 +165,7 @@ export function TaskDetailsDialog({
                   <dd className={`mt-1.5 text-sm font-medium ${deadline?.overdue ? 'text-red-700 dark:text-red-300' : ''}`}>
                     {deadline ? (
                       <>
-                        <time dateTime={deadline.date.toISOString()}>{deadline.date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</time>
+                        <time dateTime={deadline.date.toISOString()}>{deadline.date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
                         {deadline.overdue && <span className="block text-xs">Overdue</span>}
                       </>
                     ) : 'No deadline'}

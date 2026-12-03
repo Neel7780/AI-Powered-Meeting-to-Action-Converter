@@ -9,6 +9,7 @@ from app.parsers import (
     TranscriptParseError,
     clean_text,
     parse_docx,
+    parse_pdf,
     parse_srt,
     parse_text,
     parse_transcript,
@@ -484,8 +485,8 @@ class TestDispatcherAndCanonicalText:
         assert len(parse_transcript("notes.DOCX", docx_data)) == 3
 
     def test_dispatcher_unsupported_extension_raises_error(self):
-        with pytest.raises(TranscriptParseError, match=r"Unsupported file format '\.pdf'"):
-            parse_transcript("meeting.pdf", b"pdf binary content")
+        with pytest.raises(TranscriptParseError, match=r"Unsupported file format '\.xlsx'"):
+            parse_transcript("meeting.xlsx", b"spreadsheet binary content")
 
     def test_to_canonical_text(self):
         segments = [
@@ -588,3 +589,71 @@ class TestParserEdgeBranches:
         assert segs[0].speaker_name is None
         assert segs[0].text == "Room 1: Please join now"
 
+
+def _build_minimal_pdf(lines: list[str]) -> bytes:
+    """Build a valid minimal PDF 1.4 containing the given text lines without external deps."""
+    text_ops = ["BT", "/F1 12 Tf", "72 720 Td"]
+    for idx, line in enumerate(lines):
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        if idx > 0:
+            text_ops.append("0 -16 Td")
+        text_ops.append(f"({escaped}) Tj")
+    text_ops.append("ET")
+    stream_data = "\n".join(text_ops).encode("latin-1")
+
+    page_obj = (
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n"
+    )
+    stream_obj = (
+        f"4 0 obj\n<< /Length {len(stream_data)} >>\nstream\n".encode("latin-1")
+        + stream_data
+        + b"\nendstream\nendobj\n"
+    )
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        page_obj,
+        stream_obj,
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("latin-1"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    out.extend(f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1"))
+    return bytes(out)
+
+
+class TestPdfParser:
+    def test_parse_pdf_extracts_speakers_and_text(self):
+        pdf_bytes = _build_minimal_pdf([
+            "Priya: Deploy the backend by Friday.",
+            "Aman: Update the frontend upload modal.",
+        ])
+        segments = parse_pdf(pdf_bytes)
+        assert len(segments) == 2
+        assert segments[0].speaker_name == "Priya"
+        assert "Deploy the backend" in segments[0].text
+        assert segments[1].speaker_name == "Aman"
+
+    def test_parse_transcript_dispatches_pdf(self):
+        pdf_bytes = _build_minimal_pdf(["Bharat: Add PDF transcript support."])
+        segments = parse_transcript("notes.PDF", pdf_bytes)
+        assert len(segments) == 1
+        assert segments[0].speaker_name == "Bharat"
+        assert "PDF transcript support" in segments[0].text
+
+    def test_parse_pdf_invalid_bytes_raises(self):
+        with pytest.raises(TranscriptParseError, match="Could not parse PDF"):
+            parse_pdf(b"not a valid pdf")
+
+    def test_parse_pdf_empty_text_raises(self):
+        pdf_bytes = _build_minimal_pdf([])
+        with pytest.raises(TranscriptParseError, match="no extractable text"):
+            parse_pdf(pdf_bytes)

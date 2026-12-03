@@ -7,6 +7,7 @@ Endpoints:
 
 import logging
 from datetime import UTC, datetime
+from graphlib import CycleError, TopologicalSorter
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
@@ -73,6 +74,8 @@ def approve_items(
         if meeting.get("ai_processing") is False:
             raise HTTPException(409, "AI processing is disabled for this meeting.")
     requested_ids = [str(item.id) for item in payload.items]
+    if len(set(requested_ids)) != len(requested_ids):
+        raise HTTPException(422, "Each action can only be approved once per request.")
 
     # 2. Fetch target candidate items from database
     items_resp = (
@@ -102,12 +105,46 @@ def approve_items(
 
     # 3. Validate that any assigned owner_user_id is an active workspace member
     candidate_owner_ids: set[str] = set()
+    updates = {}
+    deadlines = {}
+    prerequisites: dict[str, str] = {}
+    order: TopologicalSorter[str] = TopologicalSorter()
     for item_update in payload.items:
         if item_update.github_repository_id is not None:
             github.repository_context(UUID(str(workspace_id)), user.id, item_update.github_repository_id)
         dumped = item_update.model_dump(exclude_unset=True)
-        db_item = items_by_id[str(item_update.id)]
-        effective_owner = None if dumped.get("execution_type") == "agent" else dumped.get("owner_user_id", db_item.get("owner_user_id"))
+        candidate_id = str(item_update.id)
+        updates[candidate_id] = dumped
+        db_item = items_by_id[candidate_id]
+        order.add(candidate_id)
+        if db_item.get("type") == "action":
+            reason = db_item.get("rejection_reason") or ""
+            stored_dependency = reason.removeprefix("depends_on:") if reason.startswith("depends_on:") else None
+            raw_prereq = dumped.get("blocked_by_id", stored_dependency)
+            if raw_prereq:
+                try:
+                    prerequisite = str(UUID(str(raw_prereq)))
+                except ValueError as exc:
+                    raise HTTPException(422, "Invalid prerequisite action.") from exc
+                prerequisites[candidate_id] = prerequisite
+                if prerequisite in items_by_id:
+                    if items_by_id[prerequisite].get("type") != "action":
+                        raise HTTPException(422, "A prerequisite must be an action.")
+                    order.add(candidate_id, prerequisite)
+        final_deadline = dumped.get("deadline_utc", db_item.get("deadline_utc"))
+        if "deadline_date" in dumped:
+            date = item_update.deadline_date
+            clock = item_update.deadline_time
+            final_deadline = (
+                to_utc(date.isoformat(), clock.isoformat(timespec="seconds") if clock else None, meeting["timezone"])
+                if date else None
+            )
+            if date and final_deadline is None:
+                raise HTTPException(422, "Invalid deadline for the meeting timezone.")
+        deadlines[candidate_id] = final_deadline.isoformat() if isinstance(final_deadline, datetime) else final_deadline
+        effective_owner = (
+            None if dumped.get("execution_type") == "agent" else dumped.get("owner_user_id", db_item.get("owner_user_id"))
+        )
         if effective_owner is not None:
             candidate_owner_ids.add(str(effective_owner))
 
@@ -127,29 +164,42 @@ def approve_items(
                     detail=f"Assignee {owner_id} is not an active member of this workspace"
                 )
 
+    try:
+        ordered_ids = list(order.static_order())
+    except CycleError as exc:
+        raise HTTPException(422, "Task prerequisites cannot form a cycle.") from exc
+
+    # Resolve already approved prerequisites before making changes. Task IDs and candidate IDs
+    # are both valid, but neither may link an action to a meeting the reviewer cannot access.
+    external_ids = sorted(set(prerequisites.values()) - items_by_id.keys())
+    prerequisite_tasks = {}
+    if external_ids:
+        for field in ("id", "extracted_item_id"):
+            rows = (
+                client.table("tasks").select("id, extracted_item_id, meeting_id, status")
+                .eq("workspace_id", str(workspace_id)).in_(field, external_ids).execute().data or []
+            )
+            for row in rows:
+                if row["meeting_id"] != str(meeting_id):
+                    other_meeting = require_meeting_role(UUID(row["meeting_id"]), ORGANISER_ROLES, user)
+                    _check_private_meeting_access(client, other_meeting, user)
+                prerequisite_tasks[row[field]] = (row["id"], row["status"])
+        if any(ref not in prerequisite_tasks for ref in external_ids):
+            raise HTTPException(409, "Approve the prerequisite action first or include it in this approval.")
+
     now_utc_str = datetime.now(UTC).isoformat()
     new_task_ids: list[UUID] = []
     agent_task_ids: list[UUID] = []
-    candidate_to_task: dict[str, UUID] = {}
-    pending_dependencies: dict[UUID, str] = {}
 
-    # 4. Process each item in order
-    for item_update in payload.items:
-        str_id = str(item_update.id)
+    # 4. Create prerequisites first so dependents start in the right board column.
+    for str_id in ordered_ids:
         db_item = items_by_id[str_id]
-        dumped = item_update.model_dump(exclude_unset=True)
+        dumped = updates[str_id]
 
         final_task = dumped.get("task", db_item.get("task"))
         is_agent = dumped.get("execution_type") == "agent"
         final_owner = None if is_agent else dumped.get("owner_user_id", db_item.get("owner_user_id"))
-        final_deadline = dumped.get("deadline_utc", db_item.get("deadline_utc"))
-        if "deadline_date" in dumped:
-            final_deadline = (
-                to_utc(dumped["deadline_date"].isoformat(), None, meeting["timezone"])
-                if dumped["deadline_date"] else None
-            )
-            if dumped["deadline_date"] and final_deadline is None:
-                raise HTTPException(status_code=422, detail="Invalid meeting timezone for due date")
+        final_deadline = deadlines[str_id]
         final_priority = dumped.get("priority", db_item.get("priority") or "normal")
 
         # Step 4a: Update extracted_items (enforce extracted_review_chk: status + reviewed_by + reviewed_at)
@@ -163,10 +213,11 @@ def approve_items(
         if "owner_user_id" in dumped:
             update_item_payload["owner_user_id"] = str(dumped["owner_user_id"]) if dumped["owner_user_id"] else None
         if "deadline_utc" in dumped or "deadline_date" in dumped:
-            update_item_payload["deadline_utc"] = (
-                final_deadline.isoformat() if isinstance(final_deadline, datetime) else final_deadline
-            )
+            update_item_payload["deadline_utc"] = final_deadline
             update_item_payload["deadline_timezone"] = meeting["timezone"] if final_deadline else None
+        if "blocked_by_id" in dumped:
+            ref = prerequisites.get(str_id)
+            update_item_payload["rejection_reason"] = f"depends_on:{ref}" if ref else None
         if "priority" in dumped:
             update_item_payload["priority"] = dumped["priority"]
 
@@ -181,14 +232,7 @@ def approve_items(
 
         # Step 4b: If type == 'action', convert to task
         if db_item.get("type") == "action":
-            deadline_val = (
-                final_deadline.isoformat() if isinstance(final_deadline, datetime) else final_deadline
-            )
-
-            # Record dependency requirement for resolution
-            raw_blocked = dumped.get("blocked_by_id")
-            if not raw_blocked and (db_item.get("rejection_reason") or "").startswith("depends_on:"):
-                raw_blocked = db_item.get("rejection_reason").split(":", 1)[1]
+            prereq_task_id, prereq_status = prerequisite_tasks.get(prerequisites.get(str_id), (None, None))
 
             final_description = dumped.get("description") or db_item.get("source_excerpt") or ""
             task_insert = {
@@ -197,10 +241,10 @@ def approve_items(
                 "extracted_item_id": str_id,
                 "title": (final_task or db_item.get("task") or "Untitled Action")[:500],
                 "description": final_description,
-                "deadline_utc": deadline_val,
+                "deadline_utc": final_deadline,
                 "priority": final_priority,
-                "status": "todo",
-                "blocked_by": None,
+                "status": "blocked" if prereq_task_id and prereq_status != "done" else "todo",
+                "blocked_by": prereq_task_id,
                 "source_excerpt": db_item["source_excerpt"],  # Must match verbatim per validate_task_source trigger
                 "created_by": str(user.id),
                 "external_owner_label": (
@@ -222,9 +266,7 @@ def approve_items(
                 new_task_ids.append(task_id)
                 if is_agent:
                     agent_task_ids.append(task_id)
-                candidate_to_task[str_id] = task_id
-                if raw_blocked:
-                    pending_dependencies[task_id] = str(raw_blocked)
+                prerequisite_tasks[str_id] = (str(task_id), task_insert["status"])
             except Exception as exc:
                 err_str = str(exc).lower()
                 if "unique" in err_str or "conflict" in err_str or "extracted_item_id" in err_str:
@@ -254,34 +296,6 @@ def approve_items(
                         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                         detail=f"Failed to assign task: {exc}"
                     ) from exc
-
-    # Step 4c: Resolve inter-task dependencies dynamically across the batch & existing workspace tasks
-    for tid, raw_prereq in pending_dependencies.items():
-        prereq_task_id: str | None = None
-        if raw_prereq in candidate_to_task:
-            prereq_task_id = str(candidate_to_task[raw_prereq])
-        else:
-            try:
-                t_lookup = (
-                    client.table("tasks")
-                    .select("id, status")
-                    .or_(f"id.eq.{raw_prereq},extracted_item_id.eq.{raw_prereq}")
-                    .limit(1)
-                    .execute()
-                )
-                if t_lookup.data and len(t_lookup.data) > 0:
-                    prereq_task_id = str(t_lookup.data[0]["id"])
-            except Exception as exc:
-                logger.debug("Prerequisite task lookup error for %s: %s", raw_prereq, exc)
-
-        if prereq_task_id and prereq_task_id != str(tid):
-            try:
-                client.table("tasks").update({
-                    "blocked_by": prereq_task_id,
-                    "status": "blocked",
-                }).eq("id", str(tid)).execute()
-            except Exception as exc:
-                logger.warning("Failed to link resolved task dependency: %s", exc)
 
     if agent_task_ids:
         from app.api.task_agent import start_automatic_agent_task

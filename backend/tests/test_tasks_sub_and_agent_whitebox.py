@@ -344,7 +344,7 @@ class TestTaskAgentServiceAndApiWhiteBox:
         )
         access = SimpleNamespace(configured=True, repositories=[repo_rw])
 
-        # Prior draft + blank chat answer -> default fallback question
+        # Prior draft + blank chat answer -> default fallback question (non-retry prompt)
         fake_model = MagicMock()
         fake_model.invoke.return_value = SimpleNamespace(route="chat", answer="   ", repository_id=None)
         with patch("app.services.task_agent.bedrock_is_configured", return_value=True), \
@@ -353,8 +353,8 @@ class TestTaskAgentServiceAndApiWhiteBox:
              patch("app.services.task_agent.create_copilot_model", return_value=fake_model):
             st, rep, rid = asyncio.run(work_on_task(
                 wid, uid,
-                {"id": str(tid), "title": "Fix bug", "github_repository_id": 7},
-                "continue",
+                {"id": str(tid), "title": "Discuss plan", "github_repository_id": 7},
+                "clarify deliverables",
                 {"messages": [{"role": "user", "content": "plain message"}], "draft": {"repository": "acme/api", "pr_title": "T", "body": "B", "changes": [{"path": "a.py"}]}},
             ))
             assert st == "needs_input" and "What deliverable" in rep.answer and rid is None
@@ -373,20 +373,29 @@ class TestTaskAgentServiceAndApiWhiteBox:
             ))
             assert st == "needs_input" and "previously selected repository" in rep.answer
 
-        # Matching prior proposal changes forwarded into run_github_agent
+        # Matching prior proposal changes forwarded into run_github_agent on draft retry
+        draft_payload = {
+            "id": str(uuid4()),
+            "action": "implement_issue",
+            "repository": "acme/api",
+            "pr_title": "T",
+            "body": "B",
+            "changes": [{"path": "a.py", "content": "x"}],
+        }
         with patch("app.services.task_agent.bedrock_is_configured", return_value=True), \
              patch("app.services.task_agent.reserve_chat_turn"), \
              patch("app.services.task_agent.chat_access", return_value=access), \
              patch("app.services.task_agent.create_copilot_model", return_value=fake_model), \
-             patch("app.services.task_agent.github.authorize_repository", return_value={}), \
-             patch("app.services.task_agent.run_github_agent", new=AsyncMock(return_value=ChatResponse(answer="done"))) as m_gh:
+             patch("app.services.task_agent.github.authorize_repository", return_value={"id": 7}), \
+             patch("app.services.task_agent.run_github_agent", new=AsyncMock(return_value=ChatResponse(answer="done", github_draft=draft_payload))) as m_gh:
             st, _, rid = asyncio.run(work_on_task(
                 wid, uid,
                 {"id": str(tid), "title": "Fix bug", "github_repository_id": 7},
-                "inspect code",
-                {"messages": [], "draft": {"repository": "acme/api", "changes": [{"path": "a.py"}]}},
+                "continue",
+                {"messages": [{"role": "user", "content": "open a pr"}], "draft": {"repository": "acme/api", "pr_title": "T", "body": "B", "changes": [{"path": "a.py"}]}},
             ))
-            assert m_gh.await_count == 1 and rid == 7
+            assert st == "drafted" and rid == 7
+            assert "previous_proposal_changes" in m_gh.call_args.args[4]
 
     def test_task_agent_api_state_list_turns_confirm_recovery_and_manage_branches(self):
         from app.api.task_agent import (

@@ -361,17 +361,7 @@ def notify_tasks_assigned(meeting_id: UUID, task_ids: list[UUID]) -> None: ...
    - Mount it at the root and make it `POST`.
    - Require the header `X-Tick-Secret`. Compare it with `hmac.compare_digest`; if it is missing or wrong, return 401.
    - The tick runs one trivial DB query, so Supabase counts as active. In Sprint 1 it does nothing else.
-6. **Schedule the tick.** In the Supabase dashboard, enable the `pg_cron` and `pg_net` extensions first. Then run in the SQL editor (once):
-   ```sql
-   select vault.create_secret('<INTERNAL_TICK_SECRET value>', 'tick_secret');
-   select cron.schedule('actionpulse-tick', '* * * * *', $$
-     select net.http_post(
-       url     := 'https://<your-app>.onrender.com/internal/tick',
-       headers := jsonb_build_object('X-Tick-Secret',
-                  (select decrypted_secret from vault.decrypted_secrets where name = 'tick_secret'))
-     );
-   $$);
-   ```
+6. **Schedule the tick.** Follow the [Supabase Cron setup](../backend/README.md#schedule-24-hour-deadline-reminders) to configure the recurring tick and verify reminder delivery.
    Then add an UptimeRobot monitor: `GET /health` every 5 minutes.
 7. **Give BE-1 the SMTP settings** for Supabase Auth's custom SMTP.
 8. **Tests** (`tests/test_email.py`, with `send_email` monkeypatched):

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
-from app.services.llm.bedrock import create_structured_model
+from app.services.llm.bedrock import StructuredOutputError, create_structured_model
 from app.services.llm.prompt import PROMPT, REFINE_PROMPT, LLMExtraction
 
 
@@ -19,6 +19,8 @@ class LLMCall:
     latency_ms: int
     payload_hash: str
     error_code: str | None = None
+    provider: str | None = None
+    model_version: str | None = None
 
 
 def _structured_model():
@@ -39,6 +41,9 @@ def _invoke_structured(messages: list[BaseMessage]) -> tuple[LLMExtraction | Non
         calls.append(call)
         try:
             out = model.invoke(messages)
+        except StructuredOutputError as exc:
+            # The provider fallback has already run. Keep its parse failure eligible for repair.
+            out = exc.result
         except Exception as exc:
             call.latency_ms = int((time.monotonic() - started) * 1000)
             call.error_code = type(exc).__name__
@@ -49,18 +54,18 @@ def _invoke_structured(messages: list[BaseMessage]) -> tuple[LLMExtraction | Non
         usage = getattr(raw, "usage_metadata", None) or {}
         call.input_tokens = usage.get("input_tokens")
         call.output_tokens = usage.get("output_tokens")
+        call.provider = out.get("provider")
+        call.model_version = out.get("model_version")
 
         if out.get("parsed") is not None:
             return out["parsed"], calls
 
         call.error_code = "schema_mismatch"
-        error = str(out.get("parsing_error"))[:500]
         messages = [
             *messages,
-            AIMessage(content=str(raw.content) if raw else ""),
             HumanMessage(
-                content=f"Your reply did not match the required JSON schema: {error}\n"
-                "Reply again with only valid JSON for the schema."
+                content="The previous reply could not be parsed. Call the LLMExtraction tool with a valid "
+                "items array. Put concrete action items first and keep each item concise."
             ),
         ]
 
