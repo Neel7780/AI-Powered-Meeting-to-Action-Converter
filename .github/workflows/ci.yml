@@ -26,7 +26,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest pytest-cov ruff
+          pip install -r requirements.txt -c requirements-linux-py311.lock pytest pytest-cov ruff
 
       - name: Run ruff linter
         run: ruff check app/parsers app/utils tests/test_parsers.py tests/test_dates.py
@@ -38,6 +38,33 @@ jobs:
       - name: Run Sprint 1 architectural compliance audit
         run: |
           python ../.agents/skills/sprint1-code-reviewer/scripts/verify_compliance.py .
+
+  dependency-audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Audit npm lockfiles
+        run: |
+          npm audit
+          standalone=$(mktemp -d)
+          cp frontend/package.json frontend/package-lock.json "$standalone/"
+          (cd "$standalone" && npm audit)
+      - name: Audit Python deployment dependencies
+        run: |
+          python -m pip install pip-audit==2.10.1
+          pip-audit --disable-pip --no-deps -r backend/requirements-linux-py311.lock
+          worker_audit=$(mktemp)
+          # PyPI advisories use the upstream version without the CPU wheel's local suffix.
+          sed -E 's/^((torch|torchaudio|torchcodec)==[0-9.]+)\+cpu;/\1;/' \
+            diarization-worker/requirements-linux-py311.lock > "$worker_audit"
+          pip-audit --disable-pip --no-deps -r "$worker_audit"
 
   gitleaks:
     name: Secret Scanning (Gitleaks)
