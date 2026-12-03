@@ -1419,3 +1419,27 @@ def test_deleted_meeting_blocked_from_detail_summary_chapters_and_chat():
 
 
 
+
+
+def test_transcript_rejects_oversized_declared_body_before_parsing():
+    response = client.post(
+        f"/api/meetings/{uuid4()}/transcript",
+        content=b"",
+        headers={"Content-Length": str(20 * 1024 * 1024)},
+    )
+    assert response.status_code == 413
+
+
+def test_transcript_rejects_oversized_streaming_multipart_body():
+    boundary = "test-upload"
+    prefix = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+        'filename="notes.txt"\r\nContent-Type: text/plain\r\n\r\n'
+    ).encode()
+    body = (chunk for chunk in [prefix, *(b"x" * 1024 * 1024 for _ in range(12))])
+    response = client.post(
+        f"/api/meetings/{uuid4()}/transcript",
+        content=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    assert response.status_code == 413

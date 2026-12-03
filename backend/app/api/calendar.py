@@ -25,11 +25,14 @@ from app.schemas.calendar import (
     CalendarEventsResponse,
 )
 from app.services.calendar import (
+    CalendarConfigurationError,
+    decrypt_token,
     encrypt_token,
     exchange_google_code,
     fetch_calendar_events,
     get_google_auth_url,
     get_google_user_email,
+    require_calendar_credentials,
     verify_oauth_state,
 )
 
@@ -57,7 +60,11 @@ def get_connect_url(
             detail="Google Calendar integration is not configured (missing GOOGLE_CLIENT_ID)",
         )
 
-    auth_url = get_google_auth_url(user.id, workspace_id, redirect_uri)
+    try:
+        require_calendar_credentials()
+        auth_url = get_google_auth_url(user.id, workspace_id, redirect_uri)
+    except CalendarConfigurationError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     return CalendarConnectUrlResponse(auth_url=auth_url)
 
 
@@ -71,7 +78,10 @@ async def oauth_callback(
 ) -> dict:
     """Exchange OAuth code for tokens, retrieve email, and store connection."""
     try:
+        require_calendar_credentials()
         state_uid, state_wid = verify_oauth_state(payload.state)
+    except CalendarConfigurationError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -97,6 +107,8 @@ async def oauth_callback(
     refresh_token = token_data.get("refresh_token")
     access_token = token_data.get("access_token")
     expires_in = int(token_data.get("expires_in", 3600))
+    if not isinstance(access_token, str) or not access_token:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Google did not return an access token.")
 
     if not refresh_token:
         # Check if an existing connection already has a refresh token
@@ -109,13 +121,14 @@ async def oauth_callback(
             .eq("provider", "google")
             .execute()
         )
-        if existing.data and existing.data[0].get("encrypted_refresh_token"):
-            encrypted_refresh_token = existing.data[0]["encrypted_refresh_token"]
-        else:
+        encrypted_refresh_token = (existing.data or [{}])[0].get("encrypted_refresh_token") or ""
+        try:
+            decrypt_token(encrypted_refresh_token)
+        except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Google did not return a refresh token. Please revoke app access in your Google Account and try again.",
-            )
+                status.HTTP_400_BAD_REQUEST,
+                "Google did not return a usable refresh token. Revoke ActionPulse access in your Google Account and reconnect.",
+            ) from exc
     else:
         encrypted_refresh_token = encrypt_token(refresh_token)
 
@@ -134,7 +147,7 @@ async def oauth_callback(
         "provider": "google",
         "account_email": account_email,
         "encrypted_refresh_token": encrypted_refresh_token,
-        "access_token": access_token,
+        "access_token": encrypt_token(access_token),
         "token_expires_at": (now + timedelta(seconds=expires_in)).isoformat(),
         "sync_enabled": True,
         "last_synced_at": now_iso,
@@ -255,7 +268,7 @@ async def get_upcoming_events(
                 client.table("calendar_connections").update({
                     "sync_enabled": False,
                     "updated_at": datetime.now(timezone.utc).isoformat(),
-                }).eq("id", conn_row["id"]).execute()
+                }).eq("id", conn_row["id"]).eq("encrypted_refresh_token", conn_row["encrypted_refresh_token"]).execute()
             except Exception as db_exc:
                 logger.warning(f"Failed to disable sync on invalid token: {db_exc}")
         raise HTTPException(
