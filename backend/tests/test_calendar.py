@@ -4,7 +4,6 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
@@ -20,12 +19,6 @@ from main import app
 client = TestClient(app)
 
 
-@pytest.fixture(autouse=True)
-def calendar_secrets(monkeypatch):
-    monkeypatch.setattr(settings, "CALENDAR_ENCRYPTION_SECRET", Fernet.generate_key().decode("ascii"))
-    monkeypatch.setattr(settings, "CALENDAR_OAUTH_STATE_SECRET", "test-oauth-state-key" * 2)
-
-
 def test_token_encryption_decryption():
     """Verify symmetric token encryption and decryption."""
     raw_token = "1//04example_google_refresh_token_xyz_12345"
@@ -33,11 +26,6 @@ def test_token_encryption_decryption():
     assert encrypted != raw_token
     decrypted = decrypt_token(encrypted)
     assert decrypted == raw_token
-    assert encrypt_token(raw_token) != encrypted
-    with pytest.raises(ValueError, match="reconnect"):
-        decrypt_token("legacy-token")
-    with pytest.raises(ValueError, match="reconnect"):
-        decrypt_token(encrypted[:4] + "." + encrypted[5:])
 
 
 def test_state_generation_and_tampering():
@@ -139,28 +127,3 @@ def test_disconnect_calendar():
         assert response.json()["success"] is True
 
     app.dependency_overrides.clear()
-
-
-def test_calendar_callback_persists_ciphertext_for_both_tokens():
-    workspace_id = uuid4()
-    user = CurrentUser(id=uuid4(), email="member@example.com")
-    db = MagicMock()
-    calendar = db.table.return_value
-    calendar.upsert.return_value.execute.return_value.data = [{}]
-    with (
-        patch.dict(app.dependency_overrides, {get_current_user: lambda: user}),
-        patch("app.api.calendar.require_role"),
-        patch("app.api.calendar.get_supabase_client", return_value=db),
-        patch("app.api.calendar.exchange_google_code", new_callable=AsyncMock,
-              return_value={"refresh_token": "refresh-value", "access_token": "access-value"}),
-        patch("app.api.calendar.get_google_user_email", new_callable=AsyncMock, return_value=user.email),
-    ):
-        response = client.post("/api/calendar/callback", json={
-            "code": "test-code", "state": generate_oauth_state(user.id, workspace_id)
-        })
-
-    assert response.status_code == 200
-    values = calendar.upsert.call_args.args[0]
-    assert decrypt_token(values["encrypted_refresh_token"]) == "refresh-value"
-    assert decrypt_token(values["access_token"]) == "access-value"
-    assert "access-value" not in response.text

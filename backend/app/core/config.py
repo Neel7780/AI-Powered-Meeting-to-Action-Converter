@@ -44,7 +44,6 @@ class Settings:
     GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
     GOOGLE_REDIRECT_URI: str = os.getenv("GOOGLE_REDIRECT_URI", "")
     CALENDAR_ENCRYPTION_SECRET: str = os.getenv("CALENDAR_ENCRYPTION_SECRET", "")
-    CALENDAR_OAUTH_STATE_SECRET: str = os.getenv("CALENDAR_OAUTH_STATE_SECRET", "")
 
     # GitHub App integration: server-only credentials, separate from sign-in.
     GITHUB_APP_ID: str = os.getenv("GITHUB_APP_ID", "")
