@@ -201,7 +201,11 @@ async def _validate_chat_request(payload: ChatRequest, user: CurrentUser) -> tup
         except HTTPException:
             raise
         except Exception as exc:
-            logger.debug("Meeting existence check fallback in dev: %s", exc)
+            logger.warning("Could not verify chat meeting access", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not verify meeting access",
+            ) from exc
 
     query_clean = payload.query.strip()
     if not query_clean:
@@ -461,14 +465,15 @@ def list_chat_meetings(
         db = get_supabase_client()
         resp = (
             db.table("meetings")
-            .select("id, title, starts_at, status, lifecycle")
+            .select("id, title, starts_at, status, lifecycle, visibility, organiser_id, "
+                    "meeting_participants(user_id)")
             .eq("workspace_id", str(workspace_id))
-            .neq("lifecycle", "deleted")
+            .eq("lifecycle", "active")
+            .eq("meeting_participants.user_id", str(user.id))
             .order("starts_at", desc=True)
             .limit(50)
             .execute()
         )
-        raw = [m for m in (resp.data or []) if m.get("lifecycle", "active") == "active"]
         return [
             MeetingSummaryItem(
                 id=UUID(m["id"]),
@@ -476,7 +481,12 @@ def list_chat_meetings(
                 starts_at=str(m.get("starts_at") or ""),
                 status=m.get("status") or "draft"
             )
-            for m in raw
+            for m in (resp.data or [])
+            if m.get("lifecycle", "active") == "active" and (
+                m.get("visibility") != "private"
+                or m.get("organiser_id") == str(user.id)
+                or m.get("meeting_participants")
+            )
         ]
     except HTTPException:
         raise

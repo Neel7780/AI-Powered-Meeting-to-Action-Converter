@@ -11,8 +11,8 @@ from graphlib import CycleError, TopologicalSorter
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from postgrest.exceptions import APIError
 
-from app.api.meetings import _check_private_meeting_access
 from app.core.deps import (
     ORGANISER_ROLES,
     CurrentUser,
@@ -53,26 +53,12 @@ def approve_items(
     background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user)
 ) -> ApproveResponse:
-    """Approve candidate items from meeting extraction.
-    
-    Allowed roles: admin, organiser.
-    
-    Processing flow:
-    1. Validates each candidate item belongs to this meeting and has review_status='needs_review'.
-    2. Validates that any assigned owner is an active member of the workspace.
-    3. Atomically updates extracted_items to review_status='approved' with reviewed_by & reviewed_at.
-    4. For items of type='action': creates a task row and primary task_assignee row.
-    5. Dispatches task assignment email notification in background tasks.
-    """
+    """Publish reviewed actions once, with their assignees, in a single transaction."""
     # 1. Enforce RBAC
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
     workspace_id = meeting["workspace_id"]
 
     client = get_supabase_client()
-    if any(item.execution_type == "agent" for item in payload.items):
-        _check_private_meeting_access(client, meeting, user)
-        if meeting.get("ai_processing") is False:
-            raise HTTPException(409, "AI processing is disabled for this meeting.")
     requested_ids = [str(item.id) for item in payload.items]
     if len(set(requested_ids)) != len(requested_ids):
         raise HTTPException(422, "Each action can only be approved once per request.")
@@ -87,7 +73,7 @@ def approve_items(
     )
     items_by_id = {item["id"]: item for item in (items_resp.data or [])}
 
-    # Verify all requested items exist, belong to this meeting, and are in 'needs_review' status
+    # An approved item can appear in a stale tab or in a retried request.
     for item_update in payload.items:
         str_id = str(item_update.id)
         if str_id not in items_by_id:
@@ -97,10 +83,10 @@ def approve_items(
             )
         db_item = items_by_id[str_id]
         cur_status = db_item.get("review_status")
-        if cur_status != "needs_review":
+        if cur_status not in ("needs_review", "approved"):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Candidate item {str_id} has status '{cur_status}', expected 'needs_review'"
+                detail="An action has changed since you opened this review."
             )
 
     # 3. Validate that any assigned owner_user_id is an active workspace member
@@ -110,13 +96,17 @@ def approve_items(
     prerequisites: dict[str, str] = {}
     order: TopologicalSorter[str] = TopologicalSorter()
     for item_update in payload.items:
+        candidate_id = str(item_update.id)
+        db_item = items_by_id[candidate_id]
+        order.add(candidate_id)
+        if db_item.get("review_status") == "approved":
+            continue
+        if item_update.execution_type == "agent" and meeting.get("ai_processing") is False:
+            raise HTTPException(409, "AI processing is disabled for this meeting.")
         if item_update.github_repository_id is not None:
             github.repository_context(UUID(str(workspace_id)), user.id, item_update.github_repository_id)
         dumped = item_update.model_dump(exclude_unset=True)
-        candidate_id = str(item_update.id)
         updates[candidate_id] = dumped
-        db_item = items_by_id[candidate_id]
-        order.add(candidate_id)
         if db_item.get("type") == "action":
             reason = db_item.get("rejection_reason") or ""
             stored_dependency = reason.removeprefix("depends_on:") if reason.startswith("depends_on:") else None
@@ -135,10 +125,8 @@ def approve_items(
         if "deadline_date" in dumped:
             date = item_update.deadline_date
             clock = item_update.deadline_time
-            final_deadline = (
-                to_utc(date.isoformat(), clock.isoformat(timespec="seconds") if clock else None, meeting["timezone"])
-                if date else None
-            )
+            local_time = clock.isoformat(timespec="seconds") if clock else None
+            final_deadline = to_utc(date.isoformat(), local_time, meeting["timezone"]) if date else None
             if date and final_deadline is None:
                 raise HTTPException(422, "Invalid deadline for the meeting timezone.")
         deadlines[candidate_id] = final_deadline.isoformat() if isinstance(final_deadline, datetime) else final_deadline
@@ -176,146 +164,91 @@ def approve_items(
     if external_ids:
         for field in ("id", "extracted_item_id"):
             rows = (
-                client.table("tasks").select("id, extracted_item_id, meeting_id, status")
+                client.table("tasks").select("id, extracted_item_id, meeting_id")
                 .eq("workspace_id", str(workspace_id)).in_(field, external_ids).execute().data or []
             )
             for row in rows:
                 if row["meeting_id"] != str(meeting_id):
-                    other_meeting = require_meeting_role(UUID(row["meeting_id"]), ORGANISER_ROLES, user)
-                    _check_private_meeting_access(client, other_meeting, user)
-                prerequisite_tasks[row[field]] = (row["id"], row["status"])
+                    require_meeting_role(UUID(row["meeting_id"]), ORGANISER_ROLES, user)
+                prerequisite_tasks[row[field]] = row["id"]
         if any(ref not in prerequisite_tasks for ref in external_ids):
             raise HTTPException(409, "Approve the prerequisite action first or include it in this approval.")
 
-    now_utc_str = datetime.now(UTC).isoformat()
-    new_task_ids: list[UUID] = []
-    agent_task_ids: list[UUID] = []
+    work_items = []
+    for candidate_id in ordered_ids:
+        db_item = items_by_id[candidate_id]
+        work_item: dict = {"id": candidate_id}
+        work_items.append(work_item)
+        if db_item.get("review_status") == "approved":
+            continue
 
-    # 4. Create prerequisites first so dependents start in the right board column.
-    for str_id in ordered_ids:
-        db_item = items_by_id[str_id]
-        dumped = updates[str_id]
-
-        final_task = dumped.get("task", db_item.get("task"))
+        dumped = updates[candidate_id]
         is_agent = dumped.get("execution_type") == "agent"
         final_owner = None if is_agent else dumped.get("owner_user_id", db_item.get("owner_user_id"))
-        final_deadline = deadlines[str_id]
-        final_priority = dumped.get("priority", db_item.get("priority") or "normal")
-
-        # Step 4a: Update extracted_items (enforce extracted_review_chk: status + reviewed_by + reviewed_at)
-        update_item_payload = {
-            "review_status": "approved",
-            "reviewed_by": str(user.id),
-            "reviewed_at": now_utc_str,
-        }
-        if "task" in dumped:
-            update_item_payload["task"] = dumped["task"]
-        if "owner_user_id" in dumped:
-            update_item_payload["owner_user_id"] = str(dumped["owner_user_id"]) if dumped["owner_user_id"] else None
+        final_deadline = deadlines[candidate_id]
+        prerequisite = prerequisites.get(candidate_id)
+        changes = {"owner_user_id": str(final_owner) if final_owner else None}
+        if "task" in dumped and dumped["task"] is not None:
+            if db_item["type"] == "action" and not dumped["task"].strip():
+                raise HTTPException(422, "An action needs a title before it can be approved.")
+            changes["task"] = dumped["task"]
         if "deadline_utc" in dumped or "deadline_date" in dumped:
-            update_item_payload["deadline_utc"] = final_deadline
-            update_item_payload["deadline_timezone"] = meeting["timezone"] if final_deadline else None
+            changes["deadline_utc"] = final_deadline
+            changes["deadline_timezone"] = meeting["timezone"] if final_deadline else None
         if "blocked_by_id" in dumped:
-            ref = prerequisites.get(str_id)
-            update_item_payload["rejection_reason"] = f"depends_on:{ref}" if ref else None
-        if "priority" in dumped:
-            update_item_payload["priority"] = dumped["priority"]
+            changes["rejection_reason"] = f"depends_on:{prerequisite}" if prerequisite else None
+        if dumped.get("priority") is not None:
+            changes["priority"] = dumped["priority"]
+        work_item["changes"] = changes
 
-        try:
-            client.table("extracted_items").update(update_item_payload).eq("id", str_id).execute()
-        except Exception as exc:
-            logger.error("Failed to update extracted item %s: %s", str_id, exc)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to update extracted item: {exc}"
-            ) from exc
-
-        # Step 4b: If type == 'action', convert to task
-        if db_item.get("type") == "action":
-            prereq_task_id, prereq_status = prerequisite_tasks.get(prerequisites.get(str_id), (None, None))
-
-            final_description = dumped.get("description") or db_item.get("source_excerpt") or ""
-            task_insert = {
+        if db_item["type"] == "action":
+            external_owner = db_item.get("owner_name") if not final_owner else None
+            work_item["task"] = {
                 "workspace_id": str(workspace_id),
-                "meeting_id": str(meeting_id),
-                "extracted_item_id": str_id,
-                "title": (final_task or db_item.get("task") or "Untitled Action")[:500],
-                "description": final_description,
-                "deadline_utc": final_deadline,
-                "priority": final_priority,
-                "status": "blocked" if prereq_task_id and prereq_status != "done" else "todo",
-                "blocked_by": prereq_task_id,
-                "source_excerpt": db_item["source_excerpt"],  # Must match verbatim per validate_task_source trigger
-                "created_by": str(user.id),
-                "external_owner_label": (
-                    "AI Agent" if is_agent
-                    else (db_item.get("owner_name") if not final_owner else None)
-                ),
+                "title": (changes.get("task") or db_item.get("task") or "Untitled Action")[:500].strip(),
+                "description": dumped.get("description") or db_item.get("source_excerpt") or "",
+                "external_owner_label": "AI Agent" if is_agent else external_owner,
+                "execution_type": "agent" if is_agent else "human",
+                "agent_run_status": "queued" if is_agent else None,
+                "github_repository_id": dumped.get("github_repository_id") if is_agent else None,
             }
-            if is_agent:
-                task_insert.update(execution_type="agent", agent_run_status="idle")
-                if dumped.get("github_repository_id") is not None:
-                    task_insert["github_repository_id"] = dumped["github_repository_id"]
+            if prerequisite:
+                if prerequisite in items_by_id:
+                    work_item["prerequisite_candidate_id"] = prerequisite
+                else:
+                    work_item["prerequisite_task_id"] = prerequisite_tasks[prerequisite]
 
-            try:
-                t_resp = client.table("tasks").insert(task_insert).execute()
-                if not t_resp.data:
-                    raise RuntimeError("Database returned empty record on task insertion")
-                task_record = t_resp.data[0]
-                task_id = UUID(str(task_record["id"]))
-                new_task_ids.append(task_id)
-                if is_agent:
-                    agent_task_ids.append(task_id)
-                prerequisite_tasks[str_id] = (str(task_id), task_insert["status"])
-            except Exception as exc:
-                err_str = str(exc).lower()
-                if "unique" in err_str or "conflict" in err_str or "extracted_item_id" in err_str:
-                    logger.warning("Conflict creating task for extracted item %s: %s", str_id, exc)
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=f"A task has already been created for candidate item {str_id}"
-                    ) from exc
-                logger.error("Task creation failed for item %s: %s", str_id, exc)
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail=f"Failed to create task for approved action item: {exc}"
-                ) from exc
+    try:
+        result = client.rpc("service_approve_meeting_items", {
+            "p_meeting_id": str(meeting_id), "p_actor_id": str(user.id), "p_items": work_items,
+        }).execute()
+    except APIError as exc:
+        if exc.code in ("PT409", "PT422"):
+            raise HTTPException(int(exc.code[2:]), exc.message) from exc
+        logger.exception("Could not approve meeting actions for %s", meeting_id)
+        raise HTTPException(500, "Could not publish the actions. Please try again.") from exc
 
-            # If an assigned workspace member is specified, insert into task_assignees
-            if final_owner:
-                assignee_insert = {
-                    "task_id": str(task_id),
-                    "user_id": str(final_owner),
-                    "is_primary": True,
-                }
-                try:
-                    client.table("task_assignees").insert(assignee_insert).execute()
-                except Exception as exc:
-                    logger.error("Failed to insert task_assignee for task %s: %s", task_id, exc)
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail=f"Failed to assign task: {exc}"
-                    ) from exc
-
-    if agent_task_ids:
+    tasks = result.data or []
+    new_tasks = [row for row in tasks if row["created"]]
+    new_task_ids = [UUID(row["task_id"]) for row in new_tasks]
+    if any(row["is_agent"] for row in new_tasks):
         from app.api.task_agent import start_automatic_agent_task
 
-        client.table("tasks").update({"agent_run_status": "queued"}).eq(
-            "workspace_id", str(workspace_id),
-        ).in_("id", [str(task_id) for task_id in agent_task_ids]).eq("agent_run_status", "idle").execute()
-        for task_id in agent_task_ids:
-            background_tasks.add_task(start_automatic_agent_task, UUID(str(workspace_id)), task_id, user.id)
+        for row in new_tasks:
+            if row["is_agent"]:
+                background_tasks.add_task(
+                    start_automatic_agent_task, UUID(str(workspace_id)), UUID(row["task_id"]), user.id,
+                )
 
-    # 5. Dispatch task assignment email and Slack meeting/task notifications in background
     if new_task_ids:
         background_tasks.add_task(notify_tasks_assigned, meeting_id, new_task_ids)
-    if workspace_has_active_slack(workspace_id, db=client):
-        emit_meeting_approved(meeting_id, workspace_id, user.id, new_task_ids, db=client)
-        background_tasks.add_task(process_slack_outbox, workspace_id)
+        if workspace_has_active_slack(workspace_id, db=client):
+            emit_meeting_approved(meeting_id, workspace_id, user.id, new_task_ids, db=client)
+            background_tasks.add_task(process_slack_outbox, workspace_id)
 
     return ApproveResponse(
         approved=len(payload.items),
-        task_ids=new_task_ids
+        task_ids=[UUID(row["task_id"]) for row in tasks]
     )
 
 
@@ -373,7 +306,12 @@ def reject_items(
 
     try:
         for item_id in requested_ids:
-            client.table("extracted_items").update(reject_update).eq("id", item_id).execute()
+            result = client.table("extracted_items").update(reject_update).eq("id", item_id) \
+                .eq("review_status", "needs_review").execute()
+            if not result.data:
+                raise HTTPException(409, "An action has changed since you opened this review.")
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error("Failed to reject items for meeting %s: %s", meeting_id, exc)
         raise HTTPException(

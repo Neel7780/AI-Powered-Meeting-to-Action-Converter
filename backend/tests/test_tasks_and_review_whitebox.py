@@ -496,42 +496,16 @@ class TestReviewApiWhiteBox:
                     "items": [{"id": item_id, "deadline_date": date(2026, 12, 10).isoformat()}]
                 }).status_code == 422
 
-            # 4. extracted_items update error -> 500
-            ei_tbl = MagicMock()
-            ei_tbl.select.return_value = ei_tbl
-            ei_tbl.eq.return_value = ei_tbl
-            ei_tbl.in_.return_value = ei_tbl
-            ei_tbl.update.return_value = ei_tbl
-            ei_tbl.execute.side_effect = [
-                MagicMock(data=[{"id": item_id, "type": "action", "task": "T", "review_status": "needs_review", "source_excerpt": "T"}]),
-                RuntimeError("upd err"),
-            ]
-            db.table.return_value = ei_tbl
-            with patch("app.api.review.require_meeting_role", return_value=meeting_ok), \
-                 patch("app.api.review.get_supabase_client", return_value=db):
-                assert client.post(f"/api/meetings/{mid}/approve", json={"items": [{"id": item_id}]}).status_code == 500
+            # Transaction failures are returned as an error with no published tasks.
+            from postgrest.exceptions import APIError
 
-            # 5. tasks insert returns empty -> 500; unique conflict -> 409; task_assignees insert error -> 500
-            for exc_or_empty, code in [(MagicMock(data=[]), 500), (RuntimeError("unique extracted_item_id"), 409)]:
-                ei_ok = _q([{"id": item_id, "type": "action", "task": "T", "review_status": "needs_review", "source_excerpt": "T"}])
-                t_tbl = _q(side_effect=exc_or_empty if isinstance(exc_or_empty, Exception) else None)
-                if not isinstance(exc_or_empty, Exception):
-                    t_tbl.insert.return_value.execute.return_value = exc_or_empty
-                db.table.side_effect = lambda n, e=ei_ok, t=t_tbl: e if n == "extracted_items" else t
+            db.table.return_value = _q([{"id": item_id, "type": "action", "task": "T", "review_status": "needs_review", "source_excerpt": "T"}])
+            for error_code, status_code in [("XX000", 500), ("PT409", 409)]:
+                db.rpc.return_value.execute.side_effect = APIError({"code": error_code, "message": "approval failed"})
                 with patch("app.api.review.require_meeting_role", return_value=meeting_ok), \
                      patch("app.api.review.get_supabase_client", return_value=db):
-                    assert client.post(f"/api/meetings/{mid}/approve", json={"items": [{"id": item_id}]}).status_code == code
-
-            ei_ok = _q([{"id": item_id, "type": "action", "task": "T", "owner_user_id": str(uid), "review_status": "needs_review", "source_excerpt": "T"}])
-            t_ok = _q([{"id": str(uuid4())}])
-            ta_err = _q(side_effect=RuntimeError("ta fail"))
-            db.table.side_effect = lambda n: (
-                ei_ok if n == "extracted_items"
-                else (t_ok if n == "tasks" else (ta_err if n == "task_assignees" else _q([{"user_id": str(uid)}])))
-            )
-            with patch("app.api.review.require_meeting_role", return_value=meeting_ok), \
-                 patch("app.api.review.get_supabase_client", return_value=db):
-                assert client.post(f"/api/meetings/{mid}/approve", json={"items": [{"id": item_id}]}).status_code == 500
+                    assert client.post(f"/api/meetings/{mid}/approve", json={"items": [{"id": item_id}]}).status_code == status_code
+            db.rpc.return_value.execute.side_effect = None
 
             # 6. Full agent item + depends_on resolution (topological order + external prereq check) + Slack outbox
             id1, id2 = str(uuid4()), str(uuid4())
@@ -549,11 +523,16 @@ class TestReviewApiWhiteBox:
                 MagicMock(data=[]),               # agent queued update
             ]
             db.table.side_effect = lambda n: ei_batch if n == "extracted_items" else t_batch
+            db.rpc.return_value.execute.return_value.data = [
+                {"task_id": tid1, "created": True, "is_agent": True},
+                {"task_id": tid2, "created": True, "is_agent": False},
+            ]
             with patch("app.api.review.require_meeting_role", return_value=meeting_ok), \
                  patch("app.api.review.get_supabase_client", return_value=db), \
                  patch("app.api.review.github.repository_context", return_value={"id": 77, "repo_full_name": "o/r"}), \
                  patch("app.api.task_agent.start_automatic_agent_task"), \
                  patch("app.api.review.workspace_has_active_slack", return_value=True), \
+                 patch("app.api.review.notify_tasks_assigned"), \
                  patch("app.api.review.emit_meeting_approved"), \
                  patch("app.api.review.process_slack_outbox"):
                 resp = client.post(f"/api/meetings/{mid}/approve", json={
@@ -577,6 +556,7 @@ class TestReviewApiWhiteBox:
                 MagicMock(data=[{"id": tid1}]),  # task insert
             ]
             db.table.side_effect = lambda n: ei_ext if n == "extracted_items" else t_ext
+            db.rpc.return_value.execute.return_value.data = [{"task_id": tid1, "created": False, "is_agent": False}]
             with patch("app.api.review.require_meeting_role", return_value=meeting_ok), \
                  patch("app.api.review.get_supabase_client", return_value=db), \
                  patch("app.api.review.workspace_has_active_slack", return_value=False):
@@ -655,11 +635,12 @@ class TestReviewApiWhiteBox:
             # Approve agent item without github_repository_id -> covers review.py 213->216
             ei_id = str(uuid4())
             tk_id = str(uuid4())
-            cand_row = {"id": ei_id, "meeting_id": str(mid), "workspace_id": str(wid), "review_status": "needs_review", "title": "Docs AI", "description": None, "deadline_at": None, "priority": "normal", "owner_user_id": None, "owner_name": None, "source_excerpt": "Handle docs"}
+            cand_row = {"id": ei_id, "type": "action", "meeting_id": str(mid), "workspace_id": str(wid), "review_status": "needs_review", "title": "Docs AI", "description": None, "deadline_at": None, "priority": "normal", "owner_user_id": None, "owner_name": None, "source_excerpt": "Handle docs"}
             db.table.side_effect = lambda n: (
                 _q([cand_row]) if n == "extracted_items"
                 else (_q([{"id": tk_id, "workspace_id": str(wid), "meeting_id": str(mid), "title": "Docs AI", "source_excerpt": "Handle docs", "created_by": str(uid), "created_at": "2026-12-01"}]) if n == "tasks" else _q([]))
             )
+            db.rpc.return_value.execute.return_value.data = [{"task_id": tk_id, "created": False, "is_agent": True}]
             with patch("app.api.review.require_meeting_role", return_value=meeting_ok), \
                  patch("app.api.review.get_supabase_client", return_value=db), \
                  patch("app.api.task_agent.start_automatic_agent_task"):

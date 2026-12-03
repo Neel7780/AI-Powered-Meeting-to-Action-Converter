@@ -918,8 +918,8 @@ class TestSlackIdentityEventsAgentInteractionsAndWorkerWhiteBox:
         with patch("app.services.slack.outbox_worker._assert_installation_binding", return_value=inst), \
              patch("app.services.slack.outbox_worker.get_workspace_slack_settings", return_value=ws_set_on), \
              patch("app.services.slack.outbox_worker._load_task_context", return_value=(
-                 {"id": "t1", "title": "Fix", "status": "todo", "execution_type": "agent", "slack_delivery_required": True, "blocked_by": None, "meeting_id": "m1"},
-                 {"id": "m1", "title": "Sync", "visibility": "workspace", "ai_processing": True, "organiser_id": "org1", "timezone": "UTC"},
+                 {"id": "t1", "workspace_id": "w1", "title": "Fix", "status": "todo", "execution_type": "agent", "slack_delivery_required": True, "blocked_by": None, "meeting_id": "m1"},
+                 {"id": "m1", "lifecycle": "active", "title": "Sync", "visibility": "workspace", "ai_processing": True, "organiser_id": "org1", "timezone": "UTC"},
                  ["u1"],
              )), \
              patch("app.services.slack.outbox_worker.get_verified_slack_user_ids", return_value={"u1": "U1", "org1": "U_ORG"}), \

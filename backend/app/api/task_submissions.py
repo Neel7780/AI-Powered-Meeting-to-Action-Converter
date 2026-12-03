@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field, HttpUrl, field_validator, model_validator
 from app.api.meetings import _check_private_meeting_access
 from app.core.deps import ORGANISER_ROLES, WORKSPACE_ROLES, CurrentUser, get_current_user, require_role
 from app.core.supabase import get_supabase_client
+from app.services.slack.events import enqueue_outbox_event, workspace_has_active_slack
+from app.services.slack.outbox_worker import process_slack_outbox
 from app.services.task_submissions import SUBMISSIONS_BUCKET, send_submission_email
 
 router = APIRouter(prefix="/{workspace_id}/tasks/{task_id}/submissions")
@@ -302,6 +304,18 @@ def finalize_task_submission(
         raise
     if changed:
         background.add_task(send_submission_email, str(submission_id))
+        if workspace_has_active_slack(workspace_id, db=access.db):
+            enqueue_outbox_event(
+                workspace_id,
+                "task_submitted",
+                entity_type="task",
+                entity_id=task_id,
+                actor_user_id=user.id,
+                payload={"task_id": str(task_id), "submission_id": str(submission_id)},
+                idempotency_key=f"task_submitted:{submission_id}",
+                db=access.db,
+            )
+            background.add_task(process_slack_outbox, workspace_id)
 
 
 @router.get("/{submission_id}/files/{attachment_id}")

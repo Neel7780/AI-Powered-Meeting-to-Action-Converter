@@ -8,11 +8,13 @@ services:
     branch: main
     autoDeployTrigger: checksPass
     rootDir: backend
-    buildCommand: pip install -r requirements.txt
+    buildCommand: pip install -r requirements.txt -c requirements-linux-py311.lock
     # FastAPI is ASGI: Render's default `gunicorn your_application.wsgi` is a placeholder
     # and gunicorn isn't installed, so the service exits with status 127.
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
+      - key: ENVIRONMENT
+        value: production
       # New Render services default to Python 3.14; CI tests on 3.11.
       - key: PYTHON_VERSION
         value: 3.11.16

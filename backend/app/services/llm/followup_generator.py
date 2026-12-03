@@ -62,72 +62,15 @@ SUBJECT: [Clear, compelling subject line]
 """
 
 
-def _get_demo_meeting_data(meeting_id: UUID | str) -> dict[str, Any]:
-    """Rich demo fixture for developer testing and offline validation."""
-    return {
-        "id": str(meeting_id),
-        "title": "Sprint 2 Architecture & AI Staging Review",
-        "starts_at": "2026-10-24T10:00:00Z",
-        "timezone": "Asia/Kolkata",
-        "organiser_name": "Madhav Chauhan",
-        "ai_processing": True,
-        "participants": [
-            {"participant_id": "10000000-0000-0000-0000-000000000001", "user_id": "00000000-0000-0000-0000-000000000001", "name": "Arnav Pandita", "email": "arnav.pandita@workspace.io", "is_organiser": False, "is_attendee": True},
-            {"participant_id": "10000000-0000-0000-0000-000000000002", "user_id": "00000000-0000-0000-0000-000000000002", "name": "Bharat Odedara", "email": "bharat.odedara@workspace.io", "is_organiser": False, "is_attendee": True},
-            {"participant_id": "10000000-0000-0000-0000-000000000003", "user_id": "00000000-0000-0000-0000-000000000003", "name": "Yuvraj Katara", "email": "yuvraj.katara@workspace.io", "is_organiser": False, "is_attendee": True},
-            {"participant_id": "10000000-0000-0000-0000-000000000004", "user_id": "00000000-0000-0000-0000-000000000004", "name": "Madhav Chauhan", "email": "madhav.chauhan@workspace.io", "is_organiser": True, "is_attendee": True},
-            {"participant_id": "10000000-0000-0000-0000-000000000005", "user_id": "00000000-0000-0000-0000-000000000005", "name": "Harshil Patel", "email": "harshil.patel@workspace.io", "is_organiser": False, "is_attendee": True},
-        ],
-        "decisions": [
-            {"text": "Confirmed zero-budget architecture using FastAPI, Supabase free tier, and Gemini 3.1 Flash-Lite.", "speaker": "Madhav Chauhan"},
-            {"text": "All candidate action items require human organizer approval before publishing to Kanban.", "speaker": "Yuvraj Katara"},
-            {"text": "WhatsApp sharing will use zero-cost wa.me prefilled URL links instead of paid Business API.", "speaker": "Harshil Patel"}
-        ],
-        "tasks": [
-            {
-                "id": "t-1",
-                "title": "Build 1-Click WhatsApp share link generator",
-                "owner_id": "00000000-0000-0000-0000-000000000005",
-                "owner_name": "Harshil Patel",
-                "deadline": "2026-11-02",
-                "priority": "high",
-                "quote": "Harshil will complete the wa.me URL generator component by Monday."
-            },
-            {
-                "id": "t-2",
-                "title": "Configure Brevo free SMTP and email delivery fallback",
-                "owner_id": "00000000-0000-0000-0000-000000000002",
-                "owner_name": "Bharat Odedara",
-                "deadline": "2026-11-03",
-                "priority": "urgent",
-                "quote": "Bharat will wire up Brevo HTTPS API to bypass Render outbound SMTP blocks."
-            },
-            {
-                "id": "t-3",
-                "title": "Implement RLS database policies for workspace invites",
-                "owner_id": "00000000-0000-0000-0000-000000000001",
-                "owner_name": "Arnav Pandita",
-                "deadline": "2026-11-04",
-                "priority": "normal",
-                "quote": "Arnav will write the migration for workspace_invites with RLS enforcement."
-            }
-        ],
-        "transcript_summary": "The team reviewed the Sprint 2 deliverables, aligning on the staging review gate, email delivery constraints on Render, and Kanban task flow."
-    }
-
-
 def _load_meeting_context(
     meeting_id: UUID | str,
-    allow_demo_fallback: bool = False,
 ) -> dict[str, Any]:
-    """Fetch meeting data from Supabase; demo fallback is strictly limited to explicit local dev mode."""
+    """Fetch meeting data from Supabase."""
     m_id_str = str(meeting_id)
     try:
         supabase = get_supabase_client()
         m_resp = supabase.table("meetings").select("*").eq("id", m_id_str).execute()
         if not m_resp.data:
-            if allow_demo_fallback:
-                return _get_demo_meeting_data(meeting_id)
             raise MeetingNotFoundError(f"Meeting {m_id_str} was not found.")
 
         meeting = m_resp.data[0]
@@ -234,9 +177,6 @@ def _load_meeting_context(
     except MeetingNotFoundError:
         raise
     except Exception as exc:
-        if allow_demo_fallback:
-            logger.warning("Falling back to demo fixtures for meeting context %s: %s", meeting_id, exc)
-            return _get_demo_meeting_data(meeting_id)
         logger.error("Failed to load meeting context %s: %s", meeting_id, exc, exc_info=True)
         raise MeetingContextLoadError("Unable to load meeting details right now. Please retry.") from exc
 
@@ -582,10 +522,9 @@ def generate_meeting_followup(
     target_name: Optional[str] = None,
     tone: FollowUpTone = FollowUpTone.EXECUTIVE,
     target_participant_id: Optional[UUID | str] = None,
-    allow_demo_fallback: bool = False,
 ) -> DraftFollowUpResponse:
     """Generate a personalized meeting follow-up draft using Amazon Bedrock."""
-    ctx = _load_meeting_context(meeting_id, allow_demo_fallback=allow_demo_fallback)
+    ctx = _load_meeting_context(meeting_id)
     m_title = ctx.get("title", "Meeting")
 
     # Determine whether this is an explicit team-wide draft or a targeted 1-to-1 follow-up

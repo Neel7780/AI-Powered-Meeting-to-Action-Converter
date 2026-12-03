@@ -353,15 +353,7 @@ export default function TeamPage() {
         p_new_role: newRole,
       });
 
-      if (rpcErr) {
-        const { error: directErr } = await supabase
-          .from("workspace_members")
-          .update({ role: newRole })
-          .eq("workspace_id", workspaceId)
-          .eq("user_id", member.userId);
-
-        if (directErr) throw directErr;
-      }
+      if (rpcErr) throw rpcErr;
 
       setMembers((prev) =>
         prev.map((m) => (m.userId === member.userId ? { ...m, role: newRole } : m))
@@ -392,11 +384,10 @@ export default function TeamPage() {
     setActionError(null);
 
     try {
-      const { error: removeErr } = await supabase
-        .from("workspace_members")
-        .delete()
-        .eq("workspace_id", workspaceId)
-        .eq("user_id", member.userId);
+      const { error: removeErr } = await supabase.rpc("remove_workspace_member", {
+        p_workspace_id: workspaceId,
+        p_target_user_id: member.userId,
+      });
 
       if (removeErr) throw removeErr;
 
@@ -773,7 +764,7 @@ export default function TeamPage() {
 
                     {/* Member actions */}
                     <div className="flex items-center gap-2">
-                      {isAdmin && !member.isCurrentUser && member.role !== "owner" && (
+                      {isAdmin && !member.isCurrentUser && member.role !== "owner" && (isOwner || member.role !== "admin") && (
                         <Button
                           variant="ghost"
                           size="sm"

@@ -9,12 +9,66 @@ from langchain_core.messages import AIMessage
 
 from app.api.followup import draft_followup, send_followup
 from app.core.config import settings
-from app.core.deps import CurrentUser, DEV_USER_ID
+from app.core.deps import CurrentUser
 from app.schemas.followup import (
     DraftFollowUpRequest,
     FollowUpTone,
     SendFollowUpRequest,
 )
+
+
+def _meeting_context(meeting_id: UUID | str) -> dict:
+    """Sample meeting context for follow-up tests."""
+    return {
+        "id": str(meeting_id),
+        "title": "Sprint 2 Architecture & AI Staging Review",
+        "starts_at": "2026-10-24T10:00:00Z",
+        "timezone": "Asia/Kolkata",
+        "organiser_name": "Madhav Chauhan",
+        "ai_processing": True,
+        "participants": [
+            {"participant_id": "10000000-0000-0000-0000-000000000001", "user_id": "00000000-0000-0000-0000-000000000001", "name": "Arnav Pandita", "email": "arnav.pandita@workspace.io", "is_organiser": False, "is_attendee": True},
+            {"participant_id": "10000000-0000-0000-0000-000000000002", "user_id": "00000000-0000-0000-0000-000000000002", "name": "Bharat Odedara", "email": "bharat.odedara@workspace.io", "is_organiser": False, "is_attendee": True},
+            {"participant_id": "10000000-0000-0000-0000-000000000003", "user_id": "00000000-0000-0000-0000-000000000003", "name": "Yuvraj Katara", "email": "yuvraj.katara@workspace.io", "is_organiser": False, "is_attendee": True},
+            {"participant_id": "10000000-0000-0000-0000-000000000004", "user_id": "00000000-0000-0000-0000-000000000004", "name": "Madhav Chauhan", "email": "madhav.chauhan@workspace.io", "is_organiser": True, "is_attendee": True},
+            {"participant_id": "10000000-0000-0000-0000-000000000005", "user_id": "00000000-0000-0000-0000-000000000005", "name": "Harshil Patel", "email": "harshil.patel@workspace.io", "is_organiser": False, "is_attendee": True},
+        ],
+        "decisions": [
+            {"text": "Confirmed zero-budget architecture using FastAPI, Supabase free tier, and Gemini 3.1 Flash-Lite.", "speaker": "Madhav Chauhan"},
+            {"text": "All candidate action items require human organizer approval before publishing to Kanban.", "speaker": "Yuvraj Katara"},
+            {"text": "WhatsApp sharing will use zero-cost wa.me prefilled URL links instead of paid Business API.", "speaker": "Harshil Patel"}
+        ],
+        "tasks": [
+            {
+                "id": "t-1",
+                "title": "Build 1-Click WhatsApp share link generator",
+                "owner_id": "00000000-0000-0000-0000-000000000005",
+                "owner_name": "Harshil Patel",
+                "deadline": "2026-11-02",
+                "priority": "high",
+                "quote": "Harshil will complete the wa.me URL generator component by Monday."
+            },
+            {
+                "id": "t-2",
+                "title": "Configure Brevo free SMTP and email delivery fallback",
+                "owner_id": "00000000-0000-0000-0000-000000000002",
+                "owner_name": "Bharat Odedara",
+                "deadline": "2026-11-03",
+                "priority": "urgent",
+                "quote": "Bharat will wire up Brevo HTTPS API to bypass Render outbound SMTP blocks."
+            },
+            {
+                "id": "t-3",
+                "title": "Implement RLS database policies for workspace invites",
+                "owner_id": "00000000-0000-0000-0000-000000000001",
+                "owner_name": "Arnav Pandita",
+                "deadline": "2026-11-04",
+                "priority": "normal",
+                "quote": "Arnav will write the migration for workspace_invites with RLS enforcement."
+            }
+        ],
+        "transcript_summary": "The team reviewed the Sprint 2 deliverables, aligning on the staging review gate, email delivery constraints on Render, and Kanban task flow."
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +80,7 @@ def configured_bedrock(monkeypatch):
 def test_draft_followup_team_wide_success():
     """Admin or organiser can generate a team-wide follow-up draft."""
     meeting_id = uuid4()
-    mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
+    mock_user = CurrentUser(id=uuid4(), email="admin@actionpulse.app")
 
     meeting_record = {
         "id": str(meeting_id),
@@ -41,7 +95,7 @@ def test_draft_followup_team_wide_success():
     )
 
     with patch("app.api.followup.require_meeting_role", return_value=meeting_record), \
-         patch("app.services.llm.followup_generator.get_supabase_client", side_effect=RuntimeError("offline")), \
+         patch("app.services.llm.followup_generator._load_meeting_context", side_effect=_meeting_context), \
          patch("app.services.llm.followup_generator.create_chat_model", return_value=mock_llm):
         res = draft_followup(
             meeting_id=meeting_id,
@@ -62,7 +116,7 @@ def test_draft_followup_personalized_member_success():
     """Generating personalized 1-to-1 follow-up targets specific member and scopes recipient email."""
     meeting_id = uuid4()
     target_user_id = UUID("00000000-0000-0000-0000-000000000002")
-    mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
+    mock_user = CurrentUser(id=uuid4(), email="admin@actionpulse.app")
 
     meeting_record = {
         "id": str(meeting_id),
@@ -77,7 +131,7 @@ def test_draft_followup_personalized_member_success():
     )
 
     with patch("app.api.followup.require_meeting_role", return_value=meeting_record), \
-         patch("app.services.llm.followup_generator.get_supabase_client", side_effect=RuntimeError("offline")), \
+         patch("app.services.llm.followup_generator._load_meeting_context", side_effect=_meeting_context), \
          patch("app.services.llm.followup_generator.create_chat_model", return_value=mock_llm):
         res = draft_followup(
             meeting_id=meeting_id,
@@ -98,7 +152,7 @@ def test_draft_followup_personalized_member_success():
 def test_draft_followup_chat_tone():
     """Chat tone produces Slack/WhatsApp formatted message with emojis and bullets."""
     meeting_id = uuid4()
-    mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
+    mock_user = CurrentUser(id=uuid4(), email="admin@actionpulse.app")
 
     meeting_record = {
         "id": str(meeting_id),
@@ -113,7 +167,7 @@ def test_draft_followup_chat_tone():
     )
 
     with patch("app.api.followup.require_meeting_role", return_value=meeting_record), \
-         patch("app.services.llm.followup_generator.get_supabase_client", side_effect=RuntimeError("offline")), \
+         patch("app.services.llm.followup_generator._load_meeting_context", side_effect=_meeting_context), \
          patch("app.services.llm.followup_generator.create_chat_model", return_value=mock_llm):
         res = draft_followup(
             meeting_id=meeting_id,
@@ -128,7 +182,7 @@ def test_draft_followup_chat_tone():
 def test_send_followup_success():
     """Dispatching email calls zero-budget email service."""
     meeting_id = uuid4()
-    mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
+    mock_user = CurrentUser(id=uuid4(), email="admin@actionpulse.app")
 
     meeting_record = {
         "id": str(meeting_id),
@@ -156,7 +210,7 @@ def test_send_followup_success():
 def test_send_followup_always_renders_server_html_from_final_markdown_and_subject():
     """Send endpoint always renders branded server HTML from final subject & Markdown (never trusts stale client HTML)."""
     meeting_id = uuid4()
-    mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
+    mock_user = CurrentUser(id=uuid4(), email="admin@actionpulse.app")
     meeting_record = {
         "id": str(meeting_id),
         "workspace_id": str(uuid4()),
@@ -216,11 +270,10 @@ def test_render_email_html_and_whatsapp_preserve_sections_and_tables():
     from app.services.llm.followup_generator import (
         _build_deterministic_followup,
         _generate_whatsapp_url,
-        _get_demo_meeting_data,
         _render_email_html,
     )
 
-    ctx = _get_demo_meeting_data(uuid4())
+    ctx = _meeting_context(uuid4())
     subj, exec_md = _build_deterministic_followup(ctx, None, None, FollowUpTone.EXECUTIVE)
     exec_html = _render_email_html(ctx["title"], subj, exec_md)
 
@@ -245,7 +298,7 @@ def test_draft_followup_rejects_unresolved_individual_targets():
     )
 
     meeting_id = uuid4()
-    mock_user = CurrentUser(id=DEV_USER_ID, email="admin@actionpulse.app")
+    mock_user = CurrentUser(id=uuid4(), email="admin@actionpulse.app")
     meeting_record = {
         "id": str(meeting_id),
         "workspace_id": str(uuid4()),
@@ -254,7 +307,7 @@ def test_draft_followup_rejects_unresolved_individual_targets():
     }
 
     with patch("app.api.followup.require_meeting_role", return_value=meeting_record), \
-         patch("app.services.llm.followup_generator.get_supabase_client", side_effect=RuntimeError("offline")), \
+         patch("app.services.llm.followup_generator._load_meeting_context", side_effect=_meeting_context), \
          patch("app.services.llm.followup_generator.create_chat_model") as mock_model:
         # 1. Stale UUID even with matching display name is rejected with HTTP 422
         with pytest.raises(HTTPException) as exc_stale:
@@ -290,7 +343,6 @@ def test_draft_followup_rejects_unresolved_individual_targets():
                 target_user_id=None,
                 target_name="Alex Nonexistent",
                 tone=FollowUpTone.EXECUTIVE,
-                allow_demo_fallback=True,
             )
         mock_model.assert_not_called()
 

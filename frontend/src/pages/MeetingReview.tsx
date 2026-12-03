@@ -113,6 +113,19 @@ export function MeetingReview({
       if (onChanged) void onChanged();
     } catch (error) {
       setMessage({ text: (error as Error).message || 'Could not finish that action.', error: true });
+      if (error instanceof Error && 'status' in error && error.status === 409) {
+        const latest = await reviewApi.fetchActionItemCandidates(meetingId, members).catch(() => null);
+        if (latest) {
+          setCandidates((current) => {
+            const byId = new Map(current.map((item) => [item.id, item]));
+            return latest.map((item) => {
+              const local = byId.get(item.id);
+              return item.status === 'pending' && local?.status === 'pending' ? local : item;
+            });
+          });
+          if (onChanged) void onChanged();
+        }
+      }
     } finally {
       setOperation(null);
     }

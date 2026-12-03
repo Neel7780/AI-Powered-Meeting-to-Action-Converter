@@ -103,7 +103,9 @@ class TestChatRouterWhiteBox:
         db_v.table.side_effect = RuntimeError("transient")
         with patch("app.api.chat.require_role", return_value="member"), \
              patch("app.api.chat.get_supabase_client", return_value=db_v):
-            asyncio.run(_validate_chat_request(req, user))
+            with pytest.raises(HTTPException) as unavailable:
+                asyncio.run(_validate_chat_request(req, user))
+            assert unavailable.value.status_code == 503
 
         with patch("app.api.chat.require_role", return_value="member"):
             with pytest.raises(HTTPException) as exc_q:

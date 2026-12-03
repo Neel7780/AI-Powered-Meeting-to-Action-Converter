@@ -159,8 +159,7 @@ class TestFollowupAndExtractionWhiteBox:
         app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=uid, email="o@e.com")
         try:
             # No-AI 409 on draft and send
-            with patch("app.api.followup.require_meeting_role", return_value={"id": str(mid), "ai_processing": False, "visibility": "workspace"}), \
-                 patch("app.api.followup._check_private_meeting_access"):
+            with patch("app.api.followup.require_meeting_role", return_value={"id": str(mid), "ai_processing": False, "visibility": "workspace"}):
                 assert client.post(f"/api/meetings/{mid}/draft-followup", json={"tone": "executive"}).status_code == 409
                 assert client.post(
                     f"/api/meetings/{mid}/send-followup",
@@ -170,7 +169,6 @@ class TestFollowupAndExtractionWhiteBox:
             m_ok = {"id": str(mid), "title": "Sync", "ai_processing": True, "visibility": "workspace"}
             # Unexpected exception -> 500 on draft-followup
             with patch("app.api.followup.require_meeting_role", return_value=m_ok), \
-                 patch("app.api.followup._check_private_meeting_access"), \
                  patch("app.api.followup.generate_meeting_followup", side_effect=RuntimeError("boom")):
                 assert client.post(f"/api/meetings/{mid}/draft-followup", json={"tone": "executive"}).status_code == 500
 
@@ -179,8 +177,7 @@ class TestFollowupAndExtractionWhiteBox:
             from fastapi import HTTPException
             from app.api.followup import send_followup
 
-            with patch("app.api.followup.require_meeting_role", return_value=m_ok), \
-                 patch("app.api.followup._check_private_meeting_access"):
+            with patch("app.api.followup.require_meeting_role", return_value=m_ok):
                 try:
                     send_followup(
                         mid,
@@ -193,7 +190,6 @@ class TestFollowupAndExtractionWhiteBox:
 
             # sent_count == 0 and failed -> 502 on send-followup
             with patch("app.api.followup.require_meeting_role", return_value=m_ok), \
-                 patch("app.api.followup._check_private_meeting_access"), \
                  patch("app.api.followup.send_meeting_followup", return_value=(0, ["a@b.com"])):
                 assert client.post(
                     f"/api/meetings/{mid}/send-followup",
@@ -207,8 +203,7 @@ class TestFollowupAndExtractionWhiteBox:
         app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=uid, email="o@e.com")
         try:
             m = {"id": str(mid), "ai_processing": True, "speaker_mapping_required": True, "visibility": "workspace"}
-            with patch("app.api.extraction.require_meeting_role", return_value=m), \
-                 patch("app.api.extraction._check_private_meeting_access"):
+            with patch("app.api.extraction.require_meeting_role", return_value=m):
                 assert client.post(f"/api/meetings/{mid}/extract").status_code == 409
         finally:
             app.dependency_overrides.clear()

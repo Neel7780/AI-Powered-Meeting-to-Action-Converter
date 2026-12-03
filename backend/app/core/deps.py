@@ -14,7 +14,6 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from supabase_auth.errors import AuthApiError
 
-from app.core.config import settings
 from app.core.supabase import get_supabase_client
 
 security = HTTPBearer(auto_error=True)
@@ -45,13 +44,6 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing authentication credentials",
             headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # In development mode, allow instant one-click dev testing token
-    if settings.ENVIRONMENT == "development" and token.startswith("dev-token"):
-        return CurrentUser(
-            id=DEV_USER_ID,
-            email="dev@actionpulse.app"
         )
 
     try:
@@ -95,10 +87,6 @@ def require_role(
     Raises 404 if not a member (avoids leaking workspace existence).
     Raises 403 if role is not allowed.
     """
-    # In development mode, bypass role check for dev testing user
-    if settings.ENVIRONMENT == "development" and user.id == DEV_USER_ID:
-        return "owner"
-
     client = get_supabase_client()
     resp = (
         client.table("workspace_members")
@@ -114,12 +102,34 @@ def require_role(
             detail="Workspace not found or access denied"
         )
     role = members[0]["role"]
+    _require_allowed_role(role, allowed)
+    return role
+
+
+def _require_allowed_role(role: str, allowed: set[str]) -> None:
     if role not in allowed and not (role == "owner" and "admin" in allowed):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden: insufficient permissions for this workspace"
         )
-    return role
+
+
+def check_private_meeting_access(db, meeting: dict, user: CurrentUser) -> None:
+    """Enforce private visibility after the caller's workspace role has been checked."""
+    uid = str(user.id)
+    if meeting.get("visibility") != "private" or meeting.get("organiser_id") == uid:
+        return
+    if db is None:
+        db = get_supabase_client()
+    mid = str(meeting["id"])
+    participants = db.table("meeting_participants").select("id").eq("meeting_id", mid) \
+        .eq("user_id", uid).limit(1).execute()
+    if participants.data:
+        return
+    assignments = db.table("task_assignees").select("task_id, tasks!inner(meeting_id)") \
+        .eq("user_id", uid).eq("tasks.meeting_id", mid).limit(1).execute()
+    if not assignments.data:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found")
 
 
 def require_meeting_role(
@@ -127,20 +137,12 @@ def require_meeting_role(
     allowed: set[str],
     user: CurrentUser
 ) -> dict[str, Any]:
-    """Load meeting, check that user has an allowed role in its workspace.
+    """Load an active meeting and require both workspace role and meeting visibility.
     
     Returns the meeting record dict.
-    Raises 404 if meeting doesn't exist or user is not in workspace.
+    Raises 404 if the meeting is missing, inactive, or hidden from the caller.
     Raises 403 if user doesn't have an allowed role.
     """
-    if settings.ENVIRONMENT == "development" and user.id == DEV_USER_ID:
-        return {
-            "id": str(meeting_id),
-            "workspace_id": "00000000-0000-0000-0000-000000000002",
-            "title": "Sprint 1 Architecture Review",
-            "status": "ready"
-        }
-
     client = get_supabase_client()
     resp = (
         client.table("meetings")
@@ -156,5 +158,7 @@ def require_meeting_role(
         )
     meeting = meetings[0]
     workspace_id = UUID(str(meeting["workspace_id"]))
-    require_role(workspace_id, allowed, user)
+    role = require_role(workspace_id, WORKSPACE_ROLES, user)
+    check_private_meeting_access(client, meeting, user)
+    _require_allowed_role(role, allowed)
     return meeting

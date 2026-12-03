@@ -7,10 +7,10 @@ import {
   Link as LinkIcon,
   Send,
   HelpCircle,
-  ExternalLink,
   Sparkles,
   RefreshCw,
 } from 'lucide-react';
+import { SlackNotifyButton } from './SlackNotifyButton';
 import { getTaskBoardStatus, taskBoardStatusLabels } from '@/lib/taskBoardStatus';
 import { Button } from '@/components/ui/button';
 import {
@@ -158,11 +158,6 @@ export const TaskPrerequisitePanel: React.FC<TaskPrerequisitePanelProps> = ({
       setErrorMsg(err.message || 'Failed to resolve inquiry.');
     }
   };
-
-  // WhatsApp 1-tap fallback url
-  const whatsAppUrl = `https://wa.me/?text=${encodeURIComponent(
-    `Hi! Regarding task: "${task.title}". Could you please clarify the prerequisites? ${inputText.trim() || 'Do we have any blockers or required assets before starting?'}`
-  )}`;
 
   return (
     <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-white/10">
@@ -373,18 +368,15 @@ export const TaskPrerequisitePanel: React.FC<TaskPrerequisitePanelProps> = ({
               <span>{isSending ? 'Sending...' : isManager ? 'Reply' : 'Ask'}</span>
             </Button>
 
-            {/* Zero-Budget WhatsApp 1-tap fallback for urgent reachout */}
-            {!isManager && (
-              <a
-                href={whatsAppUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[10px] font-medium bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800/40 transition-colors"
-                title="Share inquiry with manager via WhatsApp"
-              >
-                <ExternalLink className="size-3" />
-                <span>WhatsApp</span>
-              </a>
+            {workspaceId && (
+              <SlackNotifyButton
+                workspaceId={workspaceId}
+                taskId={task.id}
+                target={isManager ? 'assignee' : 'owner'}
+                message={inputText.trim() || undefined}
+                label="Slack DM"
+                compact
+              />
             )}
           </div>
         </div>

@@ -294,8 +294,10 @@ def test_full_flow_extract_approve_tasks_emails(world, monkeypatch):
     sent = world.db.rows("notifications", channel="email")
     assert len(sent) == 3 and all(n["status"] == "sent" for n in sent)
 
-    # 7. safety: double approve -> 409, no duplicate task; re-run notify -> no duplicate emails
-    assert world.post(f"/meetings/{m}/approve", world.priya, json={"items": [{"id": first}]}).status_code == 409
+    # Retrying approval returns the same task and produces no duplicate task or email.
+    retry = world.post(f"/meetings/{m}/approve", world.priya, json={"items": [{"id": first}]})
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["task_ids"] == [tasks["Fix the login bug on Safari"]["id"]]
     assert len(world.db.rows("tasks")) == 4
     from app.services.email import notify_tasks_assigned
     notify_tasks_assigned(m, [t["id"] for t in tasks.values()])
@@ -364,9 +366,9 @@ def test_extracted_prerequisites_create_a_workflow_chain_with_clock_deadlines(
         response = world.post(f"/meetings/{meeting}/approve", world.priya, json={"items": [{"id": api_id}]})
         assert response.status_code == 200, response.text
         mark_done(response.json()["task_ids"][0])
-    else:
-        approval.append({"id": api_id})
 
+    # The same batch works if another tab has already approved the prerequisite.
+    approval.append({"id": api_id})
     response = world.post(f"/meetings/{meeting}/approve", world.priya, json={"items": approval})
     assert response.status_code == 200, response.text
     tasks = {task["title"]: task for task in world.db.rows("tasks", meeting_id=meeting)}

@@ -9,7 +9,7 @@ USER user
 ENV HOME=/home/user PATH=/home/user/.local/bin:$PATH HF_HOME=/home/user/.cache/huggingface
 WORKDIR /home/user/app
 
-COPY --chown=user requirements.txt .
+COPY --chown=user requirements.txt requirements-linux-py311.lock ./
 RUN pip install --no-cache-dir --user -r requirements.txt
 
 COPY --chown=user app.py .

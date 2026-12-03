@@ -87,7 +87,7 @@ class TestMeetingsCreationSchedulingAndInvites:
 
         wid, mid, uid = uuid4(), uuid4(), uuid4()
         user = CurrentUser(id=uid, email="org@e.com")
-        with patch("app.api.meetings.get_supabase_client", return_value=MagicMock(table=lambda _n: _q([{"id": "1"}]))):
+        with patch("app.core.deps.get_supabase_client", return_value=MagicMock(table=lambda _n: _q([{"id": "1"}]))):
             _check_private_meeting_access(None, {"id": str(mid), "visibility": "private", "organiser_id": str(uuid4())}, user)
 
         app.dependency_overrides[get_current_user] = lambda: user
@@ -436,7 +436,7 @@ class TestTranscriptSummaryChaptersAndDetails:
         priv_m = {"id": str(mid), "visibility": "private", "organiser_id": str(other_uid)}
         db_priv = MagicMock()
         db_priv.table.side_effect = lambda n: _q([{"task_id": str(tid)}]) if n == "task_assignees" else _q([])
-        with patch("app.api.meetings.get_supabase_client", return_value=db_priv):
+        with patch("app.core.deps.get_supabase_client", return_value=db_priv):
             _check_private_meeting_access(None, priv_m, user)
 
         # 2. _upgrade_cached_generic_title with no upgradable text & _resolve_display_title_for_meeting non-generic

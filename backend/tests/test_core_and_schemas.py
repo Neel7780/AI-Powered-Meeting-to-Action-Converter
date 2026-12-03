@@ -11,7 +11,6 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import ValidationError
 
 from app.core.deps import (
-    DEV_USER_ID,
     CurrentUser,
     get_current_user,
     require_meeting_role,
@@ -89,16 +88,17 @@ class TestCoreDepsBranches:
             get_current_user(None)  # type: ignore[arg-type]
         assert exc2.value.status_code == 401
 
-    def test_get_current_user_dev_token_and_dev_role_bypasses(self, monkeypatch):
+    def test_dev_token_requires_supabase_auth_even_in_development(self, monkeypatch):
         from app.core.config import settings
 
         monkeypatch.setattr(settings, "ENVIRONMENT", "development")
-        dev_user = get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials="dev-token-123"))
-        assert dev_user.id == DEV_USER_ID
-
-        assert require_role(uuid4(), {"member"}, dev_user) == "owner"
-        meeting = require_meeting_role(uuid4(), {"member"}, dev_user)
-        assert meeting["status"] == "ready"
+        fake_client = MagicMock()
+        fake_client.auth.get_user.return_value = SimpleNamespace(user=None)
+        with patch("app.core.deps.get_supabase_client", return_value=fake_client):
+            with pytest.raises(HTTPException) as exc:
+                get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials="dev-token-123"))
+        assert exc.value.status_code == 401
+        fake_client.auth.get_user.assert_called_once_with("dev-token-123")
 
     def test_get_current_user_empty_user_id_raises_401(self, monkeypatch):
         from app.core.config import settings

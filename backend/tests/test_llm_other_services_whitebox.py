@@ -252,24 +252,20 @@ class TestSummaryServiceWhiteBox:
 
 
 class TestFollowupGeneratorWhiteBox:
-    def test_load_meeting_context_demo_and_error_paths(self):
+    def test_load_meeting_context_missing_and_error_paths(self):
         mid = uuid4()
         db = MagicMock()
         db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
 
         with patch("app.services.llm.followup_generator.get_supabase_client", return_value=db):
-            demo_ctx = fg._load_meeting_context(mid, allow_demo_fallback=True)
-            assert demo_ctx["id"] == str(mid)
-
             with pytest.raises(fg.MeetingNotFoundError):
-                fg._load_meeting_context(mid, allow_demo_fallback=False)
+                fg._load_meeting_context(mid)
 
         db_err = MagicMock()
         db_err.table.side_effect = RuntimeError("db crash")
         with patch("app.services.llm.followup_generator.get_supabase_client", return_value=db_err):
-            assert fg._load_meeting_context(mid, allow_demo_fallback=True)["id"] == str(mid)
             with pytest.raises(fg.MeetingContextLoadError):
-                fg._load_meeting_context(mid, allow_demo_fallback=False)
+                fg._load_meeting_context(mid)
 
         # Non-attending assignee + task_ids empty branch
         def router_non_att(name):
