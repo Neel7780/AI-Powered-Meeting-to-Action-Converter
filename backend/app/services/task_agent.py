@@ -100,14 +100,18 @@ async def work_on_task(
     changes = result.route == "github_change"
     required = {"read_repository", "create_branch", "open_pull_request"} if changes else {"read_repository"}
     if not required <= actions:
-        return (
-            "needs_input",
-            ChatResponse(
-                answer=f"I need {'write' if changes else 'read'} access to {repository.full_name}. "
+        if changes and repository.level == "write":
+            msg = (
+                f"I need GitHub App write permissions (**Contents: Read & write** and "
+                f"**Pull requests: Read & write**) synced in Workspace Settings → GitHub Integration "
+                f"to propose changes to {repository.full_name}. You can also share the relevant files here."
+            )
+        else:
+            msg = (
+                f"I need {'write' if changes else 'read'} access to {repository.full_name}. "
                 "Ask a workspace manager to update repository access or share the relevant files here."
-            ),
-            None,
-        )
+            )
+        return ("needs_input", ChatResponse(answer=msg), None)
     repository_id = repository.repository_id
     context = await run_in_threadpool(
         github.authorize_repository,

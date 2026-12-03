@@ -48,6 +48,7 @@ from app.schemas.meetings import (
     TranscriptUploadResponse,
     WorkspaceStatsResponse,
 )
+from app.services import github
 from app.services.email import (
     generate_google_calendar_url,
     notify_tasks_assigned,
@@ -1192,6 +1193,10 @@ def create_manual_task(
         raise HTTPException(409, "AI processing is disabled for this meeting.")
     if is_agent and payload.assignee_user_id:
         raise HTTPException(422, "Choose either the AI Agent or a workspace member.")
+    if payload.github_repository_id is not None:
+        if not is_agent:
+            raise HTTPException(422, "Human tasks cannot set github_repository_id.")
+        github.repository_context(UUID(str(workspace_id)), user.id, payload.github_repository_id)
 
     clean_title = payload.title.strip()
     if not (1 <= len(clean_title) <= 500):
@@ -1253,6 +1258,8 @@ def create_manual_task(
 
     if is_agent:
         task_insert.update(execution_type="agent", agent_run_status="idle")
+        if payload.github_repository_id is not None:
+            task_insert["github_repository_id"] = payload.github_repository_id
 
     try:
         t_resp = client.table("tasks").insert(task_insert).execute()
@@ -1309,6 +1316,7 @@ def create_manual_task(
         assignee_name=assignee_name,
         assignee_email=assignee_email,
         execution_type=payload.execution_type,
+        github_repository_id=created_task.get("github_repository_id"),
         created_at=created_task["created_at"],
 
     )
@@ -1441,6 +1449,7 @@ def get_meeting_tasks(
             assignee_name=prof.get("display_name"),
             assignee_email=prof.get("email"),
             execution_type=t.get("execution_type", "human"),
+            github_repository_id=t.get("github_repository_id"),
             created_at=t["created_at"],
         ))
 

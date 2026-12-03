@@ -84,10 +84,23 @@ const WORK_PROMPTS = [
   },
 ];
 
-const GITHUB_PROMPTS = [
+const GITHUB_PROMPTS: Array<{
+  action: string;
+  requiredActions?: string[];
+  icon: string;
+  title: string;
+  query: string;
+}> = [
   { action: 'read_repository', icon: '📁', title: 'Repository details', query: 'Show repository details' },
   { action: 'read_issues', icon: '📋', title: 'Open issues', query: 'Show recent open issues' },
   { action: 'read_pull_requests', icon: '🔀', title: 'Open pull requests', query: 'Show recent open pull requests' },
+  {
+    action: 'open_pull_request',
+    requiredActions: ['create_branch', 'open_pull_request'],
+    icon: '📝',
+    title: 'Update README',
+    query: 'Read README.md and suggest an update in a pull request',
+  },
 ];
 
 /** Local storage helpers scoped by authenticated user and workspace */
@@ -678,7 +691,10 @@ function ScopedChatInterface({
     ? STARTER_PROMPTS
     : mode === 'workspace'
       ? WORK_PROMPTS
-      : GITHUB_PROMPTS.filter((prompt) => repository?.actions.some((action) => action.id === prompt.action));
+      : GITHUB_PROMPTS.filter((prompt) => {
+          const required = prompt.requiredActions ?? [prompt.action];
+          return required.every((req) => repository?.actions.some((action) => action.id === req));
+        });
   const placeholder = mode === 'github'
     ? (repository ? `Ask about ${repository.full_name}…` : 'Choose a repository to continue…')
     : mode === 'meetings'
@@ -1009,6 +1025,15 @@ function ScopedChatInterface({
                     <li key={action.id}>{action.label}{action.mode === 'write' && ' (confirm first)'}</li>
                   ))}
                 </ul>
+                {repository.level === 'write'
+                  && (!repository.actions.some((a) => a.id === 'create_branch')
+                    || !repository.actions.some((a) => a.id === 'open_pull_request')) && (
+                  <p className="mt-1.5 text-amber-300">
+                    File writes and PR drafts need <strong>Contents: Read and write</strong> and{' '}
+                    <strong>Pull requests: Read and write</strong> accepted on GitHub, then <strong>Sync access</strong> in{' '}
+                    <Link className="underline" to="/settings/github">GitHub settings</Link>.
+                  </p>
+                )}
               </details>
             )}
           </div>

@@ -238,3 +238,62 @@ def test_interrupted_task_confirmation_releases_task_lease_and_keeps_draft(monke
     confirm.assert_awaited_once_with(WORKSPACE, ACTOR, draft_id, task_id=task_id)
     assert finish.call_args.args[4] == "failed"
     assert finish.call_args.args[5].github_draft.id == draft_id
+
+
+def test_task_router_explains_app_write_permissions_when_repo_grant_is_write(monkeypatch, route_task):
+    repo = GitHubChatRepository(
+        repository_id=10, full_name="team/app", level="write",
+        actions=[{"id": "read_repository", "label": "Read", "mode": "read"}],
+    )
+    monkeypatch.setattr(
+        service, "chat_access", Mock(return_value=GitHubChatAccess(configured=True, repositories=[repo]))
+    )
+    route_task.invoke.return_value = service.TaskRoute(route="github_change", repository_id=10)
+    state, response, repository = asyncio.run(service.work_on_task(WORKSPACE, ACTOR, TASK, "Update README", {}))
+    assert state == "needs_input"
+    assert repository is None
+    assert "Contents: Read & write" in response.answer
+    assert "Pull requests: Read & write" in response.answer
+
+
+def test_manual_agent_task_accepts_and_validates_github_repository(monkeypatch):
+    from app.api import meetings as meetings_api
+    from app.schemas.meetings import ManualTaskCreateRequest
+
+    with pytest.raises(ValueError):
+        ManualTaskCreateRequest(title="Human task", execution_type="human", github_repository_id=55)
+
+    meeting_id, workspace_id, user_id = uuid4(), uuid4(), uuid4()
+    user = CurrentUser(id=user_id, email="owner@example.test")
+    meeting = {
+        "id": str(meeting_id), "workspace_id": str(workspace_id), "ai_processing": True, "visibility": "workspace",
+    }
+    monkeypatch.setattr(meetings_api, "require_meeting_role", Mock(return_value=meeting))
+    monkeypatch.setattr(meetings_api, "_check_private_meeting_access", Mock())
+    repo_ctx = Mock(return_value={"installation_id": 99})
+    monkeypatch.setattr(meetings_api.github, "repository_context", repo_ctx)
+
+    inserted = {}
+    db = Mock()
+
+    def table(name):
+        q = Mock()
+        if name == "tasks":
+            def insert(payload):
+                inserted.update(payload)
+                res = Mock()
+                res.execute.return_value.data = [{
+                    **payload, "id": str(uuid4()), "created_at": "2026-12-03T00:00:00Z",
+                }]
+                return res
+            q.insert.side_effect = insert
+        return q
+
+    db.table.side_effect = table
+    monkeypatch.setattr(meetings_api, "get_supabase_client", lambda: db)
+
+    payload = ManualTaskCreateRequest(title="Update README", execution_type="agent", github_repository_id=55)
+    created = meetings_api.create_manual_task(meeting_id, payload, BackgroundTasks(), user)
+    repo_ctx.assert_called_once_with(workspace_id, user_id, 55)
+    assert inserted["github_repository_id"] == 55
+    assert created.github_repository_id == 55

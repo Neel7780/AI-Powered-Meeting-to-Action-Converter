@@ -109,6 +109,7 @@ export interface ManualTask {
   source_excerpt?: string;
   assignee_user_id?: string | null;
   execution_type?: 'human' | 'agent';
+  github_repository_id?: number | null;
   assignee?: WorkspaceMember | null;
   created_at?: string;
 }
