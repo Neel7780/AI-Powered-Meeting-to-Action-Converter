@@ -69,12 +69,13 @@ def test_bearer_key_and_nova_structured_output_without_iam_credentials():
 
 def test_extraction_repairs_a_schema_error_and_keeps_usage():
     raw = AIMessage(content="invalid", usage_metadata={"input_tokens": 100, "output_tokens": 10, "total_tokens": 110})
-    model = MagicMock()
-    model.invoke.side_effect = [
+    responses = iter([
         {"raw": raw, "parsed": None, "parsing_error": ValueError("invalid schema")},
         {"raw": raw, "parsed": LLMExtraction(items=[]), "parsing_error": None},
-    ]
-    with patch("app.services.llm.chain._structured_model", return_value=model):
+    ])
+    model = MagicMock()
+    model.with_structured_output.return_value = RunnableLambda(lambda _: next(responses))
+    with patch("app.services.llm.bedrock._create_bedrock_model", return_value=model):
         result, calls = extract({
             "title": "Sync", "meeting_date": "2026-11-03", "weekday": "Tuesday",
             "timezone": "Asia/Kolkata", "roster": "", "transcript": "No commitments.",

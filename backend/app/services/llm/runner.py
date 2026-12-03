@@ -37,7 +37,9 @@ def run_extraction(meeting_id: UUID | str) -> None:
     try:
         db = get_supabase_client()
         meeting = db.table("meetings").select("*").eq("id", mid).execute().data[0]
-        transcript = db.table("transcripts").select("id, canonical_text").eq("meeting_id", mid).execute().data[0]
+        transcript = (
+            db.table("transcripts").select("id, canonical_text, file_name").eq("meeting_id", mid).execute().data[0]
+        )
         segments = (
             db.table("transcript_segments")
             .select("text, speaker_name, start_ms, end_ms")
@@ -57,6 +59,9 @@ def run_extraction(meeting_id: UUID | str) -> None:
             tz_info = _FALLBACK_TIMEZONES.get(tz_key, UTC)
         local_start = starts_at.astimezone(tz_info)
         canonical_text = transcript["canonical_text"] or ""
+        prompt_text = strip_transcript_tags(canonical_text)
+        if transcript.get("file_name") != "extension_transcript.vtt":
+            prompt_text = prepare_transcript_for_llm(prompt_text)
 
         result, calls = extract({
             "title": meeting["title"],
@@ -64,28 +69,30 @@ def run_extraction(meeting_id: UUID | str) -> None:
             "weekday": local_start.strftime("%A"),
             "timezone": meeting["timezone"],
             "roster": roster_text,
-            "transcript": prepare_transcript_for_llm(strip_transcript_tags(canonical_text)),
+            "transcript": prompt_text,
         })
 
-        db.table("llm_runs").insert([
-            {
-                "meeting_id": mid,
-                "provider": "bedrock",
-                "model_version": settings.BEDROCK_MODEL_ID,
-                "input_tokens": c.input_tokens,
-                "output_tokens": c.output_tokens,
-                "latency_ms": c.latency_ms,
-                # Bedrock rates and credit coverage depend on the selected model and account.
-                "est_cost_inr": None,
-                "payload_hash": c.payload_hash,
-                "success": c.error_code is None,
-                "error_code": c.error_code,
-            }
-            for c in calls
-        ]).execute()
+        try:
+            db.table("llm_runs").insert([
+                {
+                    "meeting_id": mid,
+                    "provider": c.provider or "bedrock",
+                    "model_version": c.model_version or settings.BEDROCK_MODEL_ID,
+                    "input_tokens": c.input_tokens,
+                    "output_tokens": c.output_tokens,
+                    "latency_ms": c.latency_ms,
+                    "est_cost_inr": None,
+                    "payload_hash": c.payload_hash,
+                    "success": c.error_code is None,
+                    "error_code": c.error_code,
+                }
+                for c in calls
+            ]).execute()
+        except Exception as exc:
+            logger.warning("Could not record extraction telemetry meeting=%s error=%s", mid, type(exc).__name__)
 
         if result is None:
-            logger.warning("extraction failed meeting=%s error=%s", mid, calls[-1].error_code)
+            logger.warning("extraction failed meeting=%s error=%s", mid, calls[-1].error_code if calls else "unknown")
             db.table("meetings").update({"status": "failed"}).eq("id", mid).execute()
             return
 
@@ -95,18 +102,23 @@ def run_extraction(meeting_id: UUID | str) -> None:
             segments=segments,
             roster_refs=refs,
             roster_names={ref: member.get("display_name") or (member.get("email") or "").split("@")[0]
-                          for ref, member in zip(refs, members)},
+                          for ref, member in zip(refs, members, strict=True)},
             timezone=meeting["timezone"],
             meeting_starts_at=starts_at,
         )
+        if any(item.type == "action" for item in result.items) and not any(row["type"] == "action" for row in rows):
+            logger.warning("extraction returned no usable action quotes meeting=%s", mid)
+            db.table("meetings").update({"status": "failed"}).eq("id", mid).execute()
+            return
         if rows:
+            successful_call = calls[-1] if calls else None
             insert_rows = []
             for r in rows:
                 row_copy = {k: v for k, v in r.items() if k != "depends_on_index"}
                 row_copy.update({
                     "meeting_id": mid,
-                    "provider": "bedrock",
-                    "model_version": settings.BEDROCK_MODEL_ID,
+                    "provider": (successful_call and successful_call.provider) or "bedrock",
+                    "model_version": (successful_call and successful_call.model_version) or settings.BEDROCK_MODEL_ID,
                 })
                 insert_rows.append(row_copy)
 

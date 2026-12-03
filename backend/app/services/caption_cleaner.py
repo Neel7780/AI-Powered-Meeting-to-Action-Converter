@@ -106,6 +106,7 @@ def deduplicate_caption_segments(raw_segments: list[dict[str, Any]]) -> list[dic
     for idx, seg in enumerate(raw_segments):
         speaker = _normalize_ws(seg.get("speaker") or "Speaker") or "Speaker"
         text = _normalize_ws(seg.get("text") or "")
+        cue_id = seg.get("cue_id")
         if is_caption_ui_noise(speaker, text):
             continue
 
@@ -120,6 +121,8 @@ def deduplicate_caption_segments(raw_segments: list[dict[str, Any]]) -> list[dic
         floor = max(0, len(cleaned) - 2)
         for j in range(len(cleaned) - 1, floor - 1, -1):
             cand = cleaned[j]
+            if cue_id is not None and cand.get("cue_id") != cue_id:
+                continue
             if cand["speaker"].lower() != speaker.lower():
                 continue
             if abs(start_ms - cand["start_ms"]) <= 30000:
@@ -189,6 +192,7 @@ def deduplicate_caption_segments(raw_segments: list[dict[str, Any]]) -> list[dic
                     "text": trimmed_text,
                     "start_ms": start_ms,
                     "end_ms": end_ms,
+                    **({"cue_id": cue_id} if cue_id is not None else {}),
                 })
                 continue
 
@@ -197,6 +201,7 @@ def deduplicate_caption_segments(raw_segments: list[dict[str, Any]]) -> list[dic
             "text": text,
             "start_ms": start_ms,
             "end_ms": end_ms,
+            **({"cue_id": cue_id} if cue_id is not None else {}),
         })
 
     return cleaned

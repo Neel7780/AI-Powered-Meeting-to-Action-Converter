@@ -80,6 +80,7 @@ class SimulateMeetingResponse(BaseModel):
 
 
 class ExtensionSegment(BaseModel):
+    cue_id: UUID | None = Field(default=None, description="Caption turn ID within this capture")
     speaker: Optional[str] = Field(default="Speaker", description="Identified speaker from live captions")
     text: str = Field(..., description="Captured spoken text segment")
     timestamp: Optional[str] = Field(default=None, description="ISO timestamp or formatted time string")

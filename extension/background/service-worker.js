@@ -265,7 +265,8 @@ async function upload(capture) {
   const segments = capture.cues.map((cue, index, cues) => {
     const startMs = Math.max(0, Date.parse(cue.timestamp) - start);
     const nextMs = Date.parse(cues[index + 1]?.timestamp) - start;
-    return { ...cue, start_ms: startMs, end_ms: Number.isFinite(nextMs) ? Math.max(startMs + 1000, nextMs) : startMs + 4000 };
+    return { speaker: cue.speaker, text: cue.text, cue_id: cue.cueId, start_ms: startMs,
+      end_ms: Number.isFinite(nextMs) ? Math.max(startMs + 1000, nextMs) : startMs + 4000 };
   });
   const result = await api("/api/meetings/automation/extension-upload", settings, {
     meeting_id: capture.meetingId, workspace_id: capture.workspaceId, provider: capture.platform,
@@ -427,6 +428,7 @@ async function handle(message, sender) {
         return updateCapture(data.id, async (item) => {
           if (item.tabId !== tabId || item.callKey !== call.key || item.phase !== "capturing") return;
           const cue = { text: String(data.text || "").slice(0, 12000), speaker: String(data.speaker || "").slice(0, 200),
+            cueId: ActionPulseMeeting.isId(data.cueId) ? data.cueId : undefined,
             timestamp: new Date().toISOString() };
           const outcome = mergeOrAppendCue(item.cues, cue);
           if (["stored", "stored_trimmed", "updated_revision"].includes(outcome)) {

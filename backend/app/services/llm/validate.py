@@ -27,6 +27,47 @@ def _low(value: float | None) -> bool:
     return value is None or value < MIN_CONFIDENCE
 
 
+def _find_action_quote(excerpt: str, segments: list[dict]) -> tuple[str, dict, dict] | None:
+    # Match caption punctuation/case variants, then store the words exactly as captured.
+    token_pattern = [
+        "['‘’]" if char == "'" else '["“”]' if char == '"' else r"\s+" if char == " " else re.escape(char)
+        for char in normalise(excerpt).rstrip(".!?")
+    ]
+    if not token_pattern:
+        return None
+    pattern = re.compile(r"(?<!\w)" + "".join(token_pattern) + r"[.!?]*(?!\w)", re.IGNORECASE)
+    matches = []
+    for i, first in enumerate(segments):
+        text = first["text"]
+        last = first
+        match = pattern.search(text)
+        speaker = first.get("speaker_name")
+        if not match and speaker and speaker.casefold() not in {"speaker", "unknown"}:
+            remaining = len(excerpt.split())
+            for index in range(i + 1, len(segments)):
+                following = segments[index]
+                if following.get("speaker_name") != speaker or remaining <= 0:
+                    break
+                remaining -= len(following["text"].split())
+                text += " " + following["text"]
+                match = pattern.search(text)
+                if match:
+                    if match.start() < len(first["text"]):
+                        last = following
+                    else:
+                        match = None
+                    break
+        if match:
+            matches.append((match.group(), first, last))
+    if not matches:
+        return None
+    quote, first, last = matches[0]
+    if any(start.get("speaker_name") != first.get("speaker_name") for _, start, _ in matches[1:]):
+        # Identical words from different speakers cannot establish the owner of a commitment.
+        first = {**first, "speaker_name": None}
+    return quote, first, last
+
+
 def validate_items(
     items: list[LLMItem],
     *,
@@ -36,6 +77,7 @@ def validate_items(
     timezone: str,
     meeting_starts_at: datetime,
     roster_names: dict[str, str] | None = None,
+    allow_owner_override: bool = False,
 ) -> list[dict]:
     """Return extracted_items rows (without meeting_id/provider/model_version).
 
@@ -43,6 +85,7 @@ def validate_items(
     """
     transcript = normalise(canonical_text)
     rows: list[dict] = []
+    row_indices: dict[int, int] = {}
 
     for i, item in enumerate(items):
         excerpt = item.source_excerpt.strip()
@@ -56,31 +99,58 @@ def validate_items(
             (s for s in segments if s.get("start_ms") is not None and needle in normalise(s["text"])),
             None,
         )
+        end_seg = seg
+        if item.type == "action":
+            evidence = _find_action_quote(excerpt, segments or [
+                {"text": line} for line in canonical_text.splitlines()
+            ])
+            if evidence is None:
+                continue
+            excerpt, seg, end_seg = evidence
+            needle = normalise(excerpt)
+            verbatim = True
 
         owner_user_id = roster_refs.get(item.owner_ref) if item.owner_ref else None
-        owner_name = item.owner_name
+        owner_name = (item.owner_name or "").strip() or None
         is_ai_agent = (
             item.type == "action"
-            and owner_user_id is None
             and bool(owner_name and normalise(owner_name).casefold() in _AI_OWNER_NAMES)
+            and (allow_owner_override or re.search(
+                r"\b(?:ai|copilot|agent|bot)\b", needle, re.IGNORECASE
+            ) is not None)
         )
         if is_ai_agent:
+            owner_user_id = None
             owner_name = "AI Agent"
-        elif item.type == "action" and item.owner_name and roster_names:
-            name = normalise(item.owner_name).casefold()
+        elif item.type == "action" and roster_names is not None:
+            name = normalise(owner_name or roster_names.get(item.owner_ref, "")).casefold()
             matches = [ref for ref, full_name in roster_names.items()
-                       if name == normalise(full_name).casefold()
-                       or name == normalise(full_name).split(" ")[0].casefold()]
-            if len(matches) != 1:
-                owner_user_id = None
+                       if name and (name == normalise(full_name).casefold()
+                                   or name == normalise(full_name).split(" ")[0].casefold())]
+            proposed_owner = owner_user_id
+            owner_user_id = None
             if len(matches) == 1:
                 speaker = normalise(seg.get("speaker_name") or "").casefold() if seg else ""
-                named_in_quote = re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", needle.casefold())
-                matched_user_id = roster_refs[matches[0]]
-                if named_in_quote or speaker in (name, normalise(roster_names[matches[0]]).casefold()):
+                matched_ref = matches[0]
+                full_name = normalise(roster_names[matched_ref]).casefold()
+                first_name = full_name.split(" ")[0]
+                aliases = {full_name}
+                first_name_matches = sum(
+                    normalise(member).casefold().split(" ")[0] == first_name for member in roster_names.values()
+                )
+                if first_name_matches == 1:
+                    aliases.add(first_name)
+                named_in_quote = any(
+                    re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", needle.casefold())
+                    for alias in aliases
+                )
+                matched_user_id = roster_refs[matched_ref]
+                first_person = re.search(r"\bI\b", needle, re.IGNORECASE)
+                speaker_is_owner = first_person and speaker in aliases
+                if named_in_quote or speaker_is_owner or (allow_owner_override and proposed_owner == matched_user_id):
                     owner_user_id = matched_user_id
-                elif owner_user_id != matched_user_id:
-                    owner_user_id = None
+            if owner_name and normalise(owner_name).casefold() in _AI_OWNER_NAMES:
+                owner_name = None
         deadline = to_utc(item.deadline_date, item.deadline_time, timezone)
         owner_conf = _clamp(item.owner_confidence)
         confidence = _clamp(item.confidence)
@@ -104,8 +174,11 @@ def validate_items(
             and 0 <= item.depends_on_task_index < i
             and items[item.depends_on_task_index].type == "action"
         ):
-            depends_on_idx = item.depends_on_task_index
+            depends_on_idx = row_indices.get(item.depends_on_task_index)
 
+        source_start_ms = seg.get("start_ms") if seg else None
+        source_end_ms = end_seg.get("end_ms") if end_seg else None
+        row_indices[i] = len(rows)
         rows.append({
             "type": item.type,
             "task": task,
@@ -118,8 +191,8 @@ def validate_items(
             "deadline_confidence": _clamp(item.deadline_confidence),
             "priority": item.priority,
             "source_excerpt": excerpt,
-            "source_start_ms": seg["start_ms"] if seg else None,
-            "source_end_ms": seg["end_ms"] if seg else None,
+            "source_start_ms": source_start_ms if source_end_ms is not None else None,
+            "source_end_ms": source_end_ms if source_start_ms is not None else None,
             "confidence": confidence,
             "uncertainty_flag": flagged,
             "depends_on_index": depends_on_idx,

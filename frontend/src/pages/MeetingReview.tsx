@@ -83,7 +83,7 @@ export function MeetingReview({
     try {
       const people = await reviewApi.fetchWorkspaceMembers(workspaceId).catch(() => []);
       const [items, details, tasks, ghAccess] = await Promise.all([
-        reviewApi.fetchActionItemCandidates(meetingId, people).catch(() => []),
+        reviewApi.fetchActionItemCandidates(meetingId, people),
         reviewApi.fetchMeetingDetails(meetingId).catch(() => null),
         reviewApi.fetchMeetingTasks(meetingId).catch(() => []),
         getGitHubChatAccess(workspaceId).catch(() => null),
@@ -450,7 +450,7 @@ export function MeetingReview({
                 {hasFilters
                   ? 'No actions match these filters.'
                   : status === 'pending'
-                  ? 'All suggestions have been reviewed.'
+                  ? candidates.length ? 'All suggestions have been reviewed.' : 'No action suggestions are available. You can run extraction from the transcript.'
                   : `No ${status} actions.`}
               </p>
               {hasFilters && (
