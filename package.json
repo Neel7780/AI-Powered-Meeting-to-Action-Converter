@@ -12,6 +12,10 @@
   "overrides": {
     "cross-spawn": "^7.1.0",
     "source-map-js": "^1.2.2",
-    "postcss-selector-parser": "^6.1.5"
+    "postcss-selector-parser": "^6.1.5",
+    "test-exclude": {
+      "glob": "15.0.0",
+      "minimatch": "11.0.10"
+    }
   }
 }

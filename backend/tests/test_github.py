@@ -592,6 +592,251 @@ def test_role_revoked_during_account_discovery_blocks_response(environment, role
     assert "private-hint" not in response.text
 
 
+def test_github_service_config_rpc_jwt_errors_and_verify(environment, monkeypatch):
+    from postgrest.exceptions import APIError
+
+    # 1. require_configured branches
+    monkeypatch.setattr(settings, "GITHUB_REDIRECT_URI", "http://evil.example/cb")
+    with pytest.raises(HTTPException) as exc:
+        github.require_configured()
+    assert exc.value.status_code == 503
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(settings, "GITHUB_REDIRECT_URI", "http://localhost:5173/cb")
+    github.require_configured()
+
+    monkeypatch.setattr(settings, "GITHUB_APP_SLUG", "bad slug!")
+    with pytest.raises(HTTPException):
+        github.require_configured()
+    monkeypatch.setattr(settings, "GITHUB_APP_SLUG", "test-app")
+
+    # 2. rpc success and all APIError status mappings
+    mock_db = MagicMock()
+    mock_db.rpc.return_value.execute.return_value.data = {"ok": True}
+    monkeypatch.setattr(github, "get_supabase_client", lambda: mock_db)
+    assert github.rpc("some_rpc", a=1) == {"ok": True}
+
+    for code, expected_status in [("42501", 403), ("P0002", 404), ("23503", 409), ("99999", 503)]:
+        mock_db.rpc.return_value.execute.side_effect = APIError({"code": code, "message": "err"})
+        with pytest.raises(HTTPException) as exc:
+            github.rpc("some_rpc")
+        assert exc.value.status_code == expected_status
+    mock_db.rpc.return_value.execute.side_effect = None
+
+    # 3. app_jwt invalid key
+    with pytest.raises(HTTPException) as exc:
+        github.app_jwt()
+    assert exc.value.status_code == 503
+
+    # 4. GitHubError 500 -> 502
+    assert github.GitHubError(500).status_code == 502
+
+    # 5. repository_context empty -> 404, non-empty -> returns context, authorize_repository allowed & denied
+    monkeypatch.setattr(github, "rpc", lambda *_, **__: None)
+    with pytest.raises(HTTPException) as exc:
+        github.repository_context(WORKSPACE, USER, 123)
+    assert exc.value.status_code == 404
+
+    monkeypatch.setattr(github, "rpc", lambda *_, **__: {
+        "installation_id": 1, "level": "read", "denied_actions": ["read_issues"], "permissions": {"metadata": "read"}
+    })
+    ctx = github.authorize_repository(WORKSPACE, USER, 123, "read_repository")
+    assert ctx["installation_id"] == 1
+    with pytest.raises(HTTPException) as exc:
+        github.authorize_repository(WORKSPACE, USER, 123, "read_issues")
+    assert exc.value.status_code == 403
+
+    # 6. verify_signature unconfigured -> 503
+    monkeypatch.setattr(settings, "GITHUB_WEBHOOK_SECRET", "")
+    with pytest.raises(HTTPException) as exc:
+        github.verify_signature(b"{}", "sha256=" + "0" * 64)
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.anyio
+async def test_github_service_async_http_pagination_tokens_and_snapshot(environment, monkeypatch):
+    class FakeAsyncClient:
+        def __init__(self, handler):
+            self._handler = handler
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def request(self, method, url, headers=None, **kwargs):
+            return self._handler("request", method, url, kwargs)
+
+        async def post(self, url, headers=None, json=None):
+            return self._handler("post", url, json)
+
+    # 1. request(): empty content -> {}, httpx.HTTPError -> 502
+    def h_empty(*_):
+        return SimpleNamespace(status_code=204, content=b"")
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: FakeAsyncClient(h_empty))
+    assert await github.request("DELETE", "/foo", "tok") == {}
+
+    def h_err(*_):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: FakeAsyncClient(h_err))
+    with pytest.raises(HTTPException) as exc:
+        await github.request("GET", "/foo", "tok")
+    assert exc.value.status_code == 502
+
+    # 2. paginate(): multi-page and >100 pages limit
+    pages = [
+        SimpleNamespace(status_code=200, content=b"1", json=lambda: {"items": [{"id": i} for i in range(100)]}),
+        SimpleNamespace(status_code=200, content=b"1", json=lambda: {"items": [{"id": 100}]}),
+    ]
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: FakeAsyncClient(lambda *_: pages.pop(0)))
+    assert len(await github.paginate("/x", "tok", "items")) == 101
+
+    full_page = SimpleNamespace(status_code=200, content=b"1", json=lambda: {"items": [{"id": i} for i in range(100)]})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: FakeAsyncClient(lambda *_: full_page))
+    with pytest.raises(HTTPException) as exc:
+        await github.paginate("/x", "tok", "items")
+    assert exc.value.status_code == 502
+
+    # 3. exchange_code(): success, 400 error, 502 network error
+    ok_oauth = SimpleNamespace(status_code=200, json=lambda: {"access_token": "gho_123"})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: FakeAsyncClient(lambda *_: ok_oauth))
+    assert await github.exchange_code("c", "s") == "gho_123"
+
+    bad_oauth = SimpleNamespace(status_code=200, json=lambda: {"error": "bad_verification_code"})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: FakeAsyncClient(lambda *_: bad_oauth))
+    with pytest.raises(HTTPException) as exc:
+        await github.exchange_code("c", "s")
+    assert exc.value.status_code == 400
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: FakeAsyncClient(h_err))
+    with pytest.raises(HTTPException) as exc:
+        await github.exchange_code("c", "s")
+    assert exc.value.status_code == 502
+
+    # 4. installation_token & read_installation_token branches
+    monkeypatch.setattr(github, "app_jwt", lambda: "jwt")
+    captured = []
+
+    async def fake_req(method, path, token, **kwargs):
+        captured.append(kwargs.get("json"))
+        return {"token": "ghs_tok"}
+
+    monkeypatch.setattr(github, "request", fake_req)
+    with pytest.raises(ValueError, match="Invalid installation token scope"):
+        await github.installation_token(1, None, action="implement_issue")
+    with pytest.raises(ValueError, match="Invalid installation token scope"):
+        await github.installation_token(1, None, action="create_issues")
+
+    tok = await github.installation_token(1, 50, action="implement_issue", extra_permissions={"issues": "write"})
+    assert tok == "ghs_tok"
+    assert captured[-1]["permissions"]["issues"] == "write"
+
+    with pytest.raises(HTTPException) as exc:
+        await github.read_installation_token(1, 50, {"level": "read", "denied_actions": ["read_repository"], "permissions": {"metadata": "read"}})
+    assert exc.value.status_code == 403
+
+    rtok = await github.read_installation_token(1, 50, {
+        "level": "read",
+        "denied_actions": [],
+        "permissions": {"metadata": "read", "contents": "read", "issues": "read", "pull_requests": "read"},
+    })
+    assert rtok == "ghs_tok"
+
+    rtok_min = await github.read_installation_token(1, 50, {
+        "level": "read",
+        "denied_actions": ["read_issues", "read_pull_requests"],
+        "permissions": {"metadata": "read"},
+    })
+    assert rtok_min == "ghs_tok"
+
+    # 5. verify_installer error branches (no admin repos, suspended/wrong app)
+    monkeypatch.setattr(github, "exchange_code", AsyncMock(return_value="u_tok"))
+    monkeypatch.setattr(github, "paginate", AsyncMock(side_effect=[
+        [{"id": 7, "app_id": "99"}],
+        [{"id": 50, "permissions": {"admin": False}}],
+    ]))
+    with pytest.raises(HTTPException) as exc:
+        await github.verify_installer(7, "c", "s")
+    assert exc.value.status_code == 403
+
+    monkeypatch.setattr(github, "paginate", AsyncMock(side_effect=[
+        [{"id": 7, "app_id": "99"}],
+        [{"id": 50, "permissions": {"admin": True}}],
+    ]))
+    monkeypatch.setattr(github, "request", AsyncMock(return_value={
+        "id": 7, "app_id": "99", "suspended_at": "2026-01-01T00:00:00Z",
+        "account": {"id": 1, "login": "org", "type": "Organization"},
+    }))
+    with pytest.raises(HTTPException) as exc:
+        await github.verify_installer(7, "c", "s")
+    assert exc.value.status_code == 409
+
+    # 6. snapshot(): non-404 error, suspended, active
+    monkeypatch.setattr(github, "request", AsyncMock(side_effect=github.GitHubError(500)))
+    with pytest.raises(HTTPException) as exc:
+        await github.snapshot(7)
+    assert exc.value.status_code == 502
+
+    monkeypatch.setattr(github, "request", AsyncMock(return_value={
+        "id": 7, "suspended_at": "2026-01-01T00:00:00Z",
+        "account": {"id": 1, "login": "org", "type": "Organization"},
+    }))
+    rec, repos = await github.snapshot(7)
+    assert rec["status"] == "suspended" and repos == []
+
+    monkeypatch.setattr(github, "request", AsyncMock(return_value={
+        "id": 7, "account": {"id": 1, "login": "org", "type": "Organization"},
+    }))
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="inst_tok"))
+    monkeypatch.setattr(github, "paginate", AsyncMock(return_value=[{"id": 50, "full_name": "org/repo", "private": True}]))
+    rec, repos = await github.snapshot(7)
+    assert rec["status"] == "active" and repos[0]["full_name"] == "org/repo"
+
+
+def test_github_api_remaining_edge_branches(environment, monkeypatch):
+    # 1. installation_link missing -> 404 (sync endpoint)
+    mock_db = MagicMock()
+    mock_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = []
+    monkeypatch.setattr(api, "get_supabase_client", lambda: mock_db)
+    assert environment.post(f"{BASE}/installations/77/sync").status_code == 404
+
+    # 2. map_repository connected=True with unverified repository -> 404
+    assert environment.patch(f"{BASE}/repositories/501", json={"connected": True}).status_code == 404
+
+    # 3. repository_details TOCTOU installation_id change on fresh check & final_context check -> 409
+    monkeypatch.setattr(github, "installation_token", AsyncMock(return_value="tok"))
+    monkeypatch.setattr(github, "request", AsyncMock(return_value={"id": 501}))
+    monkeypatch.setattr(github, "authorize_repository", MagicMock(side_effect=[
+        {"installation_id": 1},
+        {"installation_id": 2},
+    ]))
+    assert environment.get(f"{BASE}/repositories/501/details").status_code == 409
+
+    monkeypatch.setattr(github, "authorize_repository", MagicMock(side_effect=[
+        {"installation_id": 1},
+        {"installation_id": 1},
+        {"installation_id": 2},
+    ]))
+    assert environment.get(f"{BASE}/repositories/501/details").status_code == 409
+
+    # 4. webhook > 2MB -> 413 and unrecognized event -> {"ignored": True}
+    oversized = b"x" * (2 * 1024 * 1024 + 1)
+    assert environment.post("/api/github/webhook", content=oversized).status_code == 413
+
+    payload = json.dumps({"installation": {"id": 7}}).encode()
+    sig = "sha256=" + hmac.new(settings.GITHUB_WEBHOOK_SECRET.encode(), payload, hashlib.sha256).hexdigest()
+    resp = environment.post(
+        "/api/github/webhook",
+        content=payload,
+        headers={"x-hub-signature-256": sig, "x-github-delivery": str(USER), "x-github-event": "ping"},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"ignored": True}
+
+
 @pytest.mark.parametrize(("status_code", "headers", "body", "expected_fragment"), [
     (403, {"x-ratelimit-remaining": "0"}, {"message": "API rate limit exceeded for secret"}, "rate limit"),
     (403, {}, {"message": "Repository was archived so is read-only."}, "archived"),

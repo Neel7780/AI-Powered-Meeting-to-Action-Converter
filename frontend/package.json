@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "node --experimental-vm-modules --test tests/*.test.mjs"
+    "test": "node --import ./tests/helpers/register.mjs --experimental-vm-modules --test-force-exit --test \"tests/*.test.mjs\" \"tests/*.test.ts\" \"tests/*.test.tsx\"",
+    "coverage": "c8 --config ./.c8rc.json node --import ./tests/helpers/register.mjs --experimental-vm-modules --test-force-exit --test \"tests/*.test.mjs\" \"tests/*.test.ts\" \"tests/*.test.tsx\"",
+    "coverage:all": "c8 --all --include=\"src/**\" -x \"src/types/**\" -x \"src/assets/**\" -x \"src/data/**\" -x \"**/*.d.ts\" -x \"tests/**\" --reporter=text --check-coverage --lines=14 --statements=14 --branches=70 node --import ./tests/helpers/register.mjs --experimental-vm-modules --test-force-exit --test \"tests/*.test.mjs\" \"tests/*.test.ts\" \"tests/*.test.tsx\""
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.0",
@@ -42,6 +44,8 @@
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
     "autoprefixer": "^10.6.1",
+    "c8": "12.0.0",
+    "jsdom": "^31.0.1",
     "oxlint": "^1.81.0",
     "postcss": "^8.5.28",
     "tailwindcss": "^3.4.19",
@@ -49,14 +53,18 @@
     "vite": "^8.3.3"
   },
   "optionalDependencies": {
-    "@rolldown/binding-darwin-arm64": "^1.2.11",
     "@oxlint/binding-linux-x64-gnu": "^1.86.0",
+    "@rolldown/binding-darwin-arm64": "^1.2.11",
     "@rolldown/binding-linux-x64-gnu": "^1.2.11",
     "lightningcss-linux-x64-gnu": "^1.33.0"
   },
   "overrides": {
     "cross-spawn": "^7.1.0",
     "source-map-js": "^1.2.2",
-    "postcss-selector-parser": "^6.1.5"
+    "postcss-selector-parser": "^6.1.5",
+    "test-exclude": {
+      "glob": "15.0.0",
+      "minimatch": "11.0.10"
+    }
   }
 }
