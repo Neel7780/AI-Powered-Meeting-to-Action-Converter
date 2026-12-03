@@ -429,6 +429,7 @@ async function handle(message, sender) {
           if (item.tabId !== tabId || item.callKey !== call.key || item.phase !== "capturing") return;
           const cue = { text: String(data.text || "").slice(0, 12000), speaker: String(data.speaker || "").slice(0, 200),
             cueId: ActionPulseMeeting.isId(data.cueId) ? data.cueId : undefined,
+            nameResolved: data.nameResolved === true, identityOnly: data.identityOnly === true,
             timestamp: new Date().toISOString() };
           const outcome = mergeOrAppendCue(item.cues, cue);
           if (["stored", "stored_trimmed", "updated_revision"].includes(outcome)) {

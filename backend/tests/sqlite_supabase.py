@@ -570,6 +570,8 @@ class SQLiteSupabase:
         params = params or {}
 
         def _execute():
+            if fn_name == "service_approve_meeting_items":
+                return SimpleNamespace(data=self._rpc_approve_meeting_items(params))
             if fn_name == "service_join_workspace_by_code":
                 return SimpleNamespace(data=self._rpc_join_workspace_by_code(
                     params.get("p_user_id"),
@@ -785,6 +787,60 @@ class SQLiteSupabase:
             }
             for r in rows
         ]
+
+    def _rpc_approve_meeting_items(self, params: dict) -> list[dict]:
+        meeting = params["p_meeting_id"]
+        actor = params["p_actor_id"]
+        now = datetime.now(UTC).isoformat()
+        result = []
+
+        def fetch(sql, args):
+            return self.conn.execute(sql, args).fetchone()
+
+        def insert(table, values):
+            columns = ", ".join(values)
+            placeholders = ", ".join("?" for _ in values)
+            self.conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", tuple(values.values()))
+
+        with self.lock, self.conn:
+            self.conn.execute("BEGIN")
+            for work_item in params["p_items"]:
+                candidate_id = work_item["id"]
+                candidate = fetch("SELECT * FROM extracted_items WHERE meeting_id = ? AND id = ?", (meeting, candidate_id))
+                if not candidate or candidate["review_status"] == "rejected":
+                    raise APIError({"code": "PT409", "message": "An action has changed since you opened this review."})
+                if candidate["review_status"] == "approved":
+                    task = fetch("SELECT * FROM tasks WHERE extracted_item_id = ?", (candidate_id,))
+                    if task:
+                        result.append({"task_id": task["id"], "created": False, "is_agent": task["execution_type"] == "agent"})
+                    continue
+
+                changes = dict(work_item["changes"], review_status="approved", reviewed_at=now, reviewed_by=actor)
+                assignments = ", ".join(f"{name} = ?" for name in changes)
+                self.conn.execute(f"UPDATE extracted_items SET {assignments} WHERE id = ?", (*changes.values(), candidate_id))
+                candidate = dict(candidate) | changes
+                if candidate["type"] != "action":
+                    continue
+
+                prerequisite = None
+                if work_item.get("prerequisite_candidate_id"):
+                    prerequisite = fetch("SELECT * FROM tasks WHERE extracted_item_id = ?", (work_item["prerequisite_candidate_id"],))
+                elif work_item.get("prerequisite_task_id"):
+                    prerequisite = fetch("SELECT * FROM tasks WHERE id = ?", (work_item["prerequisite_task_id"],))
+                task_id = str(uuid.uuid4())
+                task = dict(
+                    work_item["task"], id=task_id, meeting_id=meeting, extracted_item_id=candidate_id,
+                    deadline_utc=candidate["deadline_utc"], priority=candidate["priority"],
+                    source_excerpt=candidate["source_excerpt"], created_by=actor,
+                    blocked_by=prerequisite["id"] if prerequisite else None,
+                    status="blocked" if prerequisite and prerequisite["status"] != "done" else "todo",
+                )
+                insert("tasks", task)
+                is_agent = task["execution_type"] == "agent"
+                if candidate["owner_user_id"] and not is_agent:
+                    insert("task_assignees", {"task_id": task_id, "user_id": candidate["owner_user_id"], "is_primary": True})
+                result.append({"task_id": task_id, "created": True, "is_agent": is_agent})
+        return result
 
     def _slack_assert_admin(self, workspace_id: str | None, actor_id: str | None) -> None:
         row = self.conn.execute(

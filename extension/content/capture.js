@@ -236,16 +236,20 @@ globalThis.runActionPulseMeeting = (provider) => {
   function collectCaptions(prime = false) {
     if (!container || state?.phase !== "capturing") return;
     for (const entry of provider.read(container)) {
-      const speaker = String(entry.speaker || "Speaker").replace(/\s+/g, " ").trim();
+      const speaker = String(entry.speaker || "").replace(/\s+/g, " ").trim() || "Speaker";
       const text = String(entry.text || "").replace(/\s+/g, " ").trim();
       if (text.length < 2 || provider.ignore?.(text, speaker)) continue;
       const previous = captionSnapshots.get(entry.element);
-      if (previous?.speaker === speaker && previous.text === text) continue;
-      const cueId = previous?.cueId || crypto.randomUUID();
+      const sameText = previous?.text === text;
+      if (sameText && (previous.speaker === speaker || speaker === "Speaker")) continue;
+      const speakerChanged = previous && previous.speaker !== "Speaker" && previous.speaker !== speaker;
+      const cueId = (!speakerChanged && previous?.cueId) || crypto.randomUUID();
       captionSnapshots.set(entry.element, { cueId, speaker, text });
       // A speaker label can render after the words. Don't send a pre-consent line on a label-only update.
-      if (!prime && !(previous?.primed && previous.text === text)) {
-        pendingCues.push({ id: state.id, cueId: provider.trackCaptionTurns ? cueId : undefined, speaker, text });
+      if (!prime && !(previous?.primed && sameText)) {
+        const nameResolved = provider.trackCaptionTurns && previous?.speaker === "Speaker" && speaker !== "Speaker";
+        pendingCues.push({ id: state.id, cueId: provider.trackCaptionTurns ? cueId : undefined, speaker, text,
+          nameResolved, identityOnly: nameResolved && sameText });
       } else {
         captionSnapshots.get(entry.element).primed = true;
       }
