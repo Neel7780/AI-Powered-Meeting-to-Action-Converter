@@ -1,5 +1,6 @@
 # CPU-only torch wheels (much smaller than the default CUDA build)
 --extra-index-url https://download.pytorch.org/whl/cpu
+-c requirements-linux-py311.lock
 torch
 torchaudio
 fastapi>=0.110.0
