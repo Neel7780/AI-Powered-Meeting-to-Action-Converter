@@ -242,6 +242,29 @@ def test_interrupted_task_confirmation_releases_task_lease_and_keeps_draft(monke
     assert finish.call_args.args[5].github_draft.id == draft_id
 
 
+def test_task_router_explains_app_write_permissions_when_repo_grant_is_write(monkeypatch, route_task):
+    repo = GitHubChatRepository(
+        repository_id=10, full_name="team/app", level="write",
+        actions=[{"id": "read_repository", "label": "Read", "mode": "read"}],
+    )
+    monkeypatch.setattr(
+        service, "chat_access", Mock(return_value=GitHubChatAccess(configured=True, repositories=[repo]))
+    )
+    route_task.invoke.return_value = service.TaskRoute(route="github_change", repository_id=10)
+    state, response, repository = asyncio.run(service.work_on_task(WORKSPACE, ACTOR, TASK, "Update README", {}))
+    assert state == "needs_input"
+    assert repository is None
+    assert "Contents: Read & write" in response.answer
+    assert "Pull requests: Read & write" in response.answer
+
+
+def test_manual_task_request_rejects_github_repository_on_human_task():
+    from app.schemas.meetings import ManualTaskCreateRequest
+
+    with pytest.raises(ValueError):
+        ManualTaskCreateRequest(title="Human task", execution_type="human", github_repository_id=55)
+
+
 @pytest.mark.parametrize(
     ("message", "route", "repo_id"),
     [
@@ -348,6 +371,7 @@ def test_manual_delegation_queues_agent_and_binds_granted_repository(monkeypatch
         "id": str(task_id), "workspace_id": str(WORKSPACE), "meeting_id": str(meeting_id),
         "created_by": str(ACTOR), "created_at": "2026-12-03T08:00:00Z",
         "title": "Update the README", "source_excerpt": "Manual task assignment",
+        "github_repository_id": 10,
     }]
     monkeypatch.setattr(meetings, "get_supabase_client", Mock(return_value=db))
     monkeypatch.setattr(meetings, "require_meeting_role", Mock(return_value={
@@ -366,6 +390,7 @@ def test_manual_delegation_queues_agent_and_binds_granted_repository(monkeypatch
 
     authorize.assert_called_once_with(WORKSPACE, ACTOR, 10)
     assert result.id == task_id
+    assert result.github_repository_id == 10
     assert insert.call_args.args[0]["agent_run_status"] == "queued"
     assert insert.call_args.args[0]["github_repository_id"] == 10
     assert [job.func for job in background.tasks] == [api.start_automatic_agent_task]

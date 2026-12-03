@@ -1188,7 +1188,6 @@ def create_manual_task(
         raise HTTPException(409, "AI processing is disabled for this meeting.")
     if is_agent and payload.assignee_user_id:
         raise HTTPException(422, "Choose either the AI Agent or a workspace member.")
-
     if payload.github_repository_id is not None:
         if not is_agent:
             raise HTTPException(422, "Only AI Agent tasks can select a repository.")
@@ -1317,6 +1316,7 @@ def create_manual_task(
         assignee_name=assignee_name,
         assignee_email=assignee_email,
         execution_type=payload.execution_type,
+        github_repository_id=created_task.get("github_repository_id"),
         created_at=created_task["created_at"],
 
     )
@@ -1449,6 +1449,7 @@ def get_meeting_tasks(
             assignee_name=prof.get("display_name"),
             assignee_email=prof.get("email"),
             execution_type=t.get("execution_type", "human"),
+            github_repository_id=t.get("github_repository_id"),
             created_at=t["created_at"],
         ))
 

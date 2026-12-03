@@ -1026,3 +1026,27 @@ def test_workspace_chat_refuses_legacy_task_linked_draft(github_context, monkeyp
         asyncio.run(github_chat.confirm_draft(WORKSPACE, ACTOR, DRAFT))
     assert denied.value.status_code == 409
     write.assert_not_called()
+
+
+def test_implement_issue_rejects_same_branch_as_base_and_explains_missing_app_writes(github_context):
+    github_context["permissions"].update({"contents": "write", "pull_requests": "write"})
+    allowed = set(github.allowed_actions(github_context))
+    msg = asyncio.run(github_chat._handle_propose_tool(
+        "propose_implement_issue",
+        {
+            "branch_name": "main",
+            "base_branch": "main",
+            "pr_title": "Update README",
+            "changes": [{"path": "README.md", "operation": "upsert", "content": "# Hello\n"}],
+        },
+        workspace_id=WORKSPACE, user_id=ACTOR, repository_id=REPO,
+        context=github_context, allowed=allowed, contents_enabled=True,
+        default_branch="main", task_id=None,
+    ))
+    assert "different from base_branch" in msg
+
+    github_context["permissions"]["pull_requests"] = "read"
+    denied = github_chat.permission_denied_response("open_pull_request", github_context)
+    assert "Contents: Read and write" in denied.answer
+    assert "Pull requests: Read and write" in denied.answer
+    assert "Sync access" in denied.answer

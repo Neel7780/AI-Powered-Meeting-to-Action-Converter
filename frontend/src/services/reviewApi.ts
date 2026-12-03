@@ -1011,6 +1011,7 @@ async draftFollowUp(
       source_excerpt: t.source_excerpt,
       assignee_user_id: t.assignee_user_id,
       execution_type: t.execution_type,
+      github_repository_id: t.github_repository_id ?? null,
       assignee: t.assignee_user_id ? members.find(m => m.user_id === t.assignee_user_id || m.id === t.assignee_user_id) || {
         id: t.assignee_user_id,
         user_id: t.assignee_user_id,
@@ -1033,7 +1034,7 @@ async draftFollowUp(
       description?: string;
       assignee_user_id?: string | null;
       execution_type?: 'human' | 'agent';
-      github_repository_id?: number;
+      github_repository_id?: number | null;
       priority: 'low' | 'normal' | 'high' | 'urgent';
       deadline_utc?: string | null;
       source_excerpt?: string;
@@ -1065,18 +1066,21 @@ async draftFollowUp(
     }
 
     // Real meeting: call backend API with full path /api/meetings/{id}/tasks
+    const payload: Record<string, any> = {
+      title: params.title,
+      description: params.description,
+      assignee_user_id: params.assignee_user_id || null,
+      execution_type: params.execution_type || 'human',
+      priority: params.priority,
+      deadline_utc: params.deadline_utc || null,
+      source_excerpt: params.source_excerpt || 'Manual task assignment',
+    };
+    if (params.execution_type === 'agent' && params.github_repository_id) {
+      payload.github_repository_id = params.github_repository_id;
+    }
     const data = await requestApi<any>(`/api/meetings/${meetingId}/tasks`, {
       method: 'POST',
-      body: JSON.stringify({
-        title: params.title,
-        description: params.description,
-        assignee_user_id: params.assignee_user_id || null,
-        execution_type: params.execution_type || 'human',
-        github_repository_id: params.github_repository_id,
-        priority: params.priority,
-        deadline_utc: params.deadline_utc || null,
-        source_excerpt: params.source_excerpt || 'Manual task assignment'
-      })
+      body: JSON.stringify(payload),
     });
 
     const created: ManualTask = {
@@ -1091,6 +1095,7 @@ async draftFollowUp(
       source_excerpt: data.source_excerpt,
       assignee_user_id: data.assignee_user_id,
       execution_type: data.execution_type,
+      github_repository_id: data.github_repository_id ?? null,
       assignee: data.assignee_user_id ? (assigneeObj || {
         id: data.assignee_user_id,
         user_id: data.assignee_user_id,

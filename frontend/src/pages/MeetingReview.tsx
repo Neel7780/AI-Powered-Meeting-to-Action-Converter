@@ -528,7 +528,11 @@ export function MeetingReview({
                     id="manual-task-assignee"
                     className="field w-full text-sm"
                     value={taskAssigneeId}
-                    onChange={(e) => setTaskAssigneeId(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTaskAssigneeId(val);
+                      if (val !== 'ai_agent') setTaskRepository('');
+                    }}
                   >
                     <option value="">Unassigned</option>
                     {allowsAgent && <option value="ai_agent">AI Agent</option>}
