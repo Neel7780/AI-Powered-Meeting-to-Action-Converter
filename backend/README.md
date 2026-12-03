@@ -142,3 +142,20 @@ constraints in `requirements-linux-py311.lock`. Update those constraints when ch
 deployment dependency and run the dependency audit in CI. The diarization worker uses its
 own constraints for the CPU deployment. The audit checks the upstream versions of the
 PyTorch CPU wheels because their local version suffixes are specific to the wheel index.
+
+### Google Calendar credential rollout
+
+The backend derives separate token-encryption and OAuth-state keys from the configured
+Google OAuth client secret unless dedicated overrides are supplied. For dedicated keys,
+set `CALENDAR_TOKEN_ENCRYPTION_KEY` with a stable Fernet key and
+`CALENDAR_OAUTH_STATE_SECRET` with a separate random value of at least 32 bytes.
+Keep the chosen encryption key stable across releases.
+
+The migration closes direct credential reads and clears cached access tokens. Existing
+refresh tokens stay available to the backend during rollout. After a successful
+Google refresh, the backend encrypts both credentials with Fernet. Keep the legacy
+`CALENDAR_ENCRYPTION_SECRET` in place if it was configured. If a legacy refresh
+token cannot be read or has been revoked, reconnect the account.
+
+After Render deploys, verify the Google OAuth redirect and fetch events from an
+existing connected account. OAuth sessions started before deployment may need a retry.
