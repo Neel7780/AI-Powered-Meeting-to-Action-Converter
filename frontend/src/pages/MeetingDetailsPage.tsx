@@ -37,7 +37,7 @@ function MeetingWorkspace({ data, reload, userId }: { data: MeetingData; reload:
   const returnTo = typeof state?.meetingsReturnTo === 'string' && state.meetingsReturnTo.startsWith('/meetings?')
     ? state.meetingsReturnTo : '/meetings';
   const [initialTab] = useState<Tab>(
-    canReview && (
+    role === 'organiser' && (
       (!meeting.ai_processing) ||
       (meeting.pending && meeting.ai_processing && !meeting.needsSpeakers)
     ) ? 'review' : 'overview'
