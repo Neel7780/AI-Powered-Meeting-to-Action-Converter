@@ -1,17 +1,14 @@
 """Meeting Chatbot & Workspace Chat API Router."""
 
 from datetime import datetime, timezone
-import html
 import ipaddress
 import json
 import logging
 import re
-import socket
 from typing import Any, Iterator, Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlsplit
 from uuid import UUID
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -53,9 +50,6 @@ router = APIRouter()
 def private_response(response: Response):
     response.headers["Cache-Control"] = "no-store"
 
-MAX_REDIRECT_HOPS = 3
-ENABLE_RICH_LINK_PREVIEWS: bool = False
-MAX_PREVIEW_BYTES: int = 65536  # Bounded response size (64 KB)
 CHAT_ATTACHMENTS_BUCKET = "chat-attachments"
 
 class MeetingSummaryItem(BaseModel):
@@ -83,69 +77,27 @@ class DeleteMessageResponse(BaseModel):
     detail: Optional[str] = None
 
 
-def _clean_meta_text(raw: Optional[str]) -> Optional[str]:
-    if raw is None:
-        return None
-    decoded = html.unescape(raw).strip()
-    return decoded or None
-
-
-def _is_public_ip(ip_str: str) -> bool:
-    ip_obj = ipaddress.ip_address(ip_str)
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        ip_obj = ip_obj.ipv4_mapped
-    return not (
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_reserved
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_unspecified
-    )
-
-
-def _sanitize_http_url(candidate: Optional[str], base_url: str) -> Optional[str]:
-    if not candidate:
-        return None
-    trimmed = candidate.strip()
-    if not trimmed:
-        return None
-    resolved = urljoin(base_url, trimmed)
-    parsed = urlparse(resolved)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return None
-    return resolved
-
-
 def is_safe_url(target_url: str) -> bool:
-    """SSRF guard: disallows loopback, private IPs (IPv4 & IPv6), link-local, multicast, and reserved networks."""
-    try:
-        parsed = urlparse(target_url)
-        if parsed.scheme not in ("http", "https"):
-            return False
-
-        hostname = parsed.hostname
-        if not hostname:
-            return False
-
-        if hostname.lower() in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
-            return False
-
-        # Resolve all IPv4 and IPv6 addresses and ensure every single one is public
-        try:
-            addr_infos = socket.getaddrinfo(hostname, None)
-            if not addr_infos:
-                return False
-            for info in addr_infos:
-                ip_str = info[4][0]
-                if not _is_public_ip(ip_str):
-                    return False
-        except Exception:
-            return False
-
-        return True
-    except Exception:
+    """Validate the plain link locally without fetching or resolving its host."""
+    if len(target_url) > 2048 or any(ch.isspace() for ch in target_url) or "\\" in target_url:
         return False
+    try:
+        parsed = urlsplit(target_url)
+        port = parsed.port
+        host = parsed.hostname
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not host or port == 0 or parsed.username is not None:
+        return False
+
+    host = host.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return "." in host
+    return address.is_global and not address.is_multicast
 
 
 _STREAM_END = object()
@@ -515,112 +467,11 @@ def get_link_preview(
     url: str = Query(..., description="Target URL for link metadata preview"),
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Safely retrieves OpenGraph metadata (title, description, image) for rich link rendering in chat.
-
-    Guarded against SSRF (including redirect-based and IPv6 SSRF) and internal network probing.
-    """
+    """Return a validated plain link without contacting an external destination."""
     clean_url = url.strip()
     if not is_safe_url(clean_url):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="URL is invalid or resolves to a private/internal network",
-        )
-
-    # Security policy: Rich previews are kept disabled until connection-level
-    # destination policy and bounded streaming response enforcement are active.
-    # Plain links remain available and fully functional in chat.
-    if not ENABLE_RICH_LINK_PREVIEWS:
-        return LinkPreviewResponse(url=clean_url)
-
-    headers = {
-        "User-Agent": "ActionPulseBot/1.0 (+https://actionpulse.app)",
-        "Accept": "text/html,application/xhtml+xml",
-    }
-
-    current_url = clean_url
-    resp = None
-    try:
-        with httpx.Client(timeout=3.5, follow_redirects=False) as client:
-            for _ in range(MAX_REDIRECT_HOPS + 1):
-                resp = client.get(current_url, headers=headers)
-                if resp.status_code in (301, 302, 303, 307, 308):
-                    location = resp.headers.get("location")
-                    if not location:
-                        return LinkPreviewResponse(url=clean_url)
-                    next_url = urljoin(current_url, location.strip())
-                    if not is_safe_url(next_url):
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="Redirect URL is invalid or resolves to a private/internal network",
-                        )
-                    current_url = next_url
-                    continue
-                break
-            else:
-                return LinkPreviewResponse(url=clean_url)
-
-            if resp is None or resp.status_code != 200:
-                return LinkPreviewResponse(url=clean_url)
-
-            content_type = resp.headers.get("content-type", "").lower()
-            if "text/html" not in content_type and "xhtml" not in content_type:
-                return LinkPreviewResponse(url=clean_url)
-
-            # Bounded read: enforce MAX_PREVIEW_BYTES limit
-            if hasattr(resp, "text") and isinstance(resp.text, str):
-                page_html = resp.text[:MAX_PREVIEW_BYTES]
-            elif hasattr(resp, "iter_bytes"):
-                chunks = []
-                total_bytes = 0
-                for chunk in resp.iter_bytes(chunk_size=8192):
-                    chunks.append(chunk)
-                    total_bytes += len(chunk)
-                    if total_bytes >= MAX_PREVIEW_BYTES:
-                        break
-                page_html = b"".join(chunks)[:MAX_PREVIEW_BYTES].decode("utf-8", errors="replace")
-            else:
-                page_html = ""
-
-            # Extract OpenGraph / Meta tags with regex and safely decode HTML entities
-            title_match = (
-                re.search(r'<meta\s+property=["\']og:title["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r'<meta\s+name=["\']twitter:title["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r"<title>(.*?)</title>", page_html, re.I)
-            )
-            title = _clean_meta_text(title_match.group(1)) if title_match else None
-
-            desc_match = (
-                re.search(r'<meta\s+property=["\']og:description["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r'<meta\s+name=["\']twitter:description["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r'<meta\s+name=["\']description["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-            )
-            description = _clean_meta_text(desc_match.group(1)) if desc_match else None
-
-            img_match = (
-                re.search(r'<meta\s+property=["\']og:image["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-                or re.search(r'<meta\s+name=["\']twitter:image["\']\s+content=["\'](.*?)["\']', page_html, re.I)
-            )
-            raw_image = _clean_meta_text(img_match.group(1)) if img_match else None
-            image = _sanitize_http_url(raw_image, current_url)
-
-            site_match = re.search(
-                r'<meta\s+property=["\']og:site_name["\']\s+content=["\'](.*?)["\']',
-                page_html,
-                re.I,
-            )
-            site_name = _clean_meta_text(site_match.group(1)) if site_match else urlparse(current_url).hostname
-
-            return LinkPreviewResponse(
-                url=clean_url,
-                title=title,
-                description=description,
-                image=image,
-                site_name=site_name,
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        return LinkPreviewResponse(url=clean_url)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "URL is invalid or uses a private host")
+    return LinkPreviewResponse(url=clean_url)
 
 
 @router.delete(

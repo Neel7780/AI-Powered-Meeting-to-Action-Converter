@@ -11,6 +11,7 @@ import html
 import hmac
 import logging
 import smtplib
+import ssl
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
@@ -106,7 +107,7 @@ def send_email(
     logger.info("Connecting to SMTP server at %s:%s", settings.SMTP_HOST, settings.SMTP_PORT)
     with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
         server.ehlo()
-        server.starttls()
+        server.starttls(context=ssl.create_default_context())
         server.ehlo()
         if settings.SMTP_USER and settings.SMTP_PASS:
             server.login(settings.SMTP_USER, settings.SMTP_PASS)

@@ -54,6 +54,8 @@ class TestEmailDelivery:
 
         mock_smtp_cls.assert_called_once_with(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10)
         mock_server.starttls.assert_called_once()
+        tls_context = mock_server.starttls.call_args.kwargs["context"]
+        assert tls_context.check_hostname
         mock_server.send_message.assert_called_once()
 
         # Verify message headers
