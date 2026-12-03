@@ -285,10 +285,11 @@ def test_private_meeting_never_posts_to_channel_and_missing_thread_safe(monkeypa
     transition_task_status(ws_id, priv_task, "done", actor_user_id=dev_id, db=db)
     outbox_worker.process_slack_outbox(workspace_id=ws_id)
 
-    # Zero channel posts for private meeting; DM assignment still delivered to Raj
+    # Zero channel posts for private meeting; personal assignment + completion DMs still deliver to participants
     assert posts == []
-    assert len(dms) == 1
-    assert dms[0]["u"] == "U_RAJ"
+    assert {d["u"] for d in dms} == {"U_RAJ", "U_NIA"}
+    assert any("New Task Assigned to You" in d["text"] and d["u"] == "U_RAJ" for d in dms)
+    assert any("Task Completed" in d["text"] and d["u"] == "U_NIA" for d in dms)
 
     # Public meeting whose parent thread was deleted in Slack -> gracefully skipped without unconfigured fallback
     pub_meeting = str(uuid.uuid4())
@@ -719,3 +720,189 @@ def test_outbox_rejects_replaced_installation_at_token_lookup(monkeypatch: pytes
     assert stats["skipped"] == 1
     row = db.table("notification_outbox").select("*").eq("workspace_id", ws_id).execute().data[0]
     assert row["last_error"] == "stale_slack_installation"
+
+
+def test_kanban_personal_dms_for_blocked_completed_and_owner_approved(monkeypatch: pytest.MonkeyPatch):
+    db = SQLiteSupabase()
+    _patch_db(monkeypatch, db)
+    ws_id, org_id, dev_id, fe_id = _setup_workspace(monkeypatch, db)
+    # Remove default channel & use private meeting so personal DMs prove they do not depend on a channel.
+    db.table("slack_notification_settings").update({
+        "default_channel_id": None,
+        "use_meeting_threads": False,
+    }).eq("workspace_id", ws_id).execute()
+
+    posts: list[dict] = []
+    dms: list[dict] = []
+    monkeypatch.setattr(
+        outbox_worker,
+        "post_message",
+        lambda _ws, ch, *, text, blocks=None, thread_ts=None: (
+            posts.append({"ch": ch, "text": text}) or {"ok": True, "ts": "1"}
+        ),
+    )
+    monkeypatch.setattr(
+        outbox_worker,
+        "send_dm",
+        lambda _ws, suid, *, text, blocks=None: (
+            dms.append({"u": suid, "text": text, "blocks": blocks}) or {"ok": True, "ts": "2"}
+        ),
+    )
+
+    priv_meeting = str(uuid.uuid4())
+    db.table("meetings").insert({
+        "id": priv_meeting,
+        "workspace_id": ws_id,
+        "title": "Private Kanban Sync",
+        "starts_at": datetime.now(UTC).isoformat(),
+        "organiser_id": org_id,
+        "visibility": "private",
+        "status": "ready",
+    }).execute()
+
+    task_a, task_b = str(uuid.uuid4()), str(uuid.uuid4())
+    for tid, title in [(task_a, "Fix deployment"), (task_b, "Verify release")]:
+        db.table("tasks").insert({
+            "id": tid,
+            "workspace_id": ws_id,
+            "meeting_id": priv_meeting,
+            "title": title,
+            "status": "todo",
+            "execution_type": "human",
+            "source_excerpt": title,
+            "created_by": org_id,
+        }).execute()
+    db.table("task_assignees").insert({"task_id": task_a, "user_id": dev_id, "is_primary": True}).execute()
+    db.table("task_assignees").insert({"task_id": task_b, "user_id": fe_id, "is_primary": True}).execute()
+
+    # 1. Assignee blocks task_a with blocker_reason -> organiser Nia gets personal DM
+    transition_task_status(
+        ws_id, task_a, "blocked", actor_user_id=dev_id, blocker_reason="Waiting on staging DB", db=db,
+    )
+    outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert any(d["u"] == "U_NIA" and "Task Blocked" in d["text"] and "Fix deployment" in d["text"] for d in dms)
+    assert posts == []
+
+    # 2. Owner blocks task_b -> assignee Maya gets personal DM
+    dms.clear()
+    transition_task_status(ws_id, task_b, "blocked", actor_user_id=org_id, db=db)
+    outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert any(d["u"] == "U_MAYA" and "Task Blocked" in d["text"] and "Verify release" in d["text"] for d in dms)
+
+    # 3. Assignee Raj marks task_a done -> organiser Nia gets personal DM
+    dms.clear()
+    transition_task_status(ws_id, task_a, "done", actor_user_id=dev_id, db=db)
+    outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert any(d["u"] == "U_NIA" and "Task Completed" in d["text"] and "Fix deployment" in d["text"] for d in dms)
+
+    # 4. Owner Nia marks/approves task_b done -> assignee Maya gets personal approval DM
+    dms.clear()
+    transition_task_status(ws_id, task_b, "done", actor_user_id=org_id, db=db)
+    outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert any(
+        d["u"] == "U_MAYA" and "Task Approved &amp; Marked Done" in d["text"] and "Verify release" in d["text"]
+        for d in dms
+    )
+
+    # 5. Work submission event -> organiser Nia gets personal review DM
+    dms.clear()
+    assert enqueue_outbox_event(
+        ws_id,
+        "task_submitted",
+        entity_type="task",
+        entity_id=task_a,
+        actor_user_id=dev_id,
+        payload={"task_id": task_a},
+        idempotency_key=f"task_submitted:{task_a}",
+        db=db,
+    )
+    outbox_worker.process_slack_outbox(workspace_id=ws_id)
+    assert any(d["u"] == "U_NIA" and "Work Submitted for Review" in d["text"] for d in dms)
+
+
+def test_kanban_slack_notify_endpoint(monkeypatch: pytest.MonkeyPatch):
+    from fastapi.testclient import TestClient
+
+    from app.core.deps import CurrentUser, get_current_user
+    from app.main import app
+
+    db = SQLiteSupabase()
+    _patch_db(monkeypatch, db)
+    monkeypatch.setattr("app.core.deps.get_supabase_client", lambda: db)
+    monkeypatch.setattr("app.api.tasks.get_supabase_client", lambda: db)
+    ws_id, org_id, dev_id, fe_id = _setup_workspace(monkeypatch, db)
+
+    dms: list[dict] = []
+    monkeypatch.setattr(
+        outbox_worker,
+        "send_dm",
+        lambda _ws, suid, *, text, blocks=None: (
+            dms.append({"u": suid, "text": text, "blocks": blocks}) or {"ok": True, "ts": "99"}
+        ),
+    )
+
+    meeting_id = str(uuid.uuid4())
+    db.table("meetings").insert({
+        "id": meeting_id,
+        "workspace_id": ws_id,
+        "title": "Board Sync",
+        "starts_at": datetime.now(UTC).isoformat(),
+        "organiser_id": org_id,
+        "visibility": "workspace",
+        "status": "ready",
+    }).execute()
+    task_id = str(uuid.uuid4())
+    db.table("tasks").insert({
+        "id": task_id,
+        "workspace_id": ws_id,
+        "meeting_id": meeting_id,
+        "title": "Update API docs",
+        "status": "blocked",
+        "execution_type": "human",
+        "source_excerpt": "Raj updates API docs.",
+        "created_by": org_id,
+    }).execute()
+    db.table("task_assignees").insert({"task_id": task_id, "user_id": dev_id, "is_primary": True}).execute()
+
+    active_user = {"user": CurrentUser(id=uuid.UUID(dev_id), email="raj@acme.com")}
+    app.dependency_overrides[get_current_user] = lambda: active_user["user"]
+    try:
+        tc = TestClient(app)
+
+        # Assignee pings owner with optional note
+        res = tc.post(
+            f"/api/workspaces/{ws_id}/tasks/{task_id}/slack-notify",
+            json={"target": "owner", "message": "Need staging API key"},
+        )
+        assert res.status_code == 200
+        assert res.json()["sent"] is True
+        assert any(d["u"] == "U_NIA" and "Task Blocked" in d["text"] for d in dms)
+
+        # Owner pings assignee
+        dms.clear()
+        active_user["user"] = CurrentUser(id=uuid.UUID(org_id), email="nia@acme.com")
+        res_owner = tc.post(
+            f"/api/workspaces/{ws_id}/tasks/{task_id}/slack-notify",
+            json={"target": "assignee"},
+        )
+        assert res_owner.status_code == 200
+        assert any(d["u"] == "U_RAJ" for d in dms)
+
+        # Unrelated workspace member is denied
+        active_user["user"] = CurrentUser(id=uuid.UUID(fe_id), email="maya@acme.com")
+        res_denied = tc.post(
+            f"/api/workspaces/{ws_id}/tasks/{task_id}/slack-notify",
+            json={"target": "auto"},
+        )
+        assert res_denied.status_code == 403
+
+        # Target without Slack mapping returns 409
+        db.table("slack_member_mappings").delete().eq("user_id", dev_id).execute()
+        active_user["user"] = CurrentUser(id=uuid.UUID(org_id), email="nia@acme.com")
+        res_unlinked = tc.post(
+            f"/api/workspaces/{ws_id}/tasks/{task_id}/slack-notify",
+            json={"target": "assignee"},
+        )
+        assert res_unlinked.status_code == 409
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)

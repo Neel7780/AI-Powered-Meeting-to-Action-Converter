@@ -18,7 +18,7 @@ from app.core.supabase import get_supabase_client
 from app.services import github
 from app.services.github_chat import ensure_task_meeting_visible
 from app.services.slack.events import enqueue_outbox_event, transition_task_status, workspace_has_active_slack
-from app.services.slack.outbox_worker import process_slack_outbox
+from app.services.slack.outbox_worker import process_slack_outbox, send_kanban_task_slack_dm
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,39 @@ class TaskDependencyUpdateResponse(BaseModel):
     execution_type: str | None = None
     github_repository_id: int | None = None
     updated_at: str
+
+
+def _load_accessible_task(
+    client,
+    workspace_id: UUID,
+    task_id: UUID,
+    user: CurrentUser,
+    *,
+    select_fields: str,
+) -> tuple[dict, dict]:
+    """Fetch a workspace task, verify its active meeting exists, and check private access."""
+    target_resp = (
+        client.table("tasks")
+        .select(select_fields)
+        .eq("id", str(task_id))
+        .eq("workspace_id", str(workspace_id))
+        .execute()
+    )
+    if not target_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found in this workspace")
+    target_task = target_resp.data[0]
+    meeting_resp = (
+        client.table("meetings")
+        .select("id, visibility, organiser_id")
+        .eq("id", target_task["meeting_id"])
+        .eq("workspace_id", str(workspace_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not meeting_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    _check_private_meeting_access(client, meeting_resp.data[0], user)
+    return target_task, meeting_resp.data[0]
 
 
 @router.patch(
@@ -233,6 +266,25 @@ class TaskStatusUpdateRequest(BaseModel):
     status: Literal["todo", "in_progress", "blocked", "done"] = Field(
         ..., description="New task status"
     )
+    blocker_reason: str | None = Field(
+        default=None, max_length=500, description="Optional blocker reason when marking task blocked"
+    )
+
+
+class TaskSlackNotifyRequest(BaseModel):
+    target: Literal["auto", "assignee", "owner"] = Field(
+        default="auto", description="Recipient role to DM on Slack"
+    )
+    message: str | None = Field(
+        default=None, max_length=500, description="Optional custom note included in the Slack DM"
+    )
+
+
+class TaskSlackNotifyResponse(BaseModel):
+    sent: bool
+    recipients_notified: int
+    recipient_names: list[str] = Field(default_factory=list)
+    detail: str
 
 
 class TaskStatusUpdateResponse(BaseModel):
@@ -243,6 +295,39 @@ class TaskStatusUpdateResponse(BaseModel):
     updated_at: str
     unblocked_tasks_count: int = 0
     reblocked_tasks_count: int = 0
+
+
+def _load_accessible_task(
+    client,
+    workspace_id: UUID,
+    task_id: UUID,
+    user: CurrentUser,
+    *,
+    select_fields: str,
+) -> tuple[dict, dict]:
+    """Fetch a workspace task, verify its active meeting exists, and check private access."""
+    target_resp = (
+        client.table("tasks")
+        .select(select_fields)
+        .eq("id", str(task_id))
+        .eq("workspace_id", str(workspace_id))
+        .execute()
+    )
+    if not target_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found in this workspace")
+    target_task = target_resp.data[0]
+    meeting_resp = (
+        client.table("meetings")
+        .select("id, visibility, organiser_id")
+        .eq("id", target_task["meeting_id"])
+        .eq("workspace_id", str(workspace_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not meeting_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    _check_private_meeting_access(client, meeting_resp.data[0], user)
+    return target_task, meeting_resp.data[0]
 
 
 @router.patch(
@@ -267,31 +352,13 @@ def update_task_status(
     """
     role = require_role(workspace_id, WORKSPACE_ROLES, user)
     client = get_supabase_client()
-
-    target_resp = (
-        client.table("tasks")
-        .select("id, meeting_id, status, blocked_by, execution_type")
-        .eq("id", str(task_id))
-        .eq("workspace_id", str(workspace_id))
-        .execute()
+    target_task, _ = _load_accessible_task(
+        client,
+        workspace_id,
+        task_id,
+        user,
+        select_fields="id, meeting_id, status, blocked_by, execution_type",
     )
-    if not target_resp.data:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Task not found in this workspace",
-        )
-    target_task = target_resp.data[0]
-    meeting_resp = (
-        client.table("meetings")
-        .select("id, visibility, organiser_id")
-        .eq("id", target_task["meeting_id"])
-        .eq("workspace_id", str(workspace_id))
-        .eq("lifecycle", "active")
-        .execute()
-    )
-    if not meeting_resp.data:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
-    _check_private_meeting_access(client, meeting_resp.data[0], user)
 
     if target_task.get("execution_type") == "agent":
         raise HTTPException(409, "Manage AI-assigned tasks in AI Assistant.")
@@ -317,6 +384,7 @@ def update_task_status(
         actor_user_id=user.id,
         actor_role=role,
         require_assignee_or_organiser=False,
+        blocker_reason=(payload.blocker_reason or "").strip() or None,
         db=client,
     )
     if workspace_has_active_slack(workspace_id, db=client):
@@ -331,6 +399,54 @@ def update_task_status(
         unblocked_tasks_count=result["unblocked_tasks_count"],
         reblocked_tasks_count=result["reblocked_tasks_count"],
     )
+
+
+@router.post(
+    "/{workspace_id}/tasks/{task_id}/slack-notify",
+    response_model=TaskSlackNotifyResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Send a personal Slack DM about a Kanban task",
+)
+def notify_task_on_slack(
+    workspace_id: UUID,
+    task_id: UUID,
+    payload: TaskSlackNotifyRequest,
+    user: CurrentUser = Depends(get_current_user),
+) -> TaskSlackNotifyResponse:
+    """Allow task assignees, creators, or workspace organisers/admins to send a task Slack DM."""
+    role = require_role(workspace_id, WORKSPACE_ROLES, user)
+    client = get_supabase_client()
+    target_task, _ = _load_accessible_task(
+        client,
+        workspace_id,
+        task_id,
+        user,
+        select_fields="id, meeting_id, created_by",
+    )
+
+    if role not in ORGANISER_ROLES and str(target_task.get("created_by") or "") != str(user.id):
+        assignment = (
+            client.table("task_assignees")
+            .select("task_id")
+            .eq("task_id", str(task_id))
+            .eq("user_id", str(user.id))
+            .execute()
+        )
+        if not assignment.data:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only workspace owners, admins, organisers, creators, or task assignees can notify on Slack",
+            )
+
+    res = send_kanban_task_slack_dm(
+        workspace_id,
+        task_id,
+        user.id,
+        target=payload.target,
+        message=payload.message,
+        db=client,
+    )
+    return TaskSlackNotifyResponse(**res)
 
 
 # ------------------------------------------------------------------------------
@@ -830,6 +946,39 @@ def create_prerequisite_reply(
             avatar_url=recipient_p.get("avatar_url"),
         ) if recipient_p else None,
     )
+
+
+def _load_accessible_task(
+    client,
+    workspace_id: UUID,
+    task_id: UUID,
+    user: CurrentUser,
+    *,
+    select_fields: str,
+) -> tuple[dict, dict]:
+    """Fetch a workspace task, verify its active meeting exists, and check private access."""
+    target_resp = (
+        client.table("tasks")
+        .select(select_fields)
+        .eq("id", str(task_id))
+        .eq("workspace_id", str(workspace_id))
+        .execute()
+    )
+    if not target_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found in this workspace")
+    target_task = target_resp.data[0]
+    meeting_resp = (
+        client.table("meetings")
+        .select("id, visibility, organiser_id")
+        .eq("id", target_task["meeting_id"])
+        .eq("workspace_id", str(workspace_id))
+        .eq("lifecycle", "active")
+        .execute()
+    )
+    if not meeting_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    _check_private_meeting_access(client, meeting_resp.data[0], user)
+    return target_task, meeting_resp.data[0]
 
 
 @router.patch(
