@@ -5,7 +5,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.api.meetings import _check_private_meeting_access
 from app.core.deps import (
     ORGANISER_ROLES,
     CurrentUser,
@@ -52,7 +51,6 @@ def draft_followup(
     'executive' (brief), 'action_focused' (task grid), or 'chat' (Slack/WhatsApp).
     """
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
-    _check_private_meeting_access(None, meeting, user)
 
     if not meeting.get("ai_processing", True):
         raise HTTPException(
@@ -117,7 +115,6 @@ def send_followup(
     Uses zero-budget Brevo HTTPS API or standard smtplib.
     """
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
-    _check_private_meeting_access(None, meeting, user)
 
     if not meeting.get("ai_processing", True):
         raise HTTPException(

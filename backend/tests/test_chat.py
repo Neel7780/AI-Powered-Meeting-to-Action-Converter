@@ -241,7 +241,6 @@ def test_list_chat_meetings():
     meetings_mock = MagicMock()
     meetings_mock.select.return_value = meetings_mock
     meetings_mock.eq.return_value = meetings_mock
-    meetings_mock.neq.return_value = meetings_mock
     meetings_mock.order.return_value = meetings_mock
     meetings_mock.limit.return_value = meetings_mock
     meetings_mock.execute.return_value = MagicMock(data=[{
@@ -249,6 +248,17 @@ def test_list_chat_meetings():
         "title": "Sprint 1 Retrospective",
         "starts_at": "2026-10-22T14:00:00Z",
         "status": "ready",
+    }, {
+        "id": str(uuid4()),
+        "title": "Hidden meeting",
+        "visibility": "private",
+        "organiser_id": str(uuid4()),
+    }, {
+        "id": str(uuid4()),
+        "title": "Private meeting I attend",
+        "visibility": "private",
+        "organiser_id": str(uuid4()),
+        "meeting_participants": [{"user_id": str(caller_id)}],
     }])
 
     def table_router(table_name: str):
@@ -267,8 +277,9 @@ def test_list_chat_meetings():
             res = client.get(f"/api/chat/workspaces/{workspace_id}/meetings")
             assert res.status_code == 200
             items = res.json()
-            assert len(items) == 1
-            assert items[0]["title"] == "Sprint 1 Retrospective"
+            assert [item["title"] for item in items] == [
+                "Sprint 1 Retrospective", "Private meeting I attend",
+            ]
     finally:
         app.dependency_overrides.clear()
 
@@ -313,8 +324,9 @@ def test_chat_owner_role_allowed():
         app.dependency_overrides.clear()
 
 
-def test_chat_invalid_meeting_id_returns_404():
-    """Non-existent meeting_id returns 404 rather than silently proceeding."""
+@pytest.mark.parametrize("lookup_fails", [False, True])
+def test_chat_requires_successful_meeting_access_lookup(lookup_fails):
+    """A missing meeting or failed access lookup prevents a chat response."""
     workspace_id = uuid4()
     caller_id = uuid4()
     missing_meeting_id = uuid4()
@@ -329,7 +341,9 @@ def test_chat_invalid_meeting_id_returns_404():
     meetings_mock = MagicMock()
     meetings_mock.select.return_value = meetings_mock
     meetings_mock.eq.return_value = meetings_mock
-    meetings_mock.execute.return_value = MagicMock(data=[])  # Meeting not found
+    meetings_mock.execute.return_value = MagicMock(data=[])
+    if lookup_fails:
+        meetings_mock.execute.side_effect = RuntimeError("Meetings lookup unavailable")
 
     def table_router(table_name: str):
         if table_name == "workspace_members":
@@ -349,8 +363,9 @@ def test_chat_invalid_meeting_id_returns_404():
                 "meeting_id": str(missing_meeting_id),
                 "query": "What did we decide?"
             })
-            assert res.status_code == 404
-            assert "Meeting not found" in res.json()["detail"]
+            expected = (503, "Could not verify meeting access") if lookup_fails else (404, "Meeting not found")
+            assert res.status_code == expected[0]
+            assert expected[1] in res.json()["detail"]
     finally:
         app.dependency_overrides.clear()
 
