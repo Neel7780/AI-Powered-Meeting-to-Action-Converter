@@ -22,8 +22,10 @@ from app.services.task_agent import work_on_task
 router = APIRouter()
 logger = logging.getLogger(__name__)
 PATH = "/{workspace_id}/agent-tasks"
+START_TASK_MESSAGE = "Work on this task. Produce the requested deliverable or ask me for the details you need."
 TASK_FIELDS = (
-    "id,workspace_id,meeting_id,created_by,title,description,status,execution_type,github_repository_id,source_excerpt"
+    "id,workspace_id,meeting_id,created_by,title,description,status,execution_type,"
+    "github_repository_id,source_excerpt,agent_run_status"
 )
 Prompt = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
@@ -89,7 +91,7 @@ def _thread(db, task_id: UUID, actor_id: UUID) -> dict:
 def _state(thread: dict) -> str:
     expiry = thread.get("lease_until")
     if expiry and datetime.fromisoformat(expiry) <= datetime.now(UTC):
-        return "failed"
+        return "queued" if thread.get("lease") == thread.get("automatic_lease") and thread.get("lease") else "failed"
     return thread.get("state", "idle")
 
 
@@ -151,7 +153,10 @@ def _get_task(
 
 
 def _summary(task: dict, meeting: dict, thread: dict) -> AgentTask:
-    return AgentTask(**task, meeting_title=meeting["title"], agent_state=_state(thread))
+    state = _state(thread)
+    if not task.get("recovery_only") and task.get("agent_run_status") == "queued":
+        state = "queued"
+    return AgentTask(**task, meeting_title=meeting["title"], agent_state=state)
 
 
 def _detail(task: dict, meeting: dict, thread: dict) -> AgentThread:
@@ -203,7 +208,7 @@ def list_agent_tasks(workspace_id: UUID, user: CurrentUser = Depends(get_current
     )
     threads = database_rows(
         db.table("task_agent_threads")
-        .select("task_id,state,lease_until,tasks!inner(workspace_id)")
+        .select("task_id,state,lease,lease_until,automatic_lease,tasks!inner(workspace_id)")
         .eq("tasks.workspace_id", workspace)
         .eq("actor_id", uid)
         .order("task_id")
@@ -248,10 +253,18 @@ def _check_can_run(db, task: dict) -> None:
         raise HTTPException(409, "The source meeting needs active AI consent.")
 
 
-def _claim(db, task_id: UUID, actor_id: UUID, lease: UUID, message: str | None) -> dict:
+def _claim(
+    db,
+    task_id: UUID,
+    actor_id: UUID,
+    lease: UUID,
+    message: str | None,
+    *,
+    automatic: bool = False,
+) -> dict:
     claimed = (
         db.rpc(
-            "task_agent_claim",
+            "task_agent_claim_automatic" if automatic else "task_agent_claim",
             {
                 "p_task": str(task_id),
                 "p_actor": str(actor_id),
@@ -310,17 +323,60 @@ async def send_agent_message(
     payload: AgentTurn,
     user: CurrentUser = Depends(get_current_user),
 ) -> AgentThread:
+    return await _run_agent_turn(workspace_id, task_id, user, payload.message)
+
+
+async def start_automatic_agent_task(workspace_id: UUID, task_id: UUID, actor_id: UUID) -> None:
+    """Start the first turn after assignment, or resume it after an interrupted worker."""
+    try:
+        await _run_agent_turn(
+            workspace_id,
+            task_id,
+            CurrentUser(id=actor_id, email=""),
+            START_TASK_MESSAGE,
+            automatic=True,
+        )
+    except HTTPException as exc:
+        if exc.status_code not in {403, 404, 409}:
+            logger.warning("Could not start queued agent task %s (%s)", task_id, exc.status_code)
+    except Exception:
+        logger.exception("Could not start queued agent task %s", task_id)
+
+
+async def process_queued_agent_tasks(db) -> None:
+    """Recover persisted assignments through the existing maintenance tick."""
+    try:
+        rows = await run_in_threadpool(lambda: db.rpc("task_agent_pending", {"p_limit": 4}).execute().data)
+        await asyncio.gather(
+            *(
+                start_automatic_agent_task(UUID(row["workspace_id"]), UUID(row["task_id"]), UUID(row["actor_id"]))
+                for row in rows or []
+            )
+        )
+    except Exception:
+        logger.exception("Failed to process queued agent tasks")
+
+
+async def _run_agent_turn(
+    workspace_id: UUID,
+    task_id: UUID,
+    user: CurrentUser,
+    message: str,
+    *,
+    automatic: bool = False,
+) -> AgentThread:
     db = get_supabase_client()
     task, meeting = await run_in_threadpool(_get_task, db, workspace_id, task_id, user)
-    await run_in_threadpool(_check_can_run, db, task)
+    if not automatic:
+        await run_in_threadpool(_check_can_run, db, task)
     lease = uuid4()
-    thread = await run_in_threadpool(_claim, db, task_id, user.id, lease, payload.message)
+    thread = await run_in_threadpool(_claim, db, task_id, user.id, lease, message, automatic=automatic)
     thread["messages"] = thread["messages"][:-1]
     try:
         task, meeting = await run_in_threadpool(_get_task, db, workspace_id, task_id, user)
         await run_in_threadpool(_check_can_run, db, task)
         async with asyncio.timeout(180):
-            state, reply, repository_id = await work_on_task(workspace_id, user.id, task, payload.message, thread)
+            state, reply, repository_id = await work_on_task(workspace_id, user.id, task, message, thread)
     except Exception as exc:
         logger.warning("Agent task %s failed (%s)", task_id, type(exc).__name__)
         message = (

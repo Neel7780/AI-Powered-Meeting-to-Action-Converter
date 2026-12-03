@@ -48,6 +48,7 @@ from app.schemas.meetings import (
     TranscriptUploadResponse,
     WorkspaceStatsResponse,
 )
+from app.services import github
 from app.services.email import (
     generate_google_calendar_url,
     notify_tasks_assigned,
@@ -1168,7 +1169,7 @@ def get_meeting_details(
     "/meetings/{meeting_id}/tasks",
     response_model=ManualTaskResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Manually create and assign a task to a workspace participant (No-AI Mode)"
+    summary="Manually create and assign a meeting task"
 )
 def create_manual_task(
     meeting_id: UUID,
@@ -1176,12 +1177,7 @@ def create_manual_task(
     background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user)
 ) -> ManualTaskResponse:
-    """Manually assign a task to a workspace participant.
-    
-    Required role: organiser or admin (manager).
-    Designed for No-AI mode where meetings remain private and managers manually assign tasks.
-    Validates assignee workspace membership and inserts directly into tasks and task_assignees.
-    """
+    """Create a meeting task and queue work when an organiser delegates it to the AI Agent."""
     meeting = require_meeting_role(meeting_id, ORGANISER_ROLES, user)
     workspace_id = meeting["workspace_id"]
     client = get_supabase_client()
@@ -1192,6 +1188,11 @@ def create_manual_task(
         raise HTTPException(409, "AI processing is disabled for this meeting.")
     if is_agent and payload.assignee_user_id:
         raise HTTPException(422, "Choose either the AI Agent or a workspace member.")
+
+    if payload.github_repository_id is not None:
+        if not is_agent:
+            raise HTTPException(422, "Only AI Agent tasks can select a repository.")
+        github.authorize_repository(UUID(str(workspace_id)), user.id, payload.github_repository_id)
 
     clean_title = payload.title.strip()
     if not (1 <= len(clean_title) <= 500):
@@ -1252,7 +1253,9 @@ def create_manual_task(
     }
 
     if is_agent:
-        task_insert.update(execution_type="agent", agent_run_status="idle")
+        task_insert.update(execution_type="agent", agent_run_status="queued")
+        if payload.github_repository_id is not None:
+            task_insert["github_repository_id"] = payload.github_repository_id
 
     try:
         t_resp = client.table("tasks").insert(task_insert).execute()
@@ -1266,6 +1269,11 @@ def create_manual_task(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create task: {exc}"
         ) from exc
+
+    if is_agent:
+        from app.api.task_agent import start_automatic_agent_task
+
+        background_tasks.add_task(start_automatic_agent_task, UUID(str(workspace_id)), task_id, user.id)
 
     # Insert primary assignee if specified
     if payload.assignee_user_id:

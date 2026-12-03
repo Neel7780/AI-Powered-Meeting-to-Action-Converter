@@ -281,6 +281,7 @@ class _ProposeImplementIssueArgs(BaseModel):
     pr_title: str = Field(min_length=1, max_length=160, description="Pull request title")
     body: str = Field(default="", max_length=3000, description="Pull request summary and implementation notes")
     changes: list[GitHubFileChange] = Field(min_length=1, max_length=25, description="Atomic file upserts/deletes")
+    user_reply: str = Field(default="", max_length=4000, description="Any requested analysis or summary for the user")
     issue_number: int | None = Field(default=None, gt=0, le=2**53 - 1, description="Optional issue number to close")
 
 

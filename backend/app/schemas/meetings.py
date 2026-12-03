@@ -243,6 +243,7 @@ class ManualTaskCreateRequest(BaseModel):
     description: str | None = Field(None, description="Task description or meeting context")
     assignee_user_id: UUID | None = Field(None, description="UUID of primary workspace assignee")
     execution_type: Literal["human", "agent"] = "human"
+    github_repository_id: int | None = Field(default=None, gt=0, le=2**53 - 1)
     priority: str = Field(default="normal", description="Task priority: low, normal, high, urgent")
     deadline_utc: datetime | None = Field(None, description="Task deadline in UTC")
     source_excerpt: str | None = Field(

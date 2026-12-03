@@ -9,9 +9,10 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, status
 from pydantic import BaseModel, Field
 
+from app.api.task_agent import process_queued_agent_tasks
 from app.api.workspaces import (
     CHAT_ATTACHMENTS_BUCKET,
     is_valid_workspace_storage_path,
@@ -39,7 +40,7 @@ class WorkspaceStorageCleanupRetryRequest(BaseModel):
 
 
 @router.post("/internal/tick", status_code=status.HTTP_200_OK)
-def internal_tick(x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secret")):
+def internal_tick(background_tasks: BackgroundTasks, x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secret")):
     """Keep-alive tick endpoint triggered by Supabase pg_cron.
     
     1. Authenticates request via X-Tick-Secret header (timing-safe comparison).
@@ -69,6 +70,9 @@ def internal_tick(x_tick_secret: Optional[str] = Header(None, alias="X-Tick-Secr
     except Exception as exc:
         logger.warning("internal_tick: Database ping degraded: %s", exc)
         db_status = "degraded"
+
+    if db_status == "connected":
+        background_tasks.add_task(process_queued_agent_tasks, db)
 
     # Process background meeting notifications
     notification_stats = process_all_meeting_notifications()

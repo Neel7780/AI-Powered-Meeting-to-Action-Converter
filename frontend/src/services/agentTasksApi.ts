@@ -52,6 +52,7 @@ export function agentTaskHref(workspace: string, task: string) {
 
 export function agentStateLabel(state?: string | null) {
   switch (state) {
+    case 'queued': return 'Queued';
     case 'running': return 'Working';
     case 'needs_input': return 'Needs input';
     case 'drafted': return 'GitHub draft ready';
