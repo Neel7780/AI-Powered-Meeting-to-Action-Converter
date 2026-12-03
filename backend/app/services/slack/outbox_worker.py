@@ -380,7 +380,7 @@ def _filter_dm_recipients(
     deduped = list(dict.fromkeys(str(uid) for uid in candidates if uid))
     if not deduped:
         return []
-    if meeting and meeting.get("lifecycle", "active") != "active":
+    if not meeting or meeting.get("lifecycle", "active") != "active":
         return []
 
     wm_rows = (
@@ -394,7 +394,7 @@ def _filter_dm_recipients(
     )
     active_members = {str(r["user_id"]) for r in wm_rows if r.get("user_id")}
     eligible = [uid for uid in deduped if uid in active_members]
-    if not eligible or not meeting or meeting.get("visibility") != "private":
+    if not eligible or meeting.get("visibility") != "private":
         return eligible
 
     mid = str(meeting["id"])
@@ -778,7 +778,9 @@ def _deliver_bound_outbox_item(
     # Task-scoped events
     task_id = str(item.get("entity_id") or payload.get("task_id") or "")
     task, meeting, assignee_ids = _load_task_context(client, task_id)
-    if not task:
+    if not task or not meeting or meeting.get("lifecycle", "active") != "active":
+        return "skipped"
+    if str(task["workspace_id"]) != ws_id:
         return "skipped"
 
     is_private_meeting = bool(meeting and meeting.get("visibility") == "private")
@@ -1067,7 +1069,7 @@ def _deliver_bound_outbox_item(
         kit=kit,
         idempotency_key=idempotency_key,
     )
-    if event_type == "ai_task_completed" and task.get("slack_delivery_required") and res.get("ts"):
+    if event_type == "ai_task_completed" and task.get("slack_delivery_required") and (sent_dm or res.get("ts")):
         client.table("tasks").update({"slack_delivery_status": "sent"}).eq("id", task_id).execute()
     return "sent" if (sent_dm or posted) else "skipped"
 
@@ -1376,7 +1378,7 @@ def send_kanban_task_slack_dm(
     token = delivery_installation.set((ws_id, team_id, effective_gen))
     try:
         task, meeting, assignee_ids = _load_task_context(client, t_id)
-        if not task or str(task.get("workspace_id")) != ws_id:
+        if not task or not meeting or meeting.get("lifecycle", "active") != "active" or str(task["workspace_id"]) != ws_id:
             raise HTTPException(404, "Task not found in this workspace")
 
         recipients = _resolve_kanban_dm_recipients(client, ws_id, task, meeting, assignee_ids, caller_id, target)
