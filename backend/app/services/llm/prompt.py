@@ -20,7 +20,8 @@ class LLMItem(BaseModel):
     priority: Literal["low", "normal", "high", "urgent"] = "normal"
     source_excerpt: str
     confidence: float
-    depends_on_task_index: int | None = None  # 0-based index of earlier item in items list this item depends on
+    depends_on_task_index: int | None = None  # 0-based index of the prerequisite action in items
+    depends_on_approved_item_number: int | None = None  # refinement only, 1-based approved item number
 
 
 class LLMExtraction(BaseModel):
@@ -46,9 +47,21 @@ Rules:
   / automated coding bot (e.g. "let the AI agent fix...", "assign the AI to..."), set owner_ref to null and
   set owner_name to "AI Agent". If it is unclear, the person is not in the member list, or several members
   match, set owner_ref to null and put the name you saw in owner_name.
-- deadline_raw: the original phrase ("by Friday"). deadline_date: YYYY-MM-DD only if the transcript
-  supports it, resolved from the meeting date in the meeting timezone; otherwise null.
-- depends_on_task_index: if an action item explicitly depends on or must happen after another preceding action item from this meeting (e.g. 'after X is done', 'once Y is ready, then do Z'), set this to the 0-based index of that preceding action item in the items list; otherwise null. It must only point to an earlier item (lower index) to prevent cycles.
+- deadline_raw: copy the complete deadline phrase, including any clock time (e.g. "tomorrow by 4 p.m.").
+  Resolve deadline_date from the meeting date in its timezone. Set deadline_time to local 24-hour HH:MM
+  for explicit times ("4pm" -> "16:00", "4:30 p.m." -> "16:30"). Do not guess times for "morning" or "afternoon".
+- Split an assignment into actions when its phases have distinct deliverables, deadlines or prerequisites.
+  For example, building a mock screen and connecting it to a working API are separate actions, as are
+  writing test cases and running them on the integrated app. Keep the independent preparation unblocked.
+- After drafting all actions, read back across speakers and the assignment recap, including tables.
+  Link a dependent deliverable to the action that produces what it needs. The dependency can be stated
+  across turns (e.g. one person will build the endpoint, another will connect their screen to it, then
+  QA will test the connected app). Link integration to the endpoint implementation and end-to-end testing
+  to integration if both are required. Several actions can depend on the same action. Use the immediate
+  prerequisite when the transcript describes a chain. Shared subject matter or later deadlines alone
+  do not imply a dependency.
+- depends_on_task_index: zero-based index in the full items list of the prerequisite action, regardless
+  of where it appears. Never point to the action itself or create a cycle. Use null when no prerequisite is supported.
 - Use null for anything not stated. Give a confidence from 0 to 1 for the item, the owner and the deadline."""
 
 HUMAN_PROMPT = """Meeting title: {title}
@@ -79,7 +92,10 @@ Rules:
   * For pending items where the manager requested no change, preserve them cleanly in the returned items list.
 - Label each item action, decision or information.
 - source_excerpt: copy the exact sentence(s) from the transcript, word for word, without speaker name.
-- depends_on_task_index: 0-based index of earlier item in the returned items list this item depends on, or null.
+- Preserve explicit local clock times. Keep independent work separate from work awaiting a prerequisite.
+- depends_on_task_index: zero-based index of the prerequisite action anywhere in the returned items list, or null.
+- For a prerequisite in <already_approved_items>, set depends_on_approved_item_number to its numbered
+  entry and leave depends_on_task_index null. Do not copy the approved action into the pending items list.
 - Return the full list of resulting pending items in the required JSON schema."""
 
 REFINE_HUMAN_PROMPT = """Meeting title: {title}

@@ -7,7 +7,7 @@ items according to the manager's prompt.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -16,8 +16,8 @@ from app.core.supabase import get_supabase_client
 from app.services.caption_cleaner import prepare_transcript_for_llm
 from app.services.llm.chain import refine
 from app.services.llm.prompt import build_roster, strip_transcript_tags
-from app.services.llm.runner import _load_members, _FALLBACK_TIMEZONES
-from app.services.llm.validate import validate_items
+from app.services.llm.runner import _FALLBACK_TIMEZONES, _load_members
+from app.services.llm.validate import candidate_insert_rows, validate_items
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,7 @@ def run_refinement(meeting_id: UUID | str, feedback: str) -> int:
     roster_by_id = {str(m["user_id"]): m.get("display_name") or (m.get("email") or "").split("@")[0] for m in members}
     roster_names = {
         ref: member.get("display_name") or (member.get("email") or "").split("@")[0]
-        for ref, member in zip(refs, members)
+        for ref, member in zip(refs, members, strict=True)
     }
 
     # Timezone handling with IST fallback for Windows
@@ -142,38 +142,17 @@ def run_refinement(meeting_id: UUID | str, feedback: str) -> int:
         timezone=meeting["timezone"],
         meeting_starts_at=starts_at,
         allow_owner_override=True,
+        approved_actions={number: item["id"] for number, item in enumerate(approved_items, 1)
+                          if item["type"] == "action"},
     )
 
     # Atomic update: drop only needs_review items, leave approved and rejected intact
     db.table("extracted_items").delete().eq("meeting_id", mid).eq("review_status", "needs_review").execute()
 
     if rows:
-        insert_rows = []
-        for r in rows:
-            row_copy = {k: v for k, v in r.items() if k != "depends_on_index"}
-            row_copy.update({
-                "meeting_id": mid,
-                "provider": "bedrock",
-                "model_version": settings.BEDROCK_MODEL_ID,
-            })
-            insert_rows.append(row_copy)
-
-        inserted = db.table("extracted_items").insert(insert_rows).execute()
-        inserted_items = inserted.data or []
-
-        # Link dependencies if requested by refinement
-        for idx, r in enumerate(rows):
-            dep_idx = r.get("depends_on_index")
-            if dep_idx is not None and 0 <= dep_idx < len(inserted_items) and idx < len(inserted_items):
-                prereq_id = inserted_items[dep_idx]["id"]
-                curr_id = inserted_items[idx]["id"]
-                try:
-                    db.table("extracted_items").update({
-                        "rejection_reason": f"depends_on:{prereq_id}"
-                    }).eq("id", curr_id).execute()
-                except Exception as dep_err:
-                    logger.warning("Failed to link refined dependency: %s", dep_err)
-
+        db.table("extracted_items").insert(candidate_insert_rows(
+            rows, meeting_id=mid, provider="bedrock", model_version=settings.BEDROCK_MODEL_ID,
+        )).execute()
     logger.info("Refinement completed meeting=%s refined_items=%d", mid, len(rows))
     return len(rows)
 

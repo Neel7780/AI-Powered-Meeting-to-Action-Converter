@@ -11,7 +11,7 @@ from app.services.caption_cleaner import prepare_transcript_for_llm
 from app.services.llm.chain import extract
 from app.services.llm.prompt import build_roster, strip_transcript_tags
 from app.services.llm.title_service import resolve_meeting_heading
-from app.services.llm.validate import validate_items
+from app.services.llm.validate import candidate_insert_rows, validate_items
 
 _FALLBACK_TIMEZONES = {
     "Asia/Kolkata": timezone(timedelta(hours=5, minutes=30), name="IST"),
@@ -112,31 +112,12 @@ def run_extraction(meeting_id: UUID | str) -> None:
             return
         if rows:
             successful_call = calls[-1] if calls else None
-            insert_rows = []
-            for r in rows:
-                row_copy = {k: v for k, v in r.items() if k != "depends_on_index"}
-                row_copy.update({
-                    "meeting_id": mid,
-                    "provider": (successful_call and successful_call.provider) or "bedrock",
-                    "model_version": (successful_call and successful_call.model_version) or settings.BEDROCK_MODEL_ID,
-                })
-                insert_rows.append(row_copy)
-
-            inserted = db.table("extracted_items").insert(insert_rows).execute()
-            inserted_items = inserted.data or []
-
-            # Link sequential dependencies between candidate items if detected
-            for idx, r in enumerate(rows):
-                dep_idx = r.get("depends_on_index")
-                if dep_idx is not None and 0 <= dep_idx < len(inserted_items) and idx < len(inserted_items):
-                    prereq_id = inserted_items[dep_idx]["id"]
-                    curr_id = inserted_items[idx]["id"]
-                    try:
-                        db.table("extracted_items").update({
-                            "rejection_reason": f"depends_on:{prereq_id}"
-                        }).eq("id", curr_id).execute()
-                    except Exception as err:
-                        logger.warning("Failed to link candidate dependency: %s", err)
+            db.table("extracted_items").insert(candidate_insert_rows(
+                rows,
+                meeting_id=mid,
+                provider=(successful_call and successful_call.provider) or "bedrock",
+                model_version=(successful_call and successful_call.model_version) or settings.BEDROCK_MODEL_ID,
+            )).execute()
         upgraded_title = resolve_meeting_heading(
             meeting.get("title"),
             llm_heading=getattr(result, "meeting_title", None),

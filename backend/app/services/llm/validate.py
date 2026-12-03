@@ -5,9 +5,10 @@ Pure functions: no DB, no network.
 
 import re
 from datetime import datetime
+from uuid import uuid4
 
 from app.services.llm.prompt import LLMItem
-from app.utils.dates import to_utc
+from app.utils.dates import explicit_deadline_time, to_utc
 
 MIN_CONFIDENCE = 0.70
 
@@ -78,6 +79,7 @@ def validate_items(
     meeting_starts_at: datetime,
     roster_names: dict[str, str] | None = None,
     allow_owner_override: bool = False,
+    approved_actions: dict[int, str] | None = None,
 ) -> list[dict]:
     """Return extracted_items rows (without meeting_id/provider/model_version).
 
@@ -85,7 +87,7 @@ def validate_items(
     """
     transcript = normalise(canonical_text)
     rows: list[dict] = []
-    row_indices: dict[int, int] = {}
+    model_to_row: dict[int, int] = {}
 
     for i, item in enumerate(items):
         excerpt = item.source_excerpt.strip()
@@ -151,7 +153,10 @@ def validate_items(
                     owner_user_id = matched_user_id
             if owner_name and normalise(owner_name).casefold() in _AI_OWNER_NAMES:
                 owner_name = None
-        deadline = to_utc(item.deadline_date, item.deadline_time, timezone)
+        deadline_time = explicit_deadline_time(item.deadline_raw) or item.deadline_time
+        if not deadline_time and verbatim and item.deadline_raw and normalise(item.deadline_raw) in needle:
+            deadline_time = explicit_deadline_time(excerpt)
+        deadline = to_utc(item.deadline_date, deadline_time, timezone)
         owner_conf = _clamp(item.owner_confidence)
         confidence = _clamp(item.confidence)
 
@@ -165,20 +170,9 @@ def validate_items(
                 or deadline < meeting_starts_at
             )
 
-        # Validate task sequential dependencies
-        depends_on_idx: int | None = None
-        if (
-            item.type == "action"
-            and item.depends_on_task_index is not None
-            and isinstance(item.depends_on_task_index, int)
-            and 0 <= item.depends_on_task_index < i
-            and items[item.depends_on_task_index].type == "action"
-        ):
-            depends_on_idx = row_indices.get(item.depends_on_task_index)
-
         source_start_ms = seg.get("start_ms") if seg else None
         source_end_ms = end_seg.get("end_ms") if end_seg else None
-        row_indices[i] = len(rows)
+        model_to_row[i] = len(rows)
         rows.append({
             "type": item.type,
             "task": task,
@@ -195,7 +189,53 @@ def validate_items(
             "source_end_ms": source_end_ms if source_start_ms is not None else None,
             "confidence": confidence,
             "uncertainty_flag": flagged,
-            "depends_on_index": depends_on_idx,
+            "depends_on_index": None,
         })
+        if approved_actions and item.depends_on_approved_item_number is not None and item.type == "action" and verbatim:
+            approved_id = approved_actions.get(item.depends_on_approved_item_number)
+            if approved_id:
+                rows[-1]["approved_prerequisite_id"] = approved_id
+
+    dependencies: dict[int, int] = {}
+    for index, row_index in model_to_row.items():
+        prerequisite_index = items[index].depends_on_task_index
+        prerequisite = model_to_row.get(prerequisite_index) if prerequisite_index is not None else None
+        if (
+            rows[row_index]["type"] == "action"
+            and "approved_prerequisite_id" not in rows[row_index]
+            and prerequisite is not None
+            and prerequisite != row_index
+            and rows[prerequisite]["type"] == "action"
+        ):
+            dependencies[row_index] = prerequisite
+
+    # Check cycles after remapping model positions to the rows that actually survived validation.
+    validated: set[int] = set()
+    for start in dependencies.copy():
+        path: dict[int, int] = {}
+        current = start
+        while current in dependencies and current not in validated and current not in path:
+            path[current] = len(path)
+            current = dependencies[current]
+        if current in path:
+            for cyclic in list(path)[path[current]:]:
+                del dependencies[cyclic]
+        validated.update(path)
+    for row_index, prerequisite in dependencies.items():
+        rows[row_index]["depends_on_index"] = prerequisite
 
     return rows
+
+
+def candidate_insert_rows(rows: list[dict], **fields: str) -> list[dict]:
+    """Insert suggestions and their prerequisite IDs together, independent of response order."""
+    ids = [str(uuid4()) for _ in rows]
+    records = []
+    for row, candidate_id in zip(rows, ids, strict=True):
+        record = row.copy()
+        dependency = record.pop("depends_on_index")
+        approved_id = record.pop("approved_prerequisite_id", None)
+        prerequisite_id = ids[dependency] if dependency is not None else approved_id
+        record["rejection_reason"] = f"depends_on:{prerequisite_id}" if prerequisite_id else None
+        records.append({**record, **fields, "id": candidate_id})
+    return records

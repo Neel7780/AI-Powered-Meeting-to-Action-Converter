@@ -35,6 +35,8 @@ export interface ActionItemCandidate {
   source_excerpt?: string;
   due_date: string | null; // ISO YYYY-MM-DD
   extracted_due_date?: string | null;
+  due_time?: string | null; // Local HH:mm in the meeting timezone
+  extracted_due_time?: string | null;
   assignee_id: string | null;
   assignee?: WorkspaceMember | null;
   blocked_by_id?: string | null;

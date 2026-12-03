@@ -13,7 +13,7 @@ from app.core.deps import CurrentUser, get_current_user
 from app.services.llm.chain import LLMCall
 from app.services.llm.prompt import LLMExtraction, LLMItem, build_roster, strip_transcript_tags
 from app.services.llm.runner import run_extraction
-from app.services.llm.validate import validate_items
+from app.services.llm.validate import candidate_insert_rows, validate_items
 from main import app
 
 client = TestClient(app)
@@ -79,6 +79,32 @@ def test_clean_action_is_not_flagged_and_gets_timestamps():
     assert row["deadline_timezone"] == TZ
     assert (row["source_start_ms"], row["source_end_ms"]) == (1000, 1900)
     assert row["uncertainty_flag"] is False
+
+
+def test_extraction_drops_cycles_but_keeps_independent_prerequisites():
+    rows = run(
+        item(task="First", depends_on_task_index=1),
+        item(task="Second", depends_on_task_index=0),
+        item(task="Third", depends_on_task_index=3),
+        item(task="Fourth"),
+    )
+    assert [row["depends_on_index"] for row in rows] == [None, None, 3, None]
+
+
+def test_refinement_can_link_to_an_approved_action():
+    approved_id = str(uuid4())
+    rows = validate_items(
+        [item(depends_on_approved_item_number=2)],
+        canonical_text=SAMPLE,
+        segments=SEGMENTS,
+        roster_refs=REFS,
+        timezone=TZ,
+        meeting_starts_at=STARTS,
+        approved_actions={2: approved_id},
+    )
+    [record] = candidate_insert_rows(rows)
+    assert record["rejection_reason"] == f"depends_on:{approved_id}"
+    assert "approved_prerequisite_id" not in record
 
 
 def test_non_verbatim_action_excerpt_is_rejected():

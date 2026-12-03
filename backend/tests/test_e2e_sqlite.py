@@ -302,6 +302,89 @@ def test_full_flow_extract_approve_tasks_emails(world, monkeypatch):
     assert len(world.emails) == 3
 
 
+@pytest.mark.parametrize("approve_prerequisite_first", [False, True])
+def test_extracted_prerequisites_create_a_workflow_chain_with_clock_deadlines(
+    world, monkeypatch, approve_prerequisite_first,
+):
+    meeting = world.create_meeting()
+    api_quote = "I will implement the API tomorrow morning."
+    dashboard_quote = "I will connect the dashboard to the working API tomorrow afternoon."
+    tests_quote = "Once the dashboard is connected, I will run the full workflow and report results tomorrow by 4 p.m."
+    mock_quote = "I can build the mock dashboard today while the API is being implemented."
+    transcript = f"Rahul: {api_quote}\nAman: {mock_quote}\nAman: {dashboard_quote}\nPriya: {tests_quote}"
+    response = world.post(f"/meetings/{meeting}/transcript", world.priya, data={"text": transcript})
+    assert response.status_code == 201, response.text
+
+    def extract(inputs):
+        refs = {name.split()[0]: ref for ref, name in (line.split(": ", 1) for line in inputs["roster"].splitlines())}
+        items = [
+            LLMItem(type="action", task="Run integration tests", owner_name="Priya", owner_ref=refs["Priya"],
+                    source_excerpt=tests_quote, confidence=0.95, depends_on_task_index=2,
+                    deadline_raw="tomorrow by 4 p.m.", deadline_date="2026-10-06"),
+            LLMItem(type="action", task="Discard blank suggestion", source_excerpt="", confidence=0.1),
+            LLMItem(type="action", task="Connect dashboard", owner_name="Aman", owner_ref=refs["Aman"],
+                    source_excerpt=dashboard_quote, confidence=0.95, depends_on_task_index=3),
+            LLMItem(type="action", task="Implement API", owner_name="Rahul", owner_ref=refs["Rahul"],
+                    source_excerpt=api_quote, confidence=0.95),
+            LLMItem(type="action", task="Build mock dashboard", owner_name="Aman", owner_ref=refs["Aman"],
+                    source_excerpt=mock_quote, confidence=0.95),
+        ]
+        return LLMExtraction(items=items), [LLMCall(100, 100, 10, "test-payload")]
+
+    monkeypatch.setattr("app.services.llm.runner.extract", extract)
+    response = world.post(f"/meetings/{meeting}/extract", world.priya)
+    assert response.status_code == 202, response.text
+    candidates = {item["task"]: item for item in world.db.rows("extracted_items", meeting_id=meeting)}
+    qa_id = candidates["Run integration tests"]["id"]
+    dashboard_id = candidates["Connect dashboard"]["id"]
+    api_id = candidates["Implement API"]["id"]
+    assert candidates["Run integration tests"]["rejection_reason"] == f"depends_on:{dashboard_id}"
+    assert candidates["Connect dashboard"]["rejection_reason"] == f"depends_on:{api_id}"
+    assert candidates["Run integration tests"]["deadline_utc"] == "2026-10-06T10:30:00+00:00"
+    assert candidates["Build mock dashboard"]["rejection_reason"] is None
+
+    response = world.post(f"/meetings/{meeting}/approve", world.priya, json={"items": [{"id": qa_id}]})
+    assert response.status_code == 409, response.text
+    assert not world.db.rows("tasks", meeting_id=meeting)
+
+    approval = [
+        {"id": qa_id, "deadline_date": "2026-10-06", "deadline_time": "16:30"},
+        {"id": dashboard_id}, {"id": candidates["Build mock dashboard"]["id"]},
+    ]
+
+    def mark_done(task_id):
+        response = world.client.patch(
+            f"/api/workspaces/{world.workspace}/tasks/{task_id}/status",
+            headers={"Authorization": f"Bearer {world.priya}"},
+            json={"status": "done"},
+        )
+        assert response.status_code == 200, response.text
+
+    if approve_prerequisite_first:
+        response = world.post(f"/meetings/{meeting}/approve", world.priya, json={"items": [{"id": api_id}]})
+        assert response.status_code == 200, response.text
+        mark_done(response.json()["task_ids"][0])
+    else:
+        approval.append({"id": api_id})
+
+    response = world.post(f"/meetings/{meeting}/approve", world.priya, json={"items": approval})
+    assert response.status_code == 200, response.text
+    tasks = {task["title"]: task for task in world.db.rows("tasks", meeting_id=meeting)}
+    api_task = tasks["Implement API"]
+    dashboard = tasks["Connect dashboard"]
+    qa_task = tasks["Run integration tests"]
+    assert dashboard["blocked_by"] == api_task["id"]
+    assert dashboard["status"] == ("todo" if approve_prerequisite_first else "blocked")
+    assert (qa_task["status"], qa_task["blocked_by"]) == ("blocked", dashboard["id"])
+    assert qa_task["deadline_utc"] == "2026-10-06T11:00:00+00:00"
+    assert tasks["Build mock dashboard"]["status"] == "todo"
+    steps = [(dashboard, qa_task)] if approve_prerequisite_first else [(api_task, dashboard), (dashboard, qa_task)]
+    for task, dependent in steps:
+        mark_done(task["id"])
+        [updated] = world.db.rows("tasks", id=dependent["id"])
+        assert (updated["status"], updated["blocked_by"]) == ("todo", task["id"])
+
+
 def test_no_ai_meeting_never_reaches_the_model(world, monkeypatch):
     calls = []
     monkeypatch.setattr("app.services.llm.runner.extract", lambda inputs: calls.append(inputs))

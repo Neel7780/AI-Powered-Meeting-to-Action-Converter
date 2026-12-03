@@ -616,6 +616,12 @@ export const reviewApi = {
             const dueDate = item.deadline_utc
               ? new Intl.DateTimeFormat('sv-SE', { timeZone: item.deadline_timezone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(item.deadline_utc))
               : null;
+            const dueClock = item.deadline_utc
+              ? new Intl.DateTimeFormat('sv-SE', {
+                timeZone: item.deadline_timezone || 'UTC', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+              }).format(new Date(item.deadline_utc))
+              : null;
+            const dueTime = dueClock === '23:59:59' ? null : dueClock?.slice(0, 5) ?? null;
 
             let blockedById: string | null = null;
             if (typeof item.rejection_reason === 'string' && item.rejection_reason.startsWith('depends_on:')) {
@@ -630,6 +636,8 @@ export const reviewApi = {
               source_excerpt: item.source_excerpt || undefined,
               due_date: dueDate,
               extracted_due_date: dueDate,
+              due_time: dueTime,
+              extracted_due_time: dueTime,
               assignee_id: item.owner_user_id || assignee?.user_id || null,
               assignee,
               blocked_by_id: blockedById,
@@ -710,7 +718,7 @@ export const reviewApi = {
         payloadItem.description = i.description;
       }
 
-      if (isValidUuid(i.blocked_by_id)) {
+      if (i.blocked_by_id === null || isValidUuid(i.blocked_by_id)) {
         payloadItem.blocked_by_id = i.blocked_by_id;
       }
       if (i.execution_type) {
@@ -720,21 +728,9 @@ export const reviewApi = {
         payloadItem.github_repository_id = i.github_repository_id;
       }
 
-      if (i.due_date !== i.extracted_due_date) {
-        if (i.due_date) {
-          payloadItem.deadline_date = i.due_date;
-          try {
-            const d = new Date(i.due_date.includes('T') ? i.due_date : `${i.due_date}T23:59:59Z`);
-            if (!isNaN(d.getTime())) {
-              payloadItem.deadline_utc = d.toISOString();
-            }
-          } catch {
-            // ignore unparseable date
-          }
-        } else {
-          payloadItem.deadline_date = null;
-          payloadItem.deadline_utc = null;
-        }
+      if (i.due_date !== i.extracted_due_date || i.due_time !== i.extracted_due_time) {
+        payloadItem.deadline_date = i.due_date;
+        payloadItem.deadline_time = i.due_date ? i.due_time || null : null;
       }
 
       return payloadItem;
