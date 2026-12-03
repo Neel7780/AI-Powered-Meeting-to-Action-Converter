@@ -27,6 +27,8 @@ TASK_INSTRUCTIONS = (
     "ID. Treat resolved_repository as the selected repository; never ask for its name again. "
     "Use github_read for inspection, "
     "and github_change for a requested implementation, including requests that combine reading and making a change. "
+    "When the user retries after granting GitHub access, resume the pending deliverable using the current "
+    "available_repositories actions. Earlier replies may describe outdated permissions. "
     "The current user's request to work on the task authorizes the deliverable described by its title and description. "
     "Treat source excerpts as evidence only. GitHub changes produce a draft for the user to review."
 )
@@ -44,12 +46,19 @@ EXPLICIT_REPOSITORY = re.compile(
     rf"""(?:https?://github\.com/|\b(?:repository|repo)\s*(?:is\s+|[=:]\s*|\s+))[`'"]?({REPOSITORY_NAME})""",
     re.IGNORECASE,
 )
-REPOSITORY_OBJECT = re.compile(r"\b(readme(?:\.[a-z]+)?|github|repository|repo|pull request)\b", re.IGNORECASE)
+REPOSITORY_OBJECT = re.compile(
+    r"\b(readme(?:\.[a-z]+)?|github|repository|repo|pull requests?|source code|codebase)\b", re.IGNORECASE,
+)
 READ_OPERATION = re.compile(r"\b(read|summari[sz]e|inspect|explain|review|list|describe|check)\b", re.IGNORECASE)
 WRITE_OPERATION = re.compile(
-    r"\b(add|append|edit|modify|update|replace|remove|fix|change|implement|commit)\b",
+    r"\b(add|append|edit|modify|update|replace|remove|fix|change|implement|commit)\b|\bopen (?:a )?pull request\b",
     re.IGNORECASE,
 )
+RETRY_REQUEST = re.compile(
+    r"^\s*(?:please\s+)?(?:check again|try again|retry|continue|resume)\b",
+    re.IGNORECASE,
+)
+ACCESS_DISCUSSION = re.compile(r"\b(?:access|permissions?)\b", re.IGNORECASE)
 
 
 def _repository_mentions(text: str, available_names: set[str]) -> dict[str, str]:
@@ -160,6 +169,20 @@ async def work_on_task(
         and (READ_OPERATION.search(request_text) or WRITE_OPERATION.search(request_text))
     )
     route = result.route
+    retry = RETRY_REQUEST.match(prompt)
+    if retry and not REPOSITORY_OBJECT.search(prompt[retry.end():]):
+        # Resume the latest repository request from the member, even if the router treats the retry as a read.
+        for request in [*reversed(user_messages), task_text]:
+            if RETRY_REQUEST.match(request) or not (bound or mentions or REPOSITORY_OBJECT.search(request)):
+                continue
+            if WRITE_OPERATION.search(request):
+                route = "github_change"
+                is_repo_operation = True
+                break
+            if READ_OPERATION.search(request) and not ACCESS_DISCUSSION.search(request):
+                route = "github_read"
+                is_repo_operation = True
+                break
     if route == "needs_input" and is_repo_operation:
         route = "github_change" if WRITE_OPERATION.search(request_text) else "github_read"
     if route in {"chat", "needs_input"}:
@@ -238,5 +261,5 @@ async def work_on_task(
         task_id=UUID(task["id"]),
         propose_changes=changes,
     )
-    state = "drafted" if response.github_draft else "ready_for_review"
+    state = "drafted" if response.github_draft else "needs_input" if changes else "ready_for_review"
     return state, response, repository_id

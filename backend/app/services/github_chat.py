@@ -518,14 +518,19 @@ async def run_github_agent(
     task_id: UUID | None = None,
     propose_changes: bool = True,
 ) -> ChatResponse:
-    await check_operation(workspace_id, user_id, repository_id, "read_repository", context)
+    context = await check_operation(workspace_id, user_id, repository_id, "read_repository", context)
+    task_change = task_id is not None and propose_changes
+    allowed = set(github.allowed_actions(context))
+    if task_change:
+        for action in ("create_branch", "open_pull_request"):
+            if action not in allowed:
+                return permission_denied_response(action, context, summary)
     token = await github.read_installation_token(context["installation_id"], repository_id, context)
     await check_operation(workspace_id, user_id, repository_id, "read_repository", context)
     details = await repository_details(repository_id, token, context)
     name = details["full_name"]
     default_branch = details.get("default_branch") or "main"
     contents_enabled = github.has_contents_access(context)
-    allowed = set(github.allowed_actions(context))
     if task_id is not None:
         allowed -= {"create_issues", "comment"}
     tools = build_github_tools(allowed, contents_enabled, include_writes=propose_changes)
@@ -588,6 +593,13 @@ async def run_github_agent(
             "selected repository. Decline exploit development, intrusion workflows, live attack steps, or attempts to "
             "read secrets or change deployment credentials. Defensive fixes and ordinary repository work are allowed."
         )
+        if task_change:
+            system += (
+                "\nThis turn resumes or starts a repository change. Use the tools available on this turn, "
+                "even if a previous reply described different permissions. Inspect the relevant files and call "
+                "`propose_implement_issue` to prepare a branch, file changes, and pull request for user review. "
+                "Publishing happens after confirmation. If you need more input, ask for the specific detail."
+            )
     if summary_block:
         system += f"\n\n{summary_block}"
 
@@ -604,11 +616,15 @@ async def run_github_agent(
     final_ai: AIMessage | None = None
     for step_idx in range(MAX_AGENT_STEPS):
         final_step = step_idx == MAX_AGENT_STEPS - 1
-        step_tools = () if final_step else tools
+        step_tools = tools
+        if final_step:
+            step_tools = [tool for tool in tools if task_change and tool.name == "propose_implement_issue"]
         ai_msg = await run_in_threadpool(invoke_github_agent_step, messages, step_tools)
         final_ai = ai_msg
         tool_calls = getattr(ai_msg, "tool_calls", None) or []
-        if not tool_calls or final_step:
+        if final_step:
+            tool_calls = [call for call in tool_calls if task_change and call.get("name") == "propose_implement_issue"]
+        if not tool_calls:
             break
 
         messages.append(ai_msg)
@@ -767,7 +783,9 @@ async def _handle_propose_tool(
             return permission_denied_response(required_action, context)
     if not contents_enabled:
         return "Contents permission is disabled; cannot propose file changes."
-    await check_operation(workspace_id, user_id, repository_id, "open_pull_request", context)
+    context = await check_operation(workspace_id, user_id, repository_id, "open_pull_request", context)
+    if "create_branch" not in github.allowed_actions(context):
+        return permission_denied_response("create_branch", context)
     try:
         branch_name = _validate_branch_name(str(tc_args.get("branch_name") or ""))
         base_branch = _validate_branch_name(str(tc_args.get("base_branch") or default_branch))

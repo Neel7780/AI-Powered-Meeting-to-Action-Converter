@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi import BackgroundTasks, HTTPException
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 from app.api import meetings
 from app.api import task_agent as api
@@ -12,6 +13,7 @@ from app.api import tasks as task_board
 from app.core.deps import CurrentUser, get_current_user
 from app.schemas.chat import ChatResponse, GitHubChatAccess, GitHubChatRepository
 from app.schemas.meetings import ManualTaskCreateRequest
+from app.services import github_chat
 from app.services import task_agent as service
 from main import app
 
@@ -256,6 +258,71 @@ def test_task_router_explains_app_write_permissions_when_repo_grant_is_write(mon
     assert repository is None
     assert "Contents: Read & write" in response.answer
     assert "Pull requests: Read & write" in response.answer
+
+
+@pytest.mark.parametrize("pull_request_access", ["read", "write"])
+def test_task_permission_retry_restores_pr_draft_tool(monkeypatch, route_task, pull_request_access):
+    context = {
+        "repository_id": 10, "installation_id": 42, "full_name": "team/app", "level": "write",
+        "denied_actions": [],
+        "permissions": {"metadata": "read", "contents": "write", "pull_requests": pull_request_access},
+    }
+    monkeypatch.setattr(service, "chat_access", github_chat.chat_access)
+    monkeypatch.setattr(service.github, "configured", lambda: True)
+    monkeypatch.setattr(service.github, "rpc", Mock(return_value=[context]))
+    monkeypatch.setattr(service.github, "repository_context", Mock(return_value=context))
+    read_token = AsyncMock(return_value="read-token")
+    monkeypatch.setattr(service.github, "read_installation_token", read_token)
+    request = AsyncMock(side_effect=AssertionError("Drafting must not write to GitHub"))
+    monkeypatch.setattr(service.github, "request", request)
+    monkeypatch.setattr(github_chat, "repository_details", AsyncMock(return_value={"full_name": "team/app"}))
+    monkeypatch.setattr(github_chat, "fetch_repository_overview", AsyncMock(return_value="README.md"))
+    monkeypatch.setattr(github_chat, "execute_github_tool", AsyncMock(return_value="# README\n"))
+    monkeypatch.setattr(github_chat, "MAX_AGENT_STEPS", 2)
+    db = Mock()
+    drafts = db.table.return_value.insert
+    drafts.return_value.execute.return_value.data = [{"id": str(uuid4())}]
+    monkeypatch.setattr(github_chat, "get_supabase_client", lambda: db)
+
+    tools_by_step = []
+
+    def agent_step(_messages, tools):
+        tools_by_step.append({tool.name for tool in tools})
+        if len(tools_by_step) == 1:
+            return AIMessage(content="", tool_calls=[{
+                "id": "read", "name": "read_file", "args": {"path": "README.md"},
+            }])
+        return AIMessage(content="", tool_calls=[{
+            "id": "draft", "name": "propose_implement_issue", "args": {
+                "branch_name": "docs/readme", "pr_title": "Update README",
+                "changes": [{"path": "README.md", "content": "# README\n\nSetup instructions"}],
+            },
+        }])
+
+    monkeypatch.setattr(github_chat, "invoke_github_agent_step", agent_step)
+    route_task.invoke.return_value = service.TaskRoute(route="github_read", repository_id=10)
+    thread = {"repository_id": 10, "messages": [
+        {"role": "user", "content": "Update the README with setup instructions."},
+        {"role": "assistant", "content": "My tools can only read the repository."},
+    ]}
+    state, response, repository = asyncio.run(service.work_on_task(
+        WORKSPACE, ACTOR, TASK, "Check again, i ve given permissions", thread,
+    ))
+
+    request.assert_not_called()
+    if pull_request_access == "read":
+        assert state == "needs_input" and repository is None
+        assert "Pull requests: Read & write" in response.answer
+        assert not tools_by_step
+        read_token.assert_not_called()
+        drafts.assert_not_called()
+    else:
+        assert state == "drafted" and repository == 10
+        assert response.github_draft is not None
+        assert "propose_implement_issue" in tools_by_step[0]
+        assert tools_by_step[1] == {"propose_implement_issue"}
+        read_token.assert_awaited_once_with(42, 10, context)
+        assert drafts.call_args.args[0]["task_id"] == TASK["id"]
 
 
 def test_manual_task_request_rejects_github_repository_on_human_task():
