@@ -27,6 +27,7 @@ import type {
   ChannelDiscoveryItem,
   ChatMessageSearchResult,
   PinnedMessageItem,
+  PersistentMentionNotification,
 } from '../types/workspaceChat';
 
 export { sanitizeAttachmentUrl };
@@ -1007,5 +1008,97 @@ export async function fetchPinnedMessages(conversationId: string, token?: string
     throw new Error(await parseApiError(res, 'Failed to fetch pinned messages'));
   }
   return res.json();
+}
+
+export interface MentionDispatchResult {
+  ok: boolean;
+  error?: string;
+  notifiedUserIds?: string[];
+}
+
+export async function triggerMessageMentionNotifications(
+  messageId: string,
+  maxAttempts = 3
+): Promise<MentionDispatchResult> {
+  let lastError = 'Failed to persist mention notifications';
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const res = await fetch(
+        getApiUrl(`/api/chat/messages/${encodeURIComponent(messageId)}/mentions`),
+        {
+          method: 'POST',
+          headers: await buildAuthHeaders(),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          notified_user_ids?: string[];
+        };
+        return {
+          ok: true,
+          notifiedUserIds: Array.isArray(data.notified_user_ids)
+            ? data.notified_user_ids
+            : [],
+        };
+      }
+      lastError = await parseApiError(res, 'Failed to persist mention notifications');
+      // Do not retry non-transient 4xx authorization/validation errors
+      if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+        break;
+      }
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err.message : 'Network error dispatching mention notifications';
+    }
+
+    if (attempt < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, attempt * 400));
+    }
+  }
+
+  console.error('Mention notification persistence failed:', messageId, lastError);
+  return { ok: false, error: lastError };
+}
+
+export async function fetchMentionNotifications(
+  workspaceId?: string,
+  unreadOnly = false
+): Promise<PersistentMentionNotification[]> {
+  const params = new URLSearchParams();
+  if (workspaceId) params.set('workspace_id', workspaceId);
+  if (unreadOnly) params.set('unread_only', 'true');
+  const qs = params.toString();
+  const res = await fetch(getApiUrl(`/api/chat/notifications${qs ? `?${qs}` : ''}`), {
+    headers: await buildAuthHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await parseApiError(res, 'Failed to load mention notifications'));
+  }
+  const data = await res.json();
+  return Array.isArray(data) ? (data as PersistentMentionNotification[]) : [];
+}
+
+export async function markMentionNotificationRead(notificationId: string): Promise<void> {
+  if (!notificationId || notificationId.startsWith('rt-')) return;
+  const res = await fetch(
+    getApiUrl(`/api/chat/notifications/${encodeURIComponent(notificationId)}/read`),
+    {
+      method: 'PATCH',
+      headers: await buildAuthHeaders(),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(await parseApiError(res, 'Failed to mark mention notification as read'));
+  }
+}
+
+export async function markAllMentionNotificationsRead(workspaceId?: string): Promise<void> {
+  const res = await fetch(getApiUrl('/api/chat/notifications/read-all'), {
+    method: 'PATCH',
+    headers: await buildAuthHeaders(),
+    body: JSON.stringify({ workspace_id: workspaceId || null }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseApiError(res, 'Failed to mark notifications as read'));
+  }
 }
 

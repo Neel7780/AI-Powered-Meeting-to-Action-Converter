@@ -288,3 +288,30 @@ class PinnedMessageItem(BaseModel):
     is_sticker: bool = False
 
 
+class ChatMentionNotificationResponse(BaseModel):
+    id: UUID
+    user_id: UUID
+    workspace_id: UUID | None = None
+    conversation_id: UUID | None = None
+    conversation_name: str | None = None
+    conversation_type: str | None = None
+    message_id: UUID | None = None
+    sender_id: UUID | None = None
+    sender_name: str | None = None
+    sender_avatar: str | None = None
+    event_type: str = "chat_mention"
+    title: str
+    body: str | None = None
+    is_read: bool = False
+    read_at: str | None = None
+    created_at: str
+
+
+class CreateMessageMentionsResponse(BaseModel):
+    message_id: UUID
+    notified_user_ids: list[UUID] = Field(default_factory=list)
+    notifications: list[ChatMentionNotificationResponse] = Field(default_factory=list)
+
+
+class MarkNotificationsReadRequest(BaseModel):
+    workspace_id: UUID | None = None

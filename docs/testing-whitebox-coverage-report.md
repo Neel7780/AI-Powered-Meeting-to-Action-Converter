@@ -2,7 +2,7 @@
 
 **Project:** AI-Powered Meeting-to-Action Converter (**ActionPulse**)  
 **Course:** IT314 — Software Engineering (Agile / SCRUM)  
-**Branch:** `test/achieve-100-coverage` *(merged with `origin/main` @ `8aad0b8`)*  
+**Branch:** `test/achieve-100-coverage` *(verified against the integrated chat and Calendar changes)*  
 
 ---
 
@@ -12,9 +12,9 @@ This report documents the audit, formal white-box test design, coverage configur
 
 | Subsystem | Runner & Coverage Tool | Tests Executed | Passed | Failed | Skipped | Statements / Lines | Branches | Functions | Combined / Threshold Check |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **Backend (`backend/app`, all files)** | `pytest` + `pytest-cov` (`branch=true`) | 794 | **789** | **0** | 5 *(pre-existing live-DB integration skips)* | **98.83%** *(11,442 / 11,577)* | **96.01%** *(3,585 / 3,734)* | N/A *(Python `coverage.py` measures stmt+branch)* | **98.05%** (`--cov-fail-under=95` **PASSED**) |
-| **Frontend — Scoped Tested Modules (`frontend/.c8rc.json`, `c8 --all`)** | `node:test` + `c8` *(36 explicitly configured source modules)* | 62 | **62** | **0** | 0 | **88.27%** | **80.14%** | **80.35%** | `--lines=80 --statements=80 --branches=75` (**PASSED**) |
-| **Frontend — Whole `src/**` Baseline (`npm run coverage:all`, `c8 --all`)** | `node:test` + `c8` *(all `src/**` excluding types/assets/data/tests)* | 62 | **62** | **0** | 0 | **14.90%** | **72.16%** | **53.31%** | `--lines=14 --statements=14 --branches=70` (**PASSED**) |
+| **Backend (`backend/app`, all files)** | `pytest` + `pytest-cov` (`branch=true`) | 826 | **821** | **0** | 5 *(pre-existing live-DB integration skips)* | **97.95%** *(11,870 / 12,119)* | **93.96%** *(3,702 / 3,940)* | N/A *(Python `coverage.py` measures stmt+branch)* | **96.97%** (`--cov-fail-under=95` **PASSED**) |
+| **Frontend — Scoped Tested Modules (`frontend/.c8rc.json`, `c8 --all`)** | `node:test` + `c8` *(36 explicitly configured source modules)* | 64 | **64** | **0** | 0 | **87.83%** | **80.25%** | **79.79%** | `--lines=80 --statements=80 --branches=75` (**PASSED**) |
+| **Frontend — Whole `src/**` Baseline (`npm run coverage:all`, `c8 --all`)** | `node:test` + `c8` *(all `src/**` excluding types/assets/data/tests)* | 64 | **64** | **0** | 0 | **14.89%** | **72.57%** | **53.55%** | `--lines=14 --statements=14 --branches=70` (**PASSED**) |
 | **Frontend Build & Lint** | `tsc -b && vite build`, `oxlint` | — | **PASS** | **0** | — | — | — | — | TypeScript + Vite build & lint clean (`0` errors) |
 | **Architectural Compliance** | `verify_compliance.py` | — | **PASS** | **0** | — | — | — | — | `0` Critical, `0` Failures, `0` Warnings |
 
@@ -76,7 +76,9 @@ Tests were systematically designed against source control-flow graphs (CFGs) and
 
 Verified post-merge run (`task-1435`): `789 passed, 5 skipped, 0 failed` in `38.26s`.
 
-#### Modules at 100.00% Statements & 100.00% Branches
+The module-level figures below record the original review baseline. The Executive Summary and the CI artifacts report the integrated revision.
+
+#### Modules at 100.00% Statements & 100.00% Branches in the Original Baseline
 - **API**: `app/api/__init__.py`, `analytics.py`, `audio.py`, `auth.py`, `calendar.py`, `extraction.py`, `followup.py`, `github.py`, `health.py`, `internal.py`, `router.py`, `slack.py`, `task_agent.py`, `task_submissions.py`, `velocity.py`, `workspaces.py`
 - **Core & Main**: `app/core/__init__.py`, `app/core/config.py`, `app/core/deps.py`, `app/core/supabase.py`, `app/main.py`
 - **Parsers**: `app/parsers/__init__.py`, `clean.py`, `docx.py`, `srt.py`, `vtt.py`
@@ -119,10 +121,10 @@ Frontend coverage is explicitly split into **two unambiguous measurements**, bot
 
 1. **Explicit Tested-Module Scope (`npm run coverage` via `frontend/.c8rc.json`, `all: true`)**:
    - Covers the **36 tested modules** (`src/lib/**`, `src/utils/**`, core contexts `AuthContext`/`DashboardThemeContext`/`ToastContext`/`WorkspaceContext`, auth/chat/common/workspace/meeting tested components, `AcceptInvite`/`CalendarCallback`/`Login`/`Signup` pages, and 12 API service modules).
-   - **Verified (`task-1444`)**: **62 passed, 0 failed, 0 skipped** — **88.27% Statements | 80.14% Branches | 80.35% Functions | 88.27% Lines** (`>= 80%` lines/stmts, `>= 75%` branches **PASSED**).
+   - **Verified**: **64 passed, 0 failed, 0 skipped** — **87.83% Statements | 80.25% Branches | 79.79% Functions | 87.83% Lines** (`>= 80%` lines/stmts, `>= 75%` branches **PASSED**).
 2. **Whole-Frontend Baseline (`npm run coverage:all` via `c8 --all --include="src/**"`)**:
    - Excludes only non-executable types/assets/data/test files (`src/types/**`, `src/assets/**`, `src/data/**`, `**/*.d.ts`, `tests/**`).
-   - **Verified (`task-1451`)**: **62 passed, 0 failed, 0 skipped** — **14.90% Statements | 72.16% Branches | 53.31% Functions | 14.90% Lines** (`>= 14%` lines/stmts, `>= 70%` branches **PASSED**).
+   - **Verified**: **64 passed, 0 failed, 0 skipped** — **14.89% Statements | 72.57% Branches | 53.55% Functions | 14.89% Lines** (`>= 14%` lines/stmts, `>= 70%` branches **PASSED**).
 
 ---
 
