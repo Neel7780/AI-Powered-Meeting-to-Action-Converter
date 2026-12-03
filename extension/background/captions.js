@@ -114,6 +114,19 @@ function mergeOrAppendCue(cues, incomingCue) {
   const incomingMs = Date.parse(incomingTs);
   const cueId = incomingCue?.cueId;
 
+  // A name can arrive after several other turns. Match label updates by turn and
+  // unchanged text so the saved caption keeps its original timestamp.
+  if (cueId) {
+    const saved = cues.findLast((candidate) => candidate.cueId === cueId && candidate.text === text);
+    if (saved) {
+      if (saved.speaker === "Speaker" && speaker !== "Speaker") {
+        saved.speaker = speaker;
+        return "updated_revision";
+      }
+      if (saved.speaker === speaker || speaker === "Speaker") return "duplicate_ignored";
+    }
+  }
+
   // Check only the most recent 2 cues to fix progressive STT edits without ever touching earlier distinct topics
   let targetCue = null;
   const searchFloor = Math.max(0, cues.length - 2);
