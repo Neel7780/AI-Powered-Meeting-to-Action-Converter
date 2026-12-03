@@ -1,8 +1,37 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Link2, Loader2, RefreshCw, ShieldCheck, Unlink } from 'lucide-react';
+import { Check, Copy, Link2, Loader2, RefreshCw, Send, ShieldCheck, Unlink } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Notice } from '../ui/notice';
 import { slackApi, type SlackLinkStartResult, type SlackPersonalStatus } from '../../services/slackApi';
+
+const draftStorageKey = (workspaceId: string) => `actionpulse_slack_link_draft:${workspaceId}`;
+
+function readStoredLinkDraft(workspaceId: string): SlackLinkStartResult | null {
+  try {
+    const raw = window.sessionStorage.getItem(draftStorageKey(workspaceId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SlackLinkStartResult;
+    if (!parsed?.code || !parsed?.expires_at || new Date(parsed.expires_at).getTime() <= Date.now()) {
+      window.sessionStorage.removeItem(draftStorageKey(workspaceId));
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredLinkDraft(workspaceId: string, draft: SlackLinkStartResult | null) {
+  try {
+    if (!draft) {
+      window.sessionStorage.removeItem(draftStorageKey(workspaceId));
+    } else {
+      window.sessionStorage.setItem(draftStorageKey(workspaceId), JSON.stringify(draft));
+    }
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
 
 interface PersonalSlackLinkCardProps {
   workspaceId?: string;
@@ -31,6 +60,12 @@ export default function PersonalSlackLinkCard({
       setStatusData(res);
       if (res.status === 'verified') {
         setLinkDraft(null);
+        saveStoredLinkDraft(workspaceId, null);
+      } else if (res.workspace_connected) {
+        const stored = readStoredLinkDraft(workspaceId);
+        if (stored && (!res.slack_team_name || stored.slack_team_name === res.slack_team_name)) {
+          setLinkDraft(stored);
+        }
       }
     } catch (err) {
       setNotice({
@@ -55,6 +90,7 @@ export default function PersonalSlackLinkCard({
       setSecondsLeft(remaining);
       if (remaining === 0) {
         setLinkDraft(null);
+        saveStoredLinkDraft(workspaceId, null);
       }
     };
     updateTimer();
@@ -65,6 +101,7 @@ export default function PersonalSlackLinkCard({
         if (fresh.status === 'verified') {
           setStatusData(fresh);
           setLinkDraft(null);
+          saveStoredLinkDraft(workspaceId, null);
           setNotice({ tone: 'success', text: 'Your Slack account has been verified and linked!' });
           onStatusChanged?.();
         }
@@ -86,6 +123,7 @@ export default function PersonalSlackLinkCard({
     try {
       const started = await slackApi.startLink(workspaceId);
       setLinkDraft(started);
+      saveStoredLinkDraft(workspaceId, started);
     } catch (err) {
       setNotice({
         tone: 'error',
@@ -103,6 +141,7 @@ export default function PersonalSlackLinkCard({
     try {
       await slackApi.unlinkMe(workspaceId);
       setLinkDraft(null);
+      saveStoredLinkDraft(workspaceId, null);
       await loadStatus();
       setNotice({ tone: 'success', text: 'Your personal Slack account has been unlinked from this workspace.' });
       onStatusChanged?.();
@@ -142,9 +181,38 @@ export default function PersonalSlackLinkCard({
     }
   };
 
-  const copyCommand = () => {
+  const handleSendVerificationDm = async () => {
+    if (!workspaceId || !statusData) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await slackApi.sendLinkDm(workspaceId);
+      const nextDraft: SlackLinkStartResult = {
+        code: res.code,
+        command: res.command,
+        expires_at: res.expires_at,
+        workspace_id: workspaceId,
+        slack_team_name: statusData.slack_team_name || 'Slack Workspace',
+      };
+      setLinkDraft(nextDraft);
+      saveStoredLinkDraft(workspaceId, nextDraft);
+      setNotice({
+        tone: 'success',
+        text: 'Sent a one-click confirmation button to your suggested Slack DM. Open Slack and click Confirm Link!',
+      });
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not send Slack verification DM.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyCommand = (text?: string) => {
     if (!linkDraft) return;
-    navigator.clipboard.writeText(linkDraft.command);
+    navigator.clipboard.writeText(text ?? linkDraft.command);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2000);
   };
@@ -243,6 +311,18 @@ export default function PersonalSlackLinkCard({
                 >
                   {statusData.status === 'verified' ? 'Relink Slack Account' : 'Link My Slack Account'}
                 </Button>
+                {statusData.status === 'suggested' && statusData.slack_user_id && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void handleSendVerificationDm()}
+                  >
+                    <Send className="size-3.5" />
+                    Send Confirm DM
+                  </Button>
+                )}
                 {statusData.status !== 'verified' && (
                   <Button
                     type="button"
@@ -284,7 +364,7 @@ export default function PersonalSlackLinkCard({
                   <code className="flex-1 rounded-md border border-white/10 bg-neutral-950 px-3 py-2 font-mono text-sm text-emerald-300">
                     {linkDraft.command}
                   </code>
-                  <Button type="button" size="sm" variant="secondary" onClick={copyCommand}>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => copyCommand(linkDraft.command)}>
                     {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
                     {copied ? 'Copied' : 'Copy'}
                   </Button>
@@ -293,9 +373,23 @@ export default function PersonalSlackLinkCard({
                     Check Status
                   </Button>
                 </div>
-                <p className="text-xs text-neutral-300">
-                  Paste this slash command in any channel or DM in your connected Slack workspace. Waiting for verification…
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-300">
+                  <span>
+                    Or if Slack restricts slash commands in your conversation, mention the bot in any channel with it:{' '}
+                    <code className="rounded bg-neutral-950 px-1.5 py-0.5 font-mono text-indigo-200">
+                      @ActionPulse link {linkDraft.code}
+                    </code>
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => copyCommand(`@ActionPulse link ${linkDraft.code}`)}
+                  >
+                    Copy @mention
+                  </Button>
+                </div>
               </div>
             )}
           </>

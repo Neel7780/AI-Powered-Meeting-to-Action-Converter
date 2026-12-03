@@ -43,6 +43,7 @@ from app.services.slack.events import enqueue_outbox_event
 from app.services.slack.identity import (
     auto_match_workspace_members,
     get_member_mapping,
+    send_suggested_link_dm,
     start_manual_link,
     suggest_member_mapping,
     unlink_member,
@@ -611,6 +612,15 @@ def start_my_slack_link(
     require_role(workspace_id, WORKSPACE_ROLES, user)
     res = start_manual_link(workspace_id, user.id)
     return SlackLinkStartResponse(**res)
+
+
+@router.post("/workspaces/{workspace_id}/slack/link/send-dm", dependencies=[Depends(private_response)])
+def send_my_suggested_link_dm(
+    workspace_id: UUID,
+    user: CurrentUser = Depends(integration_user),
+) -> dict[str, Any]:
+    require_role(workspace_id, WORKSPACE_ROLES, user)
+    return send_suggested_link_dm(workspace_id, user.id)
 
 
 @router.post("/workspaces/{workspace_id}/slack/me/auto-match", dependencies=[Depends(private_response)])

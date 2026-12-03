@@ -163,6 +163,11 @@ export const slackApi = {
     requestApi<Record<string, number>>(`${base(ws)}/outbox/flush`, { method: 'POST' }),
   myStatus: (ws: string) => requestApi<SlackPersonalStatus>(`${base(ws)}/me`),
   startLink: (ws: string) => requestApi<SlackLinkStartResult>(`${base(ws)}/link/start`, { method: 'POST' }),
+  sendLinkDm: (ws: string) =>
+    requestApi<{ sent: boolean; expires_at: string; command: string; code: string }>(
+      `${base(ws)}/link/send-dm`,
+      { method: 'POST' },
+    ),
   retryMyEmailMatch: (ws: string) =>
     requestApi<{ matched: number; skipped: number }>(`${base(ws)}/me/auto-match`, { method: 'POST' }),
   unlinkMe: (ws: string) => requestApi<{ unlinked: boolean }>(`${base(ws)}/me`, { method: 'DELETE' }),
