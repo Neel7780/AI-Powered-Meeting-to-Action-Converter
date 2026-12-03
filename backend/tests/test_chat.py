@@ -241,7 +241,6 @@ def test_list_chat_meetings():
     meetings_mock = MagicMock()
     meetings_mock.select.return_value = meetings_mock
     meetings_mock.eq.return_value = meetings_mock
-    meetings_mock.neq.return_value = meetings_mock
     meetings_mock.order.return_value = meetings_mock
     meetings_mock.limit.return_value = meetings_mock
     meetings_mock.execute.return_value = MagicMock(data=[{
@@ -249,6 +248,17 @@ def test_list_chat_meetings():
         "title": "Sprint 1 Retrospective",
         "starts_at": "2026-10-22T14:00:00Z",
         "status": "ready",
+    }, {
+        "id": str(uuid4()),
+        "title": "Hidden meeting",
+        "visibility": "private",
+        "organiser_id": str(uuid4()),
+    }, {
+        "id": str(uuid4()),
+        "title": "Private meeting I attend",
+        "visibility": "private",
+        "organiser_id": str(uuid4()),
+        "meeting_participants": [{"user_id": str(caller_id)}],
     }])
 
     def table_router(table_name: str):
@@ -267,8 +277,9 @@ def test_list_chat_meetings():
             res = client.get(f"/api/chat/workspaces/{workspace_id}/meetings")
             assert res.status_code == 200
             items = res.json()
-            assert len(items) == 1
-            assert items[0]["title"] == "Sprint 1 Retrospective"
+            assert [item["title"] for item in items] == [
+                "Sprint 1 Retrospective", "Private meeting I attend",
+            ]
     finally:
         app.dependency_overrides.clear()
 
