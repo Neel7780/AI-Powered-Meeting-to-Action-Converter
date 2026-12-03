@@ -14,6 +14,24 @@ MIN_CONFIDENCE = 0.70
 
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
 _AI_OWNER_NAMES = {"ai", "ai agent", "copilot", "ai copilot", "agent", "bot"}
+_UNKNOWN_SPEAKERS = {"speaker", "unknown", "unknown speaker", "you", "me"}
+_SELF_COMMITMENT = re.compile(
+    r"^(?:(?:yes|sure|okay|ok|yeah|absolutely)[,.!]\s+)*"
+    r"i(?:\s+will\b|'ll\b|(?:\s+am|'m)\s+going\s+to\b)(?!\s+(?:not|never)\b)",
+    re.IGNORECASE,
+)
+
+
+def _match_roster_refs(name: str, roster_names: dict[str, str]) -> list[str]:
+    if not name or name in _UNKNOWN_SPEAKERS:
+        return []
+    matches = []
+    for ref, full_name in roster_names.items():
+        normalized = normalise(full_name).casefold()
+        if name == normalized or name == normalized.split(" ")[0]:
+            matches.append(ref)
+    return matches
+
 
 
 def normalise(text: str) -> str:
@@ -121,18 +139,17 @@ def validate_items(
                 r"\b(?:ai|copilot|agent|bot)\b", needle, re.IGNORECASE
             ) is not None)
         )
+        owner_conf = _clamp(item.owner_confidence)
         if is_ai_agent:
             owner_user_id = None
             owner_name = "AI Agent"
         elif item.type == "action" and roster_names is not None:
             name = normalise(owner_name or roster_names.get(item.owner_ref, "")).casefold()
-            matches = [ref for ref, full_name in roster_names.items()
-                       if name and (name == normalise(full_name).casefold()
-                                   or name == normalise(full_name).split(" ")[0].casefold())]
+            matches = _match_roster_refs(name, roster_names)
+            speaker = normalise(seg.get("speaker_name") or "").casefold() if seg else ""
             proposed_owner = owner_user_id
             owner_user_id = None
             if len(matches) == 1:
-                speaker = normalise(seg.get("speaker_name") or "").casefold() if seg else ""
                 matched_ref = matches[0]
                 full_name = normalise(roster_names[matched_ref]).casefold()
                 first_name = full_name.split(" ")[0]
@@ -151,13 +168,24 @@ def validate_items(
                 speaker_is_owner = first_person and speaker in aliases
                 if named_in_quote or speaker_is_owner or (allow_owner_override and proposed_owner == matched_user_id):
                     owner_user_id = matched_user_id
+            # The model can omit the owner even when a captured speaker makes a clear
+            # first-person commitment. Use the quote and a unique workspace match.
+            unresolved_owner = not proposed_owner and (
+                not owner_name or normalise(owner_name).casefold() in _UNKNOWN_SPEAKERS
+            )
+            if unresolved_owner and not allow_owner_override and _SELF_COMMITMENT.match(needle):
+                speaker_refs = _match_roster_refs(speaker, roster_names)
+                if len(speaker_refs) == 1:
+                    ref = speaker_refs[0]
+                    owner_user_id = roster_refs[ref]
+                    owner_name = roster_names[ref]
+                    owner_conf = 0.9
             if owner_name and normalise(owner_name).casefold() in _AI_OWNER_NAMES:
                 owner_name = None
         deadline_time = explicit_deadline_time(item.deadline_raw) or item.deadline_time
         if not deadline_time and verbatim and item.deadline_raw and normalise(item.deadline_raw) in needle:
             deadline_time = explicit_deadline_time(excerpt)
         deadline = to_utc(item.deadline_date, deadline_time, timezone)
-        owner_conf = _clamp(item.owner_confidence)
         confidence = _clamp(item.confidence)
 
         flagged = not verbatim or _low(confidence)

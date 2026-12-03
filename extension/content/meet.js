@@ -5,7 +5,7 @@ const meetCaptionRegions = [
 ];
 const meetCaptionTurn = '.nMcdL, .nM7Ebe, .T4LgNb, .VbkSUe, [jsname="YSxPC"]';
 const meetCaptionSpeech = '.ygicle, .iTTPOb, .bh44bd, .yg30fd, [jsname="bVV8Bd"]';
-const meetSender = '[data-sender-name], [data-speaker-name]';
+const meetSender = '[data-sender-name], [data-speaker-name], [data-participant-name]';
 const meetControls = 'button, [role="button"], [role="toolbar"], [role="menu"]';
 const meetParticipant = '[data-participant-id], [data-requested-participant-id]';
 const meetParticipantName = '[data-self-name], [data-participant-name], [jsname="gNMbOd"], .zWfAib';
@@ -23,12 +23,13 @@ function meetNameText(element) {
 }
 
 function meetParticipantIds(element) {
-  return [element.getAttribute('data-participant-id'), element.getAttribute('data-requested-participant-id')].filter(Boolean);
+  return ['data-participant-id', 'data-requested-participant-id', 'data-speaker-id', 'data-sender-id']
+    .map((attribute) => element.getAttribute(attribute)).filter(Boolean);
 }
 
 function meetAccessibleName(label, roster) {
   const value = (label || '').replace(/\s+/g, ' ').trim();
-  const explicit = value.match(/^speaker:\s*(.+)$/i)
+  const explicit = value.match(/^(?:speaker:|caption from)\s*(.+)$/i)
     || value.match(/^(.+?)[’']s profile (?:photo|picture)$/i)
     || value.match(/^profile (?:photo|picture) of (.+)$/i);
   return explicit?.[1].replace(meetSelfLabel, '').trim()
@@ -43,7 +44,7 @@ function meetRoster(container) {
     if (container.contains(tile)) continue;
     const label = tile.matches(meetParticipantName) ? tile : tile.querySelector(meetParticipantName);
     const name = meetNameText(label);
-    if (!name) continue;
+    if (!name || /^(speaker|unknown(?: speaker)?)$/i.test(name)) continue;
     for (const id of meetParticipantIds(tile)) {
       namesById.set(id, namesById.has(id) && namesById.get(id) !== name ? '' : name);
     }
@@ -86,7 +87,7 @@ function meetCaptionOwner(speech, container, roster, embeddedLabels) {
           : meetAccessibleName(node.getAttribute('aria-label'), roster) || meetAccessibleName(meetVisibleText(node), roster)),
       ...avatars.map((node) => meetAccessibleName(node.getAttribute('alt') || node.getAttribute('aria-label'), roster)),
       meetAccessibleName(row.getAttribute('aria-label'), roster),
-    ].filter(Boolean));
+    ].filter((name) => name && !/^(speaker|unknown(?: speaker)?)$/i.test(name)));
     if (matched.size > 1) break;
     if (matched.size === 1) return { element, speaker: [...matched][0] };
   }
@@ -97,7 +98,10 @@ runActionPulseMeeting({
   joined: "button[jsname='CQylAd'], button[data-tooltip*='Leave call' i], button[aria-label*='Leave call' i]",
   ended: '[data-call-ended]',
   captions: meetCaptionRegions,
-  captionIdentityAttributes: ['aria-label', 'aria-labelledby', 'alt', 'data-participant-id', 'data-requested-participant-id', 'data-speaker-name'],
+  captionIdentityAttributes: [
+    'aria-label', 'aria-labelledby', 'alt', 'data-participant-id', 'data-requested-participant-id',
+    'data-participant-name', 'data-speaker-id', 'data-sender-id', 'data-speaker-name',
+  ],
   trackCaptionTurns: true,
   title: () => {
     const clean = (raw) => {
