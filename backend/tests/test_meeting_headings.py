@@ -137,3 +137,64 @@ def test_generate_summary_and_chapters_bundle_runs_single_llm_call():
     assert summary_res.overview == "Assigned backend tasks for the medical project."
     assert chapters_res.chapter_count == 1
     assert chapters_res.chapters[0].title == "Project Task Assignment"
+
+
+def test_title_service_whitebox_all_branches():
+    from types import SimpleNamespace
+    from app.services.llm.title_service import _clean_heading_candidate, _extract_attr
+
+    # Empty / short / generic / sentence-splitting / word-boundary truncation
+    assert _clean_heading_candidate(None) is None
+    assert _clean_heading_candidate("ok") is None
+    assert _clean_heading_candidate("Yes! Budget planning for Q4 release") == "Yes! Budget planning for Q4 release"
+    assert _clean_heading_candidate("Supercalifragilisticexpialidociousarchitectureplanning", max_len=20) == "Supercalifragilistic"
+    assert _clean_heading_candidate("Alpha beta gamma delta epsilon zeta eta theta", max_len=24) == "Alpha beta gamma delta"
+    assert _clean_heading_candidate("Meeting something very long here", max_len=7) is None
+
+    # _extract_attr on object
+    obj = SimpleNamespace(title="Chapter Alpha")
+    assert _extract_attr(obj, "title") == "Chapter Alpha"
+
+    # Chapters with empty list, invalid first item, and valid second item
+    assert derive_deterministic_meeting_heading(chapters=SimpleNamespace(chapters=[])) is None
+    assert derive_deterministic_meeting_heading(
+        chapters=SimpleNamespace(chapters=[SimpleNamespace(title=""), SimpleNamespace(title="Backend Migration")])
+    ) == "Backend Migration"
+
+    # Summary key_discussion_points: non-list, empty, and skipping blank first topic
+    assert derive_deterministic_meeting_heading(summary=SimpleNamespace(key_discussion_points="not-a-list")) is None
+    assert derive_deterministic_meeting_heading(summary=SimpleNamespace(key_discussion_points=[])) is None
+    assert derive_deterministic_meeting_heading(
+        summary=SimpleNamespace(key_discussion_points=[{"topic": "ok"}, {"topic": "Release Readiness Check"}])
+    ) == "Release Readiness Check"
+
+    # Tasks & extracted items filtering, deduplication, and >78 combined length fallback
+    long_a = "Implement Distributed Webhook Verification Pipeline"
+    long_b = "Configure Multi Region Failover Automation Suite"
+    assert derive_deterministic_meeting_heading(
+        tasks=[{"title": "ok"}, {"title": long_a}],
+        extracted_items=[
+            {"task": "Rejected Item Title", "review_status": "rejected"},
+            {"task": long_a, "review_status": "approved"},
+            {"task": long_b, "review_status": "approved"},
+        ],
+    ) == "Implement Distributed Webhook Verification"
+
+    # Segments too short (<3 words) fall through to canonical_text, then None if unusable
+    assert derive_deterministic_meeting_heading(
+        segments=[{"text": "Short line"}],
+        canonical_text="Alice: ok\nBob: Finalize deployment checklist today",
+    ) == "Finalize deployment checklist today"
+
+    assert derive_deterministic_meeting_heading(
+        segments=[{"text": "Tiny"}],
+        canonical_text="ok\nno",
+    ) is None
+
+    # resolve_meeting_heading falls back to deterministic heading when llm_heading is generic/empty
+    assert resolve_meeting_heading(
+        "Meet - abc-defg-hij",
+        llm_heading="Meeting",
+        canonical_text="Alice: Coordinate database sharding rollout plan",
+    ) == "Coordinate database sharding rollout plan"
+

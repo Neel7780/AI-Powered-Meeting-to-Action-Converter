@@ -31,13 +31,54 @@ jobs:
       - name: Run ruff linter
         run: ruff check app/parsers app/utils tests/test_parsers.py tests/test_dates.py
 
-      - name: Run tests with DoD coverage check (>= 80% on parsers & dates)
+      - name: Run full backend test suite with branch coverage check (>= 95%)
         run: |
-          python -m pytest tests --cov=app/parsers --cov=app/utils --cov-fail-under=80
+          python -m pytest tests --cov=app --cov-branch --cov-report=term-missing --cov-report=html --cov-fail-under=95
+
+      - name: Upload backend HTML coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-htmlcov
+          path: backend/htmlcov
 
       - name: Run Sprint 1 architectural compliance audit
         run: |
           python ../.agents/skills/sprint1-code-reviewer/scripts/verify_compliance.py .
+
+  frontend-quality:
+    name: Frontend Build, Lint & Coverage
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run oxlint & TypeScript/Vite build
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Run frontend test suite with coverage (c8)
+        run: npm run coverage
+
+      - name: Upload frontend HTML coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-htmlcov
+          path: frontend/coverage
 
   gitleaks:
     name: Secret Scanning (Gitleaks)

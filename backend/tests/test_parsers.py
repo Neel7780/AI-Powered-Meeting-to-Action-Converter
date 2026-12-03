@@ -528,3 +528,63 @@ class TestSpeakerAndTimestampVariations:
         assert segments[3].speaker_name == "Manali"
         assert segments[3].start_ms == 165000
         assert segments[3].text == "Verifying email notifications dispatch."
+
+
+class TestParserEdgeBranches:
+    def test_parse_transcript_raises_when_parser_returns_empty(self, monkeypatch):
+        import app.parsers as parsers_pkg
+        monkeypatch.setattr(parsers_pkg, "parse_text", lambda _data: [])
+        with pytest.raises(TranscriptParseError, match="No valid segments"):
+            parse_transcript("notes.txt", "anything")
+
+    def test_parse_docx_accepts_str_and_skips_empty_xml_paragraphs(self):
+        import io
+        import zipfile
+        from app.parsers.docx import _extract_docx_paragraphs_zip, parse_docx
+
+        buf = io.BytesIO()
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body><w:p><w:r><w:t></w:t></w:r></w:p><w:p><w:r><w:t>Alice: Hello</w:t></w:r></w:p></w:body>'
+            '</w:document>'
+        )
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("word/document.xml", xml)
+        assert _extract_docx_paragraphs_zip(buf.getvalue()) == ["Alice: Hello"]
+
+        with pytest.raises(TranscriptParseError):
+            parse_docx("not-a-zip-string")
+
+    def test_parse_text_only_timestamps_raises_no_segments(self):
+        with pytest.raises(TranscriptParseError, match="No segments found"):
+            parse_text("[00:10]\n[00:20]")
+
+    def test_parse_text_skips_blank_lines_from_cleaned_output(self, monkeypatch):
+        import app.parsers.text as text_mod
+        monkeypatch.setattr(text_mod, "clean_text", lambda _d: "Alice: First\n\nBob: Second")
+        segs = text_mod.parse_text("ignored")
+        assert len(segs) == 2
+
+    def test_parse_srt_stops_block_on_blank_line_from_cleaned_output(self, monkeypatch):
+        import app.parsers.srt as srt_mod
+        monkeypatch.setattr(srt_mod, "clean_text", lambda _d: "1\n00:00:01,000 --> 00:00:02,000\nAlice: Hi\n\n2\n00:00:03,000 --> 00:00:04,000\nBob: Yo")
+        segs = srt_mod.parse_srt("ignored")
+        assert [s.text for s in segs] == ["Hi", "Yo"]
+
+    def test_parse_vtt_edge_branches(self):
+        from app.parsers.vtt import _is_cue_start, parse_vtt
+        assert _is_cue_start(["a"], 1) is False
+
+        vtt = (
+            "WEBVTT\n\n"
+            "00:00:01.000 --> 00:00:02.000\n"
+            "<b></b> <i></i> <u></u>\n\n"
+            "00:00:03.000 --> 00:00:04.000\n"
+            "Room 1: Please join now\n"
+        )
+        segs = parse_vtt(vtt)
+        assert len(segs) == 1
+        assert segs[0].speaker_name is None
+        assert segs[0].text == "Room 1: Please join now"
+
